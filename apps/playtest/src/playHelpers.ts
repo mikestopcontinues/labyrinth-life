@@ -1,11 +1,4 @@
-import {
-  INFINITE_PLAYMAT_RADIUS,
-  type CoordKey,
-  type GameAction,
-  type GameState,
-  type RulesetConfig,
-  type TunableRulesetKey,
-} from '@lablife/engine';
+import type { CoordKey, GameAction, GameState } from '@lablife/engine';
 
 export const MAX_HISTORY_STEPS = 160;
 
@@ -27,11 +20,6 @@ export const appendHistorySequence = (
   maxSteps = MAX_HISTORY_STEPS,
 ): HistoryEntry[] => [...history, ...entries].slice(-maxSteps);
 
-/**
- * Reuses the initial immutable `cardsById` dictionary reference across WASM
- * `applyAction` round-trips so undo/replay snapshots never retain 160 separate
- * 120-card `CardDef` maps.
- */
 export const reuseImmutableCardsById = (
   nextState: GameState,
   canonicalCardsById: GameState['cardsById'],
@@ -58,72 +46,6 @@ export const sliceHistoryAndActions = (
   };
 };
 
-export const getLogicalPlayerCount = (
-  state: Pick<GameState, 'isTwinExplorers' | 'players'>,
-): number => (state.isTwinExplorers ? 2 : state.players.length);
-
-/**
- * Returns the effective winning target score accounting for Overdrive (`lower-target-by-two`
- * once at least one deck reshuffle has occurred, clamped to >= 1).
- */
-export const getEffectiveTargetPoints = (
-  state: Pick<GameState, 'targetPoints' | 'ruleset' | 'reshuffles'>,
-): number => {
-  const overdriveActive =
-    (state.ruleset.overdriveMode ?? 'none') !== 'none' && (state.reshuffles ?? 0) > 0;
-  if (overdriveActive && state.ruleset.overdriveMode === 'lower-target-by-two') {
-    return Math.max(1, state.targetPoints - 2);
-  }
-  return state.targetPoints;
-};
-
-export type TwinTeamSummary = {
-  readonly teamIndex: 0 | 1;
-  readonly label: string;
-  readonly mode: 'min' | 'sum';
-  readonly aggregateScore: number;
-  readonly seatIds: readonly [number, number];
-  readonly color: string;
-};
-
-/**
- * Computes aggregate team scores for 2P Twin Explorers (`twin-explorers-min` / `twin-explorers-sum`),
- * returning `null` for standard play.
- */
-export const getTwinTeamSummaries = (
-  state: Pick<GameState, 'isTwinExplorers' | 'players' | 'ruleset'>,
-): readonly [TwinTeamSummary, TwinTeamSummary] | null => {
-  if (!state.isTwinExplorers || state.players.length < 4) return null;
-  const mode =
-    state.ruleset.twoPlayerMode === 'twin-explorers-min'
-      ? 'min'
-      : state.ruleset.twoPlayerMode === 'twin-explorers-sum'
-        ? 'sum'
-        : null;
-  if (!mode) return null;
-
-  const build = (teamIndex: 0 | 1): TwinTeamSummary => {
-    const a = state.players[teamIndex]!;
-    const b = state.players[teamIndex + 2]!;
-    const aggregateScore = mode === 'min' ? Math.min(a.score, b.score) : a.score + b.score;
-    return {
-      teamIndex,
-      label: `Team ${teamIndex + 1}`,
-      mode,
-      aggregateScore,
-      seatIds: [a.id, b.id],
-      color: a.color,
-    };
-  };
-
-  return [build(0), build(1)];
-};
-
-/**
- * Computes the legal Deviance target board keys.
- * Before a first card is selected, highlights every card appearing in any legal `power-deviance`
- * action; once `selectedKey1` is chosen, highlights ONLY keys forming a legal `(key1, key2)` pair.
- */
 export const getDevianceTargetableKeys = (
   legalActions: readonly GameAction[],
   selectedKey1: CoordKey | null,
@@ -155,69 +77,17 @@ export const findLegalDevianceAction = (
   );
 
 /**
- * Builds a coherent `RulesetConfig` patch for Settings toggles so Sanctuary slots,
- * Open Market vs Crossroads3, and Creativity board-or-market auto-clear conflicts cleanly.
+ * Returns `true` when `viewerPlayerId`'s bit is set in `targetPlayer.handKnownBy[idx]`,
+ * allowing `Charm` `PeekAndSwap` / `FlipAndPeek` reveals to persist visibly for the viewer.
  */
-export const resolveCoherentRulePatch = (
-  curr: RulesetConfig,
-  key: TunableRulesetKey,
-  value: unknown,
-): Partial<RulesetConfig> => {
-  const patch: Record<string, unknown> = { [key]: value };
-
-  if (key === 'infinitePlaymat') {
-    const enabled = Boolean(value);
-    if (enabled) {
-      patch.infinitePlaymat = true;
-      patch.playmatRimMode = curr.playmatRimMode ?? 'half9-loops';
-      patch.boardRadiusLimit = curr.boardRadiusLimit ?? INFINITE_PLAYMAT_RADIUS;
-      patch.placementOverflowMode = 'replace-to-discard';
-    } else {
-      patch.infinitePlaymat = false;
-      patch.boardRadiusLimit =
-        curr.boardRadiusLimit === INFINITE_PLAYMAT_RADIUS ? null : curr.boardRadiusLimit;
-    }
-    return patch;
-  }
-
-  // At most 1 Sanctuary slot across devianceMode / knowHowMode / luckMode
-  if (key === 'devianceMode' && value === 'sanctuary') {
-    if (curr.knowHowMode === 'sanctuary') patch.knowHowMode = 'remove-only';
-    if (curr.luckMode === 'sanctuary') patch.luckMode = 'draw3-keep3';
-  } else if (key === 'knowHowMode' && value === 'sanctuary') {
-    if (curr.devianceMode === 'sanctuary') patch.devianceMode = 'swap-cards';
-    if (curr.luckMode === 'sanctuary') patch.luckMode = 'draw3-keep3';
-  } else if (key === 'luckMode' && value === 'sanctuary') {
-    if (curr.devianceMode === 'sanctuary') patch.devianceMode = 'swap-cards';
-    if (curr.knowHowMode === 'sanctuary') patch.knowHowMode = 'remove-only';
-  }
-
-  // Open Market <-> Crossroads3 & Creativity board-or-market invariants
-  if (key === 'marketMode') {
-    if (value === 'blind-deck') {
-      if (curr.creativityMode === 'board-or-market') {
-        patch.creativityMode = 'board-only';
-      }
-    } else if (curr.goalSwapMode === 'crossroads3') {
-      patch.goalSwapMode = 'blind-top';
-    }
-  } else if (key === 'goalSwapMode' && value === 'crossroads3') {
-    if ((curr.marketMode ?? 'blind-deck') !== 'blind-deck') {
-      patch.marketMode = 'blind-deck';
-    }
-    if (curr.creativityMode === 'board-or-market') {
-      patch.creativityMode = 'board-only';
-    }
-  } else if (key === 'creativityMode' && value === 'board-or-market') {
-    if ((curr.marketMode ?? 'blind-deck') === 'blind-deck') {
-      patch.marketMode = 'open2';
-    }
-    if (curr.goalSwapMode === 'crossroads3') {
-      patch.goalSwapMode = 'blind-top';
-    }
-  }
-
-  return patch;
+export const isCardKnownToPlayer = (
+  targetHandKnownBy: readonly number[] | undefined,
+  cardIndex: number,
+  viewerPlayerId: number,
+): boolean => {
+  if (!targetHandKnownBy || viewerPlayerId < 0 || viewerPlayerId >= 8) return false;
+  const mask = targetHandKnownBy[cardIndex] ?? 0;
+  return (mask & (1 << viewerPlayerId)) !== 0;
 };
 
 const EDITABLE_SELECTOR = 'input, select, textarea, [contenteditable=""], [contenteditable="true"]';

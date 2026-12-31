@@ -225,7 +225,7 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
         )?;
 
         println!(
-            "Round 00 (Warm-start baseline) | Eval {:>4.1}s | Canon {:>4.0} (2P H:{:>3.0}% 4P H:{:>3.0}% 5P H:{:>3.0}%) | v11 OOD {:>4.0} (Op2:{:>3.0}% Pos2:{:>3.0}% PM9-3:{:>3.0}% MM4:{:>3.0}% PM18-3:{:>3.0}% A3-5:{:>3.0}% Dev6:{:>3.0}%) | Comb {:>4.0} [BEST]",
+            "Round 00 (Warm-start baseline) | Eval {:>4.1}s | Canon {:>4.0} (2P H:{:>3.0}% 4P H:{:>3.0}% 5P H:{:>3.0}%) | v13 OOD {:>4.0} (Op2:{:>3.0}% Card2:{:>3.0}% Phil3:{:>3.0}% Chm4:{:>3.0}% PM18-3:{:>3.0}% Tp5:{:>3.0}% Hand6:{:>3.0}%) | Comb {:>4.0} [BEST]",
             eval_sec,
             r0_eval.canon_elo,
             r0_eval.canon_2p_vs_hard * 100.0,
@@ -251,7 +251,7 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
     };
 
     println!(
-        "=== Burn 0.22.1 Metal/WGPU AlphaZero v12 (6x512 FiLM-ResNet + 4H Action-Attention + Metal GPU Batched Self-Play, ACTION_DIM=128) ===\n\
+        "=== Burn 0.22.1 Metal/WGPU AlphaZero v13 (6x512 FiLM-ResNet + 4H Action-Attention + Metal GPU Batched Self-Play, ACTION_DIM=128) ===\n\
          Device: {:?} | Rounds: {}..={} (plateau stop: {}, patience: {}, min gain: +{:.0} Elo)\n\
          Self-Play: {} games/round | Batched FPU-PUCT Playout Cap: {} fast / {} full ({:.0}%) | Replay: {} | Batch: {} x {} steps\n\
          Checkpoints: {}",
@@ -322,11 +322,7 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
                         for p in 0..s.player_count {
                             ce -= s.ego_value_target[p] * ev[p].max(1e-6).ln();
                         }
-                        let err = if s.state_feat[17] > 0.0 {
-                            (ev[0] + ev[2]) - (s.ego_value_target[0] + s.ego_value_target[2])
-                        } else {
-                            ev[0] - s.ego_value_target[0]
-                        };
+                        let err = ev[0] - s.ego_value_target[0];
                         (ce, err * err, 1usize)
                     })
                     .reduce(
@@ -392,7 +388,7 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
         let round_ckpt = cfg.checkpoint_dir.join(format!("round-{round:02}.bpk"));
         save_checkpoint(&model, &round_ckpt)?;
 
-        // 3. Export round LAZ4 immediately (for staged Gen-1 playtesting / early-abort screening) & evaluate
+        // 3. Export round LLNN immediately (for staged Gen-1 playtesting / early-abort screening) & evaluate
         let eval_t0 = Instant::now();
         let new_fast = model.to_fast_net()?;
         validate_fast_net_finite(&new_fast)
@@ -473,7 +469,7 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
         println!(
             "Round {:>2}/{} | SP {:>5.1}s ({}g, {} smp, {:.1}t) | OOS (v:{:.3} br:{:.3}) | GPU {:>4.1}s ({}st v:{:.3} p:{:.3} aux:{:.3} lr:{:.1e} H:{:.2} |V|:{:.2}) | \
              Eval {:>4.1}s | Canon {:>4.0} (Prev:{}) | \
-             v11 OOD {:>4.0} (Op2:{:>3.0}% Pos2:{:>3.0}% PM9:{:>3.0}% MM4:{:>3.0}% PM18:{:>3.0}% A3-5:{:>3.0}% Dev6:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}) | tot {:>5.0}s{}",
+             v13 OOD {:>4.0} (Op2:{:>3.0}% Card2:{:>3.0}% Phil3:{:>3.0}% Chm4:{:>3.0}% PM18:{:>3.0}% Tp5:{:>3.0}% Hand6:{:>3.0}%) | Comb {:>4.0} (Δ{:>+4.0}) | tot {:>5.0}s{}",
             round,
             target_end_round,
             sp_sec,

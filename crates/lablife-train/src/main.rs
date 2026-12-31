@@ -19,7 +19,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "lablife-az",
-    about = "Pure-Rust Burn AlphaZero v4 for Labyrinth Life"
+    about = "Pure-Rust Burn AlphaZero trainer & Bayesian explorer for Labyrinth Life (v13)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Train emergent Burn Metal GPU `AlphaZero` v4 across Round 0 -> Round N until Elo convergence
+    /// Train emergent Burn Metal GPU `AlphaZero` across Round 0 -> Round N until Elo convergence
     Train {
         #[arg(long, default_value_t = 12)]
         rounds: usize,
@@ -62,7 +62,7 @@ enum Commands {
         eval_sims: usize,
         #[arg(long, default_value_t = 20)]
         eval_games: usize,
-        #[arg(long, default_value = "checkpoints/generalist-v12-film")]
+        #[arg(long, default_value = "checkpoints/generalist-v13-film")]
         checkpoint_dir: PathBuf,
         #[arg(long)]
         init_checkpoint: Option<PathBuf>,
@@ -96,14 +96,14 @@ enum Commands {
         #[arg(long, default_value_t = 40)]
         games: usize,
     },
-    /// Export a Burn .bpk checkpoint into a compact LAZ3 (f16) binary for browser WASM inference
+    /// Export a Burn .bpk checkpoint into a compact LLNN (f16) binary for browser WASM inference
     ExportWeights {
         #[arg(long)]
         checkpoint: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
-    /// Run a full capability & skill-normalization study (search scaling, horizon, 2P-6P compression, mixed tables, 7x7 matrix)
+    /// Run a capability & skill-normalization study (search scaling, horizon, 2P-6P compression)
     Study {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -112,7 +112,7 @@ enum Commands {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Micro-profile MCTS, encoder, and `FastNet` v4 throughput before training
+    /// Micro-profile MCTS, encoder, and `FastNet` throughput before training
     Bench {
         #[arg(long)]
         checkpoint: Option<PathBuf>,
@@ -133,24 +133,23 @@ enum Commands {
         #[arg(long, default_value_t = 24)]
         games: usize,
     },
-    /// Average multiple checkpoints via Stochastic Weight Averaging (SWA) and export LAZ3 weights
+    /// Average multiple checkpoints via Stochastic Weight Averaging (SWA) and export LLNN weights
     Swa {
         #[arg(long, required = true)]
         checkpoints: Vec<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
-    /// Run v6 Sanctuary 5-Variant Lab (Stage 1) and True 384-Config Full Factorial Matrix (Stage 2)
+    /// Run v13 Sanctuary Lab (Stage 1) and factorial matrix (Stage 2)
     BalanceLab {
         #[arg(long)]
         checkpoint: PathBuf,
-        /// `1` = 5-Variant Sanctuary Lab (40 configs), `2` = Full 384-Config Factorial (192 Open + 192 `PlayMat`)
         #[arg(long, default_value_t = 1)]
         stage: u8,
         #[arg(long, default_value_t = 8)]
         games: usize,
-        /// Sanctuary variant for Stage 2 full factorial (`self-or-perimeter`, `self-and-perimeter`, `perimeter-and-inhabitants`, `self-only`, `perimeter-only`)
-        #[arg(long, default_value = "self-and-perimeter")]
+        /// Sanctuary scope (`self-or-perim`, `self-and-perim`, `card-only`, `self-or-card`, `self-and-card`)
+        #[arg(long, default_value = "self-or-perim")]
         sanctuary_mode: String,
         #[arg(long)]
         out: PathBuf,
@@ -162,28 +161,24 @@ enum Commands {
         #[arg(long, default_value_t = 24)]
         games: usize,
     },
-    /// Run base-game-first high-precision rules lab (Wave 10=Power Factorial, Wave 1=Core Mechanics, Wave 2=Top 36, Wave 3=Top 8 Crucible)
+    /// Run base-game-first high-precision rules lab (`10`/`1`/`2`/`3`)
     RulesLab {
         #[arg(long)]
         checkpoint: PathBuf,
-        /// `10` = Wave 1A Power Factorial (126 configs), `1` = Wave 1B Core Factorial (144 configs), `2` = Top 36, `3` = Top 8 Crucible (2P..6P x 4 Boards)
         #[arg(long, default_value_t = 1)]
         wave: u8,
         #[arg(long, default_value_t = 24)]
         games: usize,
-        /// Optional override game count for empirically incoherent (0-pt Void + Optional Swap) configs
         #[arg(long)]
         incoherent_games: Option<usize>,
-        /// Previous wave JSON for Wave 2 / Wave 3 promotion
         #[arg(long)]
         from_wave: Option<PathBuf>,
-        /// Optional comma-separated `luck:slot:sm:cmd` power packages for Wave 1B
         #[arg(long)]
         power_pkgs: Option<String>,
         #[arg(long)]
         out: PathBuf,
     },
-    /// Run GPU-batched prefix-preserving CRN ASHA over any custom JSON spec list
+    /// Run GPU-batched prefix-preserving CRN ASHA over a custom JSON spec list
     AshaSweep {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -191,13 +186,10 @@ enum Commands {
         spec_file: PathBuf,
         #[arg(long, default_value_t = 21)]
         wave: u8,
-        /// Comma-separated player counts (e.g. `2,4,6` or `2,3,4,5,6`)
         #[arg(long, default_value = "2,4,6")]
         players: String,
-        /// Comma-separated seat-balanced CRN rungs (e.g. `12,24,60,180`)
         #[arg(long, default_value = "12,24,60,180")]
         rungs: String,
-        /// Comma-separated survivor counts promoted after each rung (len = `rungs.len()` - 1)
         #[arg(long, default_value = "48,24,12")]
         keep: String,
         #[arg(long, default_value_t = 10)]
@@ -224,7 +216,7 @@ enum Commands {
     BayesExplore {
         #[arg(long)]
         checkpoint: PathBuf,
-        #[arg(long, default_value = "alphazero-generalist-v12.llnn")]
+        #[arg(long, default_value = "alphazero-generalist-v13.llnn")]
         model_label: String,
         #[arg(long)]
         state_dir: PathBuf,
@@ -257,7 +249,7 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         load_wal_in_dry_run: bool,
     },
-    /// Run strict v12 Dual Calibration Gate (`>=65%` vs Hard + monotonic `112>32>0` + Brier `<0.18`)
+    /// Run strict v13 Dual Calibration Gate (`>=65%` vs Hard + monotonic `112>32>0` + Brier `<0.18`)
     DualGate {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -266,7 +258,7 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         strict: bool,
     },
-    /// Run paired-CRN Wave-B & Option-A 6-metric diagnostic screen on Metal GPU
+    /// Run paired-CRN v13 mechanic diagnostic screen on Metal GPU
     WaveBDiag {
         #[arg(long)]
         checkpoint: PathBuf,
@@ -274,6 +266,11 @@ enum Commands {
         games: usize,
         #[arg(long, default_value = "wave-b-diag.json")]
         out: PathBuf,
+    },
+    /// Run Stage-0 zero-GPU smoke test across all 14 v13 axes and every active option
+    SmokeV13 {
+        #[arg(long, default_value_t = 4)]
+        games: usize,
     },
 }
 
@@ -309,14 +306,16 @@ fn acquire_metal_gpu_lease(command: &Commands) -> Result<Option<lablife_store::G
         | Commands::Swa { .. }
         | Commands::BalanceLab { .. }
         | Commands::CalibrateRules { .. }
-        | Commands::RulesLab { .. } => None,
+        | Commands::RulesLab { .. }
+        | Commands::SmokeV13 { .. } => None,
     };
     let Some(name) = cmd_name else {
         return Ok(None);
     };
-    let lease = lablife_store::GpuLease::acquire("ll-multi-rules", name)
-        .with_context(|| format!("acquire Metal GPU lease for `{name}`"))?;
-    Ok(Some(lease))
+    Ok(Some(
+        lablife_store::GpuLease::acquire("ll-multi-rules", name)
+            .with_context(|| format!("acquire Metal GPU lease for `{name}`"))?,
+    ))
 }
 
 fn main() -> Result<()> {
@@ -407,7 +406,7 @@ fn main() -> Result<()> {
                     r.canon_4p_vs_hard * 100.0,
                 );
                 println!(
-                    "  v11 OOD Elo  : {:>5.0} | Open2P(H) {:>5.1}% | PosSanc2P(H) {:>5.1}% | PM9-3P(H) {:>5.1}% | MM-MF-4P(H) {:>5.1}% | PM18-3P(H) {:>5.1}% | All3-5P(H) {:>5.1}% | Dev-6P(H) {:>5.1}%",
+                    "  v13 OOD Elo  : {:>5.0} | Open2P(H) {:>5.1}% | CardSanc2P(H) {:>5.1}% | PM18-3P(H) {:>5.1}% | Charm4P(M) {:>5.1}% | VoidHand3P(M) {:>5.1}% | Phil2P(H) {:>5.1}% | TP-3P(H) {:>5.1}%",
                     r.ood_elo,
                     r.ood_sub_a_2p_vs_hard * 100.0,
                     r.ood_sub_b_2p_vs_hard * 100.0,
@@ -446,9 +445,9 @@ fn main() -> Result<()> {
             })?;
             let bytes = net.to_bytes();
             lablife_store::io::atomic_write_bytes(&out, &bytes)
-                .with_context(|| format!("write LAZ4 weights to {}", out.display()))?;
+                .with_context(|| format!("write LLNN weights to {}", out.display()))?;
             println!(
-                "Exported {} ({:.2} MB LAZ4 f16) -> {}",
+                "Exported {} ({:.2} MB LLNN f16) -> {}",
                 checkpoint.display(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
@@ -502,9 +501,9 @@ fn main() -> Result<()> {
                 .map_err(|e| anyhow!("refusing to export non-finite SWA weights: {e}"))?;
             let bytes = avg.to_bytes();
             lablife_store::io::atomic_write_bytes(&out, &bytes)
-                .with_context(|| format!("write SWA LAZ4 weights to {}", out.display()))?;
+                .with_context(|| format!("write SWA LLNN weights to {}", out.display()))?;
             println!(
-                "SWA-averaged {} checkpoints ({:.2} MB LAZ4 f16) -> {}",
+                "SWA-averaged {} checkpoints ({:.2} MB LLNN f16) -> {}",
                 checkpoints.len(),
                 (bytes.len() as f64) / (1024.0 * 1024.0),
                 out.display()
@@ -639,6 +638,10 @@ fn main() -> Result<()> {
         } => {
             let net = load_fast_net_from_checkpoint(&checkpoint)?;
             run_wave_b_diagnostics(&net, games, &out)?;
+        }
+        Commands::SmokeV13 { games } => {
+            let report = lablife_train::smoke_v13::run_v13_smoke(games)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
     Ok(())

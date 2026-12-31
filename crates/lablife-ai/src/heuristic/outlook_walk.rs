@@ -2,7 +2,7 @@ use super::eval::count_board_goal_matches;
 use super::outlook::{OutlookCtx, OutlookMemo, measure_safe_runway_inner};
 use lablife_rules::engine::shares_power_with_goal;
 use lablife_rules::graph::{HexFootprint, StepOutcome, step_explorer_with_overlay2_known};
-use lablife_rules::types::{ExplorerState, GameState, HexCoord, VoidBehavior};
+use lablife_rules::types::{ExplorerState, GameState, HexCoord};
 
 /// Inserts a newly scored hex grid slot (`0..576`) into a sorted 4×10-bit bijective `u64` pack
 /// (returns `u64::MAX` sentinel if out-of-grid or `> 4` distinct fresh matches in one move).
@@ -201,14 +201,14 @@ impl OutlookWalk<'_, '_> {
             coord_known_present,
         ) {
             StepOutcome::DeadEnd => {
-                let rem = if self.ctx.ricochet_wall && steps > 1 {
+                let rem = if self.ctx.ricochet && steps > 1 {
                     steps - 1
                 } else {
                     0
                 };
                 let (after, _) =
                     self.step(flipped, rem, goal_invalidated, scored, scored_pack, true);
-                let tempo_pen = if self.ctx.ricochet_wall {
+                let tempo_pen = if self.ctx.ricochet {
                     0.0
                 } else {
                     -0.50 - 0.22 * (steps.saturating_sub(1) as f32)
@@ -216,36 +216,17 @@ impl OutlookWalk<'_, '_> {
                 (self.ctx.dead_end_pts + tempo_pen + after, 0)
             }
             StepOutcome::Void => {
-                let goal_ev =
-                    if goal_invalidated || self.ctx.void_behavior == VoidBehavior::KeepGoal {
-                        0.0
-                    } else {
-                        let player = &self.state.players[self.ctx.player_id as usize];
-                        let gm = self
-                            .ctx
-                            .board_goal_matches
-                            .unwrap_or_else(|| count_board_goal_matches(self.state, player));
-                        match self.ctx.void_behavior {
-                            VoidBehavior::KeepGoal => 0.0,
-                            VoidBehavior::OptionalSwap => {
-                                if gm <= 1 {
-                                    0.25
-                                } else {
-                                    0.0
-                                }
-                            }
-                            VoidBehavior::ReplaceGoal => {
-                                if gm <= 1 {
-                                    0.25
-                                } else {
-                                    -0.85
-                                }
-                            }
-                        }
-                    };
-                let next_invalid =
-                    goal_invalidated || self.ctx.void_behavior == VoidBehavior::ReplaceGoal;
-                let rem = if self.ctx.ricochet_void && steps > 1 {
+                let goal_ev = if goal_invalidated || self.ctx.is_hijack {
+                    0.0
+                } else {
+                    let player = &self.state.players[self.ctx.player_id as usize];
+                    let gm = self
+                        .ctx
+                        .board_goal_matches
+                        .unwrap_or_else(|| count_board_goal_matches(self.state, player));
+                    if gm <= 1 { 0.25 } else { 0.0 }
+                };
+                let rem = if self.ctx.ricochet && steps > 1 {
                     steps - 1
                 } else {
                     0
@@ -253,12 +234,12 @@ impl OutlookWalk<'_, '_> {
                 let (after, _) = self.step(
                     flipped,
                     rem,
-                    next_invalid,
+                    goal_invalidated,
                     scored,
                     scored_pack,
                     coord_known_present,
                 );
-                let tempo_pen = if self.ctx.ricochet_void {
+                let tempo_pen = if self.ctx.ricochet {
                     0.0
                 } else {
                     -0.22 * (steps.saturating_sub(1) as f32)

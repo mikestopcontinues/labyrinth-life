@@ -7,7 +7,10 @@ use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy, run_mcts_with_session};
 use lablife_core::hash_seed;
 use lablife_rules::engine::{apply_action_mut, create_game};
-use lablife_rules::types::{BoardModifyScope, GamePhase, Power, RulesetConfig, TurnOrderMode};
+use lablife_rules::types::{
+    BoardTopology, CharmMode, DefenseSlot, GamePhase, GoalSwapMode, HazardMoveMode, LuckMode,
+    PhilosophyMode, Power, RulesetSpec, SanctuaryScope, StealthMode,
+};
 use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -21,8 +24,8 @@ pub fn run_perf_bench(net: &FastNet) -> Result<()> {
         let mut state = create_game(
             &format!("bench-{n}p"),
             n,
-            7,
-            RulesetConfig::canonical(),
+            18,
+            RulesetSpec::canonical(),
             None,
         )
         .map_err(|e| anyhow!("create bench {n}P game: {e}"))?;
@@ -139,7 +142,7 @@ pub fn run_variant_fun_harness(
     games: usize,
     out_path: &std::path::Path,
 ) -> Result<()> {
-    type VariantSpec<'a> = (&'a str, &'a str, i16, RulesetConfig, Option<Vec<Power>>);
+    type VariantSpec<'a> = (&'a str, &'a str, i16, RulesetSpec, Option<Vec<Power>>);
 
     let nov = SeatAgent::az_tier(net, AlphaZeroTier::Novice);
     let clb = SeatAgent::az_tier(net, AlphaZeroTier::Club);
@@ -158,92 +161,84 @@ pub fn run_variant_fun_harness(
 
     let variants: Vec<VariantSpec<'_>> = vec![
         (
-            "canonical",
-            "Canonical Flat-7",
-            7,
-            RulesetConfig::canonical(),
+            "canonical-v13",
+            "Canonical v13 (T=18)",
+            18,
+            RulesetSpec::canonical(),
             None,
         ),
         (
-            "choice-turn-order",
-            "Choice Per Turn (Move/Play)",
-            7,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                r
+            "card-only-sanc",
+            "Single-Card Sanctuary (CardOnly)",
+            18,
+            RulesetSpec {
+                defense: DefenseSlot::KnowHow {
+                    sanctuary: SanctuaryScope::CardOnly,
+                    luck: LuckMode::Draw3Keep3,
+                    philosophy: PhilosophyMode::DiscardBlindTop,
+                },
+                ..RulesetSpec::canonical()
             },
             None,
         ),
         (
-            "play-then-move",
-            "Play First, Then Move",
-            7,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.turn_order_mode = TurnOrderMode::PlayThenMove;
-                r
+            "phil-sanc-card",
+            "Philosophy Sanctuary (SelfOrCard)",
+            18,
+            RulesetSpec {
+                defense: DefenseSlot::Philosophy {
+                    sanctuary: SanctuaryScope::SelfOrCard,
+                    luck: LuckMode::Draw2Keep3,
+                },
+                ..RulesetSpec::canonical()
             },
             None,
         ),
         (
-            "adjacent-modify",
-            "Adjacent-Only Board Modify",
-            7,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
-                r
+            "charm-peek-swap",
+            "Charm Peek & Swap",
+            18,
+            RulesetSpec {
+                charm: CharmMode::PeekAndSwap,
+                ..RulesetSpec::canonical()
             },
             None,
         ),
         (
-            "avatar-abilities",
-            "Avatar 1-Power + 1-Time Ability",
-            7,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.avatar_single_power_goal = true;
-                r.avatar_ability_charges = 1;
-                r
+            "stealth-local-tp",
+            "Stealth Local Teleport",
+            18,
+            RulesetSpec {
+                stealth: StealthMode::LocalTeleport,
+                ..RulesetSpec::canonical()
             },
             None,
         ),
         (
-            "sabotage-cooldown",
-            "Sabotage Cooldown (1 Round)",
-            7,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.sabotage_cooldown_turns = 1;
-                r
+            "void-draw1-hand",
+            "Void Draw-1 Pick-from-Hand",
+            18,
+            RulesetSpec {
+                goal_swap: GoalSwapMode::Draw1PickHand,
+                ..RulesetSpec::canonical()
             },
             None,
         ),
         (
             "low-sabotage-12p",
             "Low-Sabotage 12-Power Deck",
-            7,
-            RulesetConfig::canonical(),
+            18,
+            RulesetSpec::canonical(),
             Some(low_sab_subset),
         ),
         (
-            "infinite-playmat",
-            "Infinite Play Mat (37 Hex)",
-            7,
-            RulesetConfig::infinite_playmat(),
-            None,
-        ),
-        (
-            "scoring-3-0-void-1",
-            "High-Reward (+3/0, Void -1, T=9)",
-            9,
-            {
-                let mut r = RulesetConfig::canonical();
-                r.match_points = 3;
-                r.mismatch_points = 0;
-                r.void_points = -1;
-                r
+            "playmat18",
+            "Bounded Play Mat (18 Loops)",
+            18,
+            RulesetSpec {
+                board: BoardTopology::Playmat18,
+                hazard_move: HazardMoveMode::Ricochet,
+                ..RulesetSpec::canonical()
             },
             None,
         ),
@@ -349,13 +344,13 @@ pub fn run_variant_fun_harness(
 /// Measures raw network policy sharpness (normalized entropy, max prior prob) and mid-game value
 /// calibration (`|V - 0.5|`) in `< 50ms` so training logs catch policy stagnation or value overfitting immediately!
 pub fn measure_network_health(net: &FastNet) -> Result<(f32, f32, f32)> {
-    let canon = RulesetConfig::canonical();
+    let canon = RulesetSpec::canonical();
     let mut ent_sum = 0.0f32;
     let mut maxp_sum = 0.0f32;
     let mut v_std_sum = 0.0f32;
     let mut cnt = 0usize;
     for g in 0..32usize {
-        let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon.clone(), None)
+        let mut st = create_game(&format!("diag-ent-{g}"), 2, 7, canon, None)
             .map_err(|e| anyhow!("create diag game {g}: {e}"))?;
         let mut rng = hash_seed(&format!("diag-r-{g}"));
         for _ in 0..160 {
@@ -393,7 +388,7 @@ pub fn measure_network_health(net: &FastNet) -> Result<(f32, f32, f32)> {
 /// Fast A/B search & network diagnostic: isolates raw policy quality, Gumbel vs FPU-PUCT
 /// search scaling (`64x2` and `240x2`), and head-to-head checkpoint progression!
 pub fn run_search_diagnostics(checkpoints: &[(String, FastNet)], games: usize) -> Result<()> {
-    let canon = RulesetConfig::canonical();
+    let canon = RulesetSpec::canonical();
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
 

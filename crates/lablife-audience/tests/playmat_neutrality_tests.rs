@@ -45,18 +45,19 @@ fn sample_aud() -> CqrAudienceSummaryInput {
 fn base_axes(board: &str) -> RulesetAxes {
     RulesetAxes {
         board: board.to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "stop".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "on".to_owned(),
         ..Default::default()
     }
 }
@@ -74,7 +75,7 @@ fn playmat_boards_carry_no_unjustified_cqr_advantage_and_share_modular_board_tag
     let ai = sample_ai();
     let aud = sample_aud();
     let mut results = Vec::new();
-    for board in ["open", "pm9", "pm18"] {
+    for board in ["open", "pm18"] {
         let axes = base_axes(board);
         let (out, dbg) = evaluate_cqr_ruleset_with_debug(&model, &axes, &ai, &aud, None)
             .expect("debug evaluation");
@@ -95,14 +96,7 @@ fn playmat_boards_carry_no_unjustified_cqr_advantage_and_share_modular_board_tag
     }
 
     let open = &results[0].1;
-    let pm9 = &results[1].1;
-    let pm18 = &results[2].1;
-    assert!(
-        pm9.raw_mean_bgg <= open.raw_mean_bgg,
-        "pm9 ({}) must not beat open ({}) on identical telemetry",
-        pm9.raw_mean_bgg,
-        open.raw_mean_bgg
-    );
+    let pm18 = &results[1].1;
     assert!(
         pm18.raw_mean_bgg <= open.raw_mean_bgg,
         "pm18 ({}) must not beat open ({}) on identical telemetry",
@@ -110,21 +104,16 @@ fn playmat_boards_carry_no_unjustified_cqr_advantage_and_share_modular_board_tag
         open.raw_mean_bgg
     );
 
-    // Also confirm across play-then-move / canonical hazards baseline.
+    // Also confirm when Sanctuary is disabled and Command is canon3.
     let mut alt_open = base_axes("open");
-    alt_open.turn_order = "play-then-move".to_owned();
-    alt_open.hazards = "canonical".to_owned();
     alt_open.sanctuary_slot = "none".to_owned();
     alt_open.sanctuary_mode = "none".to_owned();
-    alt_open.command = "pos3".to_owned();
-    let mut alt_pm9 = alt_open.clone();
-    alt_pm9.board = "pm9".to_owned();
+    alt_open.command = "canon3".to_owned();
     let mut alt_pm18 = alt_open.clone();
     alt_pm18.board = "pm18".to_owned();
     let b_open = evaluate_cqr_mean_bgg(&model, &alt_open, &ai, &aud).expect("alt open");
-    let b_pm9 = evaluate_cqr_mean_bgg(&model, &alt_pm9, &ai, &aud).expect("alt pm9");
     let b_pm18 = evaluate_cqr_mean_bgg(&model, &alt_pm18, &ai, &aud).expect("alt pm18");
-    assert!(b_pm9 <= b_open && b_pm18 <= b_open);
+    assert!(b_pm18 <= b_open);
 }
 
 #[test]
@@ -147,13 +136,11 @@ fn coalition_profile_and_poll_remove_playmat_craft_speed_and_weight_bonuses() {
         .collect();
 
     let rs_open = try_build_ruleset_from_axes(&base_axes("open")).expect("open");
-    let rs_pm9 = try_build_ruleset_from_axes(&base_axes("pm9")).expect("pm9");
     let rs_pm18 = try_build_ruleset_from_axes(&base_axes("pm18")).expect("pm18");
 
     let poll_open = predict_bgg_player_count_poll(&rs_open, &slices);
-    let poll_pm9 = predict_bgg_player_count_poll(&rs_pm9, &slices);
     let poll_pm18 = predict_bgg_player_count_poll(&rs_pm18, &slices);
-    for (o, p) in poll_open.iter().zip(poll_pm9.iter()) {
+    for (o, p) in poll_open.iter().zip(poll_pm18.iter()) {
         assert_eq!(o.wait_sec, p.wait_sec);
         assert_eq!(o.min, p.min);
     }
@@ -163,18 +150,12 @@ fn coalition_profile_and_poll_remove_playmat_craft_speed_and_weight_bonuses() {
         translate_telemetry_to_design_profile(id, id, rs, &slices, &diag, poll)
     };
     let p_open = prof_for("open", &rs_open, &poll_open);
-    let p_pm9 = prof_for("pm9", &rs_pm9, &poll_pm9);
     let p_pm18 = prof_for("pm18", &rs_pm18, &poll_pm18);
 
     assert_eq!(p_open.craft_visual_presence, 0.9);
-    assert_eq!(p_pm9.craft_visual_presence, 0.9);
     assert_eq!(p_pm18.craft_visual_presence, 0.9);
-    assert_eq!(p_open.ergonomic_legibility, p_pm9.ergonomic_legibility);
-    assert_eq!(p_open.weight, p_pm9.weight);
-    assert_eq!(
-        p_open.play_time_minutes_exact,
-        p_pm9.play_time_minutes_exact
-    );
+    assert_eq!(p_open.ergonomic_legibility, p_pm18.ergonomic_legibility);
+    assert_eq!(p_open.weight, p_pm18.weight);
     assert_eq!(
         p_open.play_time_minutes_exact,
         p_pm18.play_time_minutes_exact

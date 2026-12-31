@@ -53,11 +53,15 @@ pub async fn load_config_details_bytes_arc_cached(
 
     let db_path_ref = &db_path;
     let unique_ref = &unique;
-    let Some((_, post_wal, _, (pre_wal, publish_seq, mut out, missing, surr_opt))) = cache
+    let Some((_, post_wal, _, Some((pre_wal, publish_seq, mut out, missing, surr_opt)))) = cache
         .pools
         .open_consistent(db_path_ref, 4, |cp| async move {
             let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
             let mut tx = cp.pool.begin().await?;
+            if let Err(err) = SweepSqliteReader::verify_schema_version(&mut tx).await {
+                tracing::warn!(error = %err, "MP sweep DB schema incompatible with v13; returning empty details");
+                return Ok(None);
+            }
             let publish_seq = SweepSqliteReader::read_publish_seq(&mut tx)
                 .await?
                 .unwrap_or_default();
@@ -76,7 +80,7 @@ pub async fn load_config_details_bytes_arc_cached(
                 )
             };
             tx.commit().await?;
-            Ok((pre_wal, publish_seq, out, missing, surr_opt))
+            Ok(Some((pre_wal, publish_seq, out, missing, surr_opt)))
         })
         .await?
     else {
@@ -189,12 +193,15 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
     let db_path_ref = &db_path;
     let focus_ref = &clean_focus;
     let cqr_fp_ref = cqr_model.as_deref();
-    let Some((_, post_wal, _, tx_out)) = cache
+    let Some((_, post_wal, _, Some(tx_out))) = cache
         .pools
         .open_consistent(db_path_ref, 4, |cp| async move {
             let pre_wal = stat_sqlite_wal(db_path_ref).map(|(w, _)| w);
             let mut tx = cp.pool.begin().await?;
-
+            if let Err(err) = SweepSqliteReader::verify_schema_version(&mut tx).await {
+                tracing::warn!(error = %err, "MP sweep DB schema incompatible with v13; returning empty tuner");
+                return Ok(None);
+            }
             let meta = SweepSqliteReader::read_meta_keys(
                 &mut tx,
                 &["publishSeq", "activeSweepConfigJson", "cqrModelFingerprint"],
@@ -241,7 +248,7 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
             };
 
             tx.commit().await?;
-            Ok(TunerTxPayload {
+            Ok(Some(TunerTxPayload {
                 pre_wal,
                 publish_seq,
                 trust_cqr,
@@ -249,7 +256,7 @@ pub async fn load_tuner_neighborhood_bytes_arc_cached(
                 details,
                 missing,
                 surrogate,
-            })
+            }))
         })
         .await?
     else {

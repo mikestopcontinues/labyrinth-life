@@ -98,15 +98,13 @@ fn root_child_q(
     nodes: &[MctsNode],
     root_idx: usize,
     slot: usize,
-    is_twin: bool,
     actor_u: usize,
     fallback: f32,
 ) -> f32 {
     nodes[root_idx].children[slot]
         .and_then(|c| {
             let cn = &nodes[c];
-            (cn.visits > 0)
-                .then(|| actor_val_sum(is_twin, &cn.value_sum, actor_u) / (cn.visits as f32))
+            (cn.visits > 0).then(|| actor_val_sum(&cn.value_sum, actor_u) / (cn.visits as f32))
         })
         .unwrap_or(fallback)
 }
@@ -117,7 +115,6 @@ fn beats_all_visited_children(
     root_idx: usize,
     lead_s: usize,
     root_logits: &[f32],
-    is_twin: bool,
     actor_u: usize,
     eff_sides: usize,
     check_now: Option<(f32, f32)>,
@@ -135,7 +132,7 @@ fn beats_all_visited_children(
         if cn.visits == 0 {
             continue;
         }
-        let qi = actor_val_sum(is_twin, &cn.value_sum, actor_u) / (cn.visits as f32);
+        let qi = actor_val_sum(&cn.value_sum, actor_u) / (cn.visits as f32);
         if let Some((max_v_now, lead_now)) = check_now
             && logit_i + sigma_q(qi, max_v_now, eff_sides) >= lead_now
         {
@@ -177,16 +174,12 @@ fn try_clinch_active_candidates(
     let mut min_v = u32::MAX;
     let mut max_v_now_u = 0u32;
     let mut stats_buf = [(0usize, 0u32, 0.0f32, 0.0f32); 4];
-    let is_twin = nodes[root_idx].state.is_twin_explorers;
-    let eff_sides = if is_twin { 2 } else { n };
-    let root_ego_v = ego_team_val(is_twin, ego_v);
+    let eff_sides = n;
+    let root_ego_v = ego_team_val(ego_v);
 
     for (ai, &s) in active.iter().enumerate() {
         let (vv, ss) = nodes[root_idx].children[s].map_or((0u32, 0.0f32), |c| {
-            (
-                nodes[c].visits,
-                actor_val_sum(is_twin, &nodes[c].value_sum, actor_u),
-            )
+            (nodes[c].visits, actor_val_sum(&nodes[c].value_sum, actor_u))
         });
         min_v = min_v.min(vv);
         max_v_now_u = max_v_now_u.max(vv);
@@ -265,7 +258,6 @@ fn try_clinch_active_candidates(
         root_idx,
         lead_s,
         root_logits,
-        is_twin,
         actor_u,
         eff_sides,
         Some((max_v_now, lead_now)),
@@ -290,13 +282,9 @@ fn solo_finalist_exact_clinched(
     simulations: usize,
     budget_used: usize,
 ) -> bool {
-    let is_twin = nodes[root_idx].state.is_twin_explorers;
-    let eff_sides = if is_twin { 2 } else { n };
+    let eff_sides = n;
     let (lv, lsum) = nodes[root_idx].children[lead_s].map_or((0u32, 0.0f32), |c| {
-        (
-            nodes[c].visits,
-            actor_val_sum(is_twin, &nodes[c].value_sum, actor_u),
-        )
+        (nodes[c].visits, actor_val_sum(&nodes[c].value_sum, actor_u))
     });
     if (lv as usize) < (simulations / 5).max(12) {
         return false;
@@ -310,7 +298,6 @@ fn solo_finalist_exact_clinched(
         root_idx,
         lead_s,
         root_logits,
-        is_twin,
         actor_u,
         eff_sides,
         None,
@@ -498,11 +485,9 @@ pub(super) async fn run_gumbel_halving_async<E>(
             .map(|&s| nodes[root_idx].children[s].map_or(0, |c| nodes[c].visits))
             .max()
             .unwrap_or(1) as f32;
-        let is_twin_r = nodes[root_idx].state.is_twin_explorers;
-        let eff_sides_r = if is_twin_r { 2 } else { n };
-        let root_ego_r = ego_team_val(is_twin_r, &ego_v);
-        sched.halve(root_logits, max_v, mp_gumbel_sigma(eff_sides_r), |slot| {
-            root_child_q(nodes, root_idx, slot, is_twin_r, actor_u, root_ego_r)
+        let root_ego_r = ego_team_val(&ego_v);
+        sched.halve(root_logits, max_v, mp_gumbel_sigma(n), |slot| {
+            root_child_q(nodes, root_idx, slot, actor_u, root_ego_r)
         });
     }
 
@@ -565,13 +550,11 @@ pub(super) fn build_gumbel_root_policy(
     root_priors: &[f32],
     root_logits: &[f32],
     ego_v: &[f32; MAX_PLAYERS],
-    is_twin_root: bool,
     n: usize,
     temperature: f32,
     rng_state: &mut u32,
 ) -> (Vec<f32>, usize) {
-    let eff_sides_root = if is_twin_root { 2 } else { n };
-    let root_ego_v = ego_team_val(is_twin_root, ego_v);
+    let root_ego_v = ego_team_val(ego_v);
     let (imp_logits, policy) = gumbel_completed_q_policy(
         agg_visits,
         agg_q_sum,
@@ -579,7 +562,7 @@ pub(super) fn build_gumbel_root_policy(
         root_priors,
         root_logits,
         root_ego_v,
-        mp_gumbel_sigma(eff_sides_root),
+        mp_gumbel_sigma(n),
     );
     let chosen = select_gumbel_root_index(&imp_logits, &policy, agg_q_cnt, temperature, || {
         next_rng_unit_f32(rng_state)

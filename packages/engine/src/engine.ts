@@ -1,7 +1,8 @@
+import type { RulesetSpec } from '@lablife/contract';
 import { ensureWasmReady } from '#wasm-runtime';
 import { buildCreateGameRequestJson, type CreateGameOptions } from './createGameRequest';
 import type { Result } from './result';
-import type { EngineError, GameAction, GameState, RulesetConfig } from './types';
+import type { EngineError, GameAction, GameState } from './types';
 import { parseWasmJson } from './wasmJson';
 
 export type { CreateGameOptions } from './createGameRequest';
@@ -21,16 +22,15 @@ export const getActingPlayerIndex = (state: GameState): number => {
       return state.phase.move.controllerPlayerId;
     case 'choose-void-goal':
     case 'select-swapped-goal':
+    case 'pick-goal-from-hand':
       return state.phase.playerId;
     case 'choose-turn-order':
     case 'play-card':
     case 'choose-power':
     case 'resolve-power':
+    case 'charm-swap':
     case 'trim-hand':
-    case 'draft-market':
       return state.activePlayerIndex;
-    case 'draw-exhausted':
-      return state.phase.deciderPlayerId;
     case 'game-over':
       return -1;
     default: {
@@ -64,7 +64,7 @@ export type WireGameReplayInput = {
   readonly seed: string;
   readonly playerCount: number;
   readonly targetPoints: number;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly actions: readonly GameAction[];
 };
 
@@ -87,7 +87,7 @@ type WasmCanonicalizeReplayEnvelope =
   | { readonly ok: 'false'; readonly status: 400 | 413 | 500; readonly error: string };
 
 /**
- * Validates and converts a Playtest wire replay (`RulesetConfig` + `GameAction[]`) into
+ * Validates and converts a Playtest wire replay (`RulesetSpec` + `GameAction[]`) into
  * canonical `GameReplay<GameAction>` JSON compatible with `WasmGameSession.from_replay_json`,
  * `GameSession::replay_from`, and `lablife-worker` `POST /api/replays`.
  */
@@ -95,9 +95,9 @@ export const serializeCanonicalReplay = (input: WireGameReplayInput): string =>
   ensureWasmReady().wasm_wire_replay_to_canonical_json(JSON.stringify(input));
 
 /**
- * Validates, normalizes (accepting nested `RulesetSpec` or flat camelCase `RulesetConfig`),
- * and computes the deterministic FNV-1a `rpl-...` ID and canonical JSON via Rust `lablife-core`,
- * returning a typed HTTP status on validation failure without catching unexpected WASM faults.
+ * Validates, normalizes canonical `RulesetSpec` v4 replays, and computes the deterministic
+ * FNV-1a `rpl-...` ID and canonical JSON via Rust `lablife-core`, returning a typed HTTP status
+ * on validation failure without catching unexpected WASM faults.
  */
 export const tryCanonicalizeReplayJson = (rawJson: string): CanonicalizeReplayResult => {
   const raw = ensureWasmReady().wasm_canonicalize_replay_json(rawJson);

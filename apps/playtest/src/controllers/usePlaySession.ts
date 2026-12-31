@@ -1,28 +1,29 @@
+import { CANONICAL_RULESET_SPEC, type RulesetSpec } from '@lablife/contract';
 import {
   diffRulesetFromBase,
   getActingPlayerIndex,
-  getDefaultTargetPoints,
   type CardDef,
   type GameAction,
   type GameState,
-  type OnlinePolicyViolation,
   type PlayerConfig,
-  type RulesetConfig,
 } from '@lablife/engine';
 import { useNavigate, useSearchParams } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   appendHistoryEntry,
   appendHistorySequence,
-  getLogicalPlayerCount,
   sliceHistoryAndActions,
   type HistoryEntry,
 } from '../playHelpers';
 import { clearResumeSummary, writeResumeSummary } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
-import { serializePlaySearch, snapshotPlaySearch, type AiSpeed } from '../search';
+import {
+  resolvePresetById,
+  serializePlaySearch,
+  snapshotPlaySearch,
+  type AiSpeed,
+} from '../search';
 import { getAiWorkerClient } from '../worker/aiWorkerClient';
 import {
   derivePlayInteractionMode,
@@ -54,21 +55,18 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   );
 
   const [seed, setSeed] = createSignal(initialConfig.seed);
-  const [basePreset, setBasePreset] = createSignal<RulesetConfig>(initialConfig.basePreset);
+  const [basePresetId, setBasePresetId] = createSignal(initialConfig.basePresetId);
   const [playerConfigs, setPlayerConfigs] = createSignal<readonly PlayerConfig[]>(
     initialConfig.players,
   );
-  const [ruleset, setRuleset] = createSignal<RulesetConfig>(initialConfig.ruleset);
-  const [policyViolations, setPolicyViolations] = createSignal<readonly OnlinePolicyViolation[]>(
-    initialConfig.policyViolations,
-  );
+  const [ruleset, setRuleset] = createSignal<RulesetSpec>(initialConfig.ruleset);
   const [configLoading, setConfigLoading] = createSignal(false);
 
   const initialSession: TableSessionAdapter = MpTableSessionAdapter.create({
     seed: initialConfig.seed,
     players: initialConfig.players,
     targetPoints: initialConfig.targetPoints,
-    ruleset: initialConfig.safeEngineRuleset,
+    ruleset: initialConfig.ruleset,
   });
   const initialState = initialSession.getState();
 
@@ -83,12 +81,10 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const [aiSpeed, setAiSpeedSignal] = createSignal<AiSpeed>(initialConfig.speed);
   const [highlightGoalMatches, setHighlightGoalMatches] = createSignal(initialConfig.goals);
 
-  // Authoritative synchronous controller state (SolidJS 2 batches signal writes to microtasks).
   let activeSession: TableSessionAdapter = initialSession;
   let latestState: GameState = initialState;
   let latestHistory: HistoryEntry[] = [];
   let latestRecordedActions: GameAction[] = [];
-  let latestPolicyViolations: readonly OnlinePolicyViolation[] = initialConfig.policyViolations;
   let latestReplayIndex: number | null = null;
   let latestConfigLoading = false;
   let latestAiSpeed: AiSpeed = initialConfig.speed;
@@ -124,7 +120,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   const getAuthoritativeInteractionMode = (): PlayInteractionMode =>
     derivePlayInteractionMode({
-      policyViolations: latestPolicyViolations,
       configLoading: latestConfigLoading,
       replayIndex: latestReplayIndex,
       state: latestState,
@@ -145,7 +140,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   const interactionMode = createMemo<PlayInteractionMode>(() =>
     derivePlayInteractionMode({
-      policyViolations: policyViolations(),
       configLoading: configLoading(),
       replayIndex: replayIndex(),
       state: state(),
@@ -164,7 +158,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       serializePlaySearch({
         seed: seed(),
         ruleset: ruleset(),
-        basePreset: basePreset(),
+        basePresetId: basePresetId(),
         players: playerConfigs(),
         targetPoints: state().targetPoints,
         speed: aiSpeed(),
@@ -178,33 +172,29 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       serializePlaySearch({
         seed: seed(),
         ruleset: ruleset(),
-        basePreset: basePreset(),
+        basePresetId: basePresetId(),
         players: playerConfigs(),
         targetPoints: state().targetPoints,
       }),
     ),
   );
 
-  const activeRulesSummary = createMemo(() => formatActiveRulesSummary(ruleset(), basePreset()));
+  const presetName = createMemo(() => resolvePresetById(basePresetId()).name);
+  const activeRulesSummary = createMemo(() => formatActiveRulesSummary(ruleset(), basePresetId()));
   const activeRuleDiffCount = createMemo(
-    () => diffRulesetFromBase(ruleset(), PLAYTEST_CANONICAL_RULESET).length,
+    () => diffRulesetFromBase(ruleset(), CANONICAL_RULESET_SPEC).length,
   );
   const cardFaceOverrides = createMemo(() => getCardFacePowerOverrides(displayedState().ruleset));
 
-  // Pre-warm the AlphaZero worker + weights ONLY when the active game has an `az-*` seat.
   createEffect(
-    () => ({
-      players: playerConfigs(),
-      gated: policyViolations().length > 0,
-    }),
-    ({ players, gated }) => {
-      if (!gated && hasAlphaZeroSeat(players)) {
+    () => playerConfigs(),
+    (players) => {
+      if (hasAlphaZeroSeat(players)) {
         getAiWorkerClient().warmUp();
       }
     },
   );
 
-  // Ensure URL always carries the active seed when navigated directly to /play without ?seed=
   createEffect(
     () => search.seed,
     (urlSeed) => {
@@ -213,7 +203,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
           serializePlaySearch({
             seed: seed(),
             ruleset: ruleset(),
-            basePreset: basePreset(),
+            basePresetId: basePresetId(),
             players: playerConfigs(),
             targetPoints: state().targetPoints,
             speed: aiSpeed(),
@@ -260,7 +250,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
         seed: cfg.seed,
         players: cfg.players,
         targetPoints: cfg.targetPoints,
-        ruleset: cfg.safeEngineRuleset,
+        ruleset: cfg.ruleset,
         deck,
       });
       nextState = nextSession.getState();
@@ -276,7 +266,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     latestState = nextState;
     latestHistory = [];
     latestRecordedActions = [];
-    latestPolicyViolations = cfg.policyViolations;
     latestReplayIndex = null;
     latestConfigLoading = false;
 
@@ -284,17 +273,15 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     setConfigLoading(false);
     setActiveConfigKey(cfg.configKey);
     setSeed(cfg.seed);
-    setBasePreset(cfg.basePreset);
+    setBasePresetId(cfg.basePresetId);
     setPlayerConfigs(cfg.players);
     setRuleset(cfg.ruleset);
-    setPolicyViolations(cfg.policyViolations);
     hooks.onResetAiTurnSeq();
     setHistory([]);
     setSavedReplayId(null);
     setReplayIndexSignal(null);
     setGameSession(nextSession);
     setState(nextState);
-    // Defer WASM free until after SolidJS 2 flushes `setGameSession(nextSession)`.
     scheduleSessionDispose(prevSession);
     hooks.onResetHandSelection();
     hooks.onClearDrafts();
@@ -317,7 +304,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       if (resolved.configKey !== untrack(activeConfigKey)) {
         void applyUrlConfig(resolved);
       } else if (activeConfigController !== null) {
-        // Cancel any in-flight A -> B fetch when navigating back to A before B resolves.
         configReqSeq += 1;
         activeConfigController.abort();
         activeConfigController = null;
@@ -326,11 +312,10 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     },
   );
 
-  // Track resumable game metadata for the Splash Screen
   createEffect(
-    () => ({ s: state(), href: currentPlayHref(), gated: policyViolations().length > 0 }),
-    ({ s, href, gated }) => {
-      if (gated || s.phase.kind === 'game-over') {
+    () => ({ s: state(), href: currentPlayHref(), name: presetName() }),
+    ({ s, href, name }) => {
+      if (s.phase.kind === 'game-over') {
         clearResumeSummary();
         return;
       }
@@ -339,9 +324,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
         writeResumeSummary({
           href,
           turn: s.turn,
-          playerCount: getLogicalPlayerCount(s),
+          playerCount: s.players.length,
           boardCount,
-          rulesetName: s.ruleset.name,
+          rulesetName: name,
           updatedAt: Date.now(),
         });
       }
@@ -358,7 +343,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   const legalActions = createMemo(() => {
     const mode = interactionMode();
     const sess = gameSession();
-    // Subscribe to state() so legalActions recomputes after every turn transition.
     void state();
     if (mode.kind !== 'live-human') {
       return [];
@@ -394,7 +378,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   };
 
   const dispatch = (action: GameAction): GameState | null => applyLiveAction(action, 'live-human');
-
   const dispatchAi = (action: GameAction): GameState | null => applyLiveAction(action, 'live-ai');
 
   const dispatchSequence = (actions: readonly GameAction[]): GameState | null => {
@@ -485,7 +468,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   const handleUndo = () => {
     const mode = getAuthoritativeInteractionMode();
-    if (mode.kind === 'policy-blocked' || mode.kind === 'config-loading') return;
+    if (mode.kind === 'config-loading') return;
     hooks.onCancelAi();
     setReplayIndex(null);
     const h = latestHistory;
@@ -505,7 +488,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
 
   const handleBranchFromReplay = () => {
     const mode = getAuthoritativeInteractionMode();
-    if (mode.kind === 'policy-blocked' || mode.kind === 'config-loading') return;
+    if (mode.kind === 'config-loading') return;
     const idx = latestReplayIndex;
     if (idx === null) return;
     hooks.onCancelAi();
@@ -526,30 +509,13 @@ export function usePlaySession(hooks: PlaySessionHooks) {
         serializePlaySearch({
           seed: rollRandomSeed(),
           ruleset: ruleset(),
-          basePreset: basePreset(),
+          basePresetId: basePresetId(),
           players: playerConfigs(),
           targetPoints: latestState.targetPoints,
           speed: latestAiSpeed,
           goals: highlightGoalMatches(),
         }),
       ),
-    );
-  };
-
-  const handleResetToCanonical = () => {
-    navigate(
-      paths.play(
-        serializePlaySearch({
-          seed: seed(),
-          ruleset: PLAYTEST_CANONICAL_RULESET,
-          basePreset: PLAYTEST_CANONICAL_RULESET,
-          players: playerConfigs(),
-          targetPoints: getDefaultTargetPoints(playerConfigs().length, PLAYTEST_CANONICAL_RULESET),
-          speed: latestAiSpeed,
-          goals: highlightGoalMatches(),
-        }),
-      ),
-      { replace: true },
     );
   };
 
@@ -566,8 +532,9 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   return {
     gameSession,
     seed,
-    playerCount: () => getLogicalPlayerCount(displayedState()),
+    playerCount: () => displayedState().players.length,
     ruleset,
+    presetName,
     toReplayJson,
     getLatestState,
     state,
@@ -581,7 +548,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     isReplayMode,
     errorMsg,
     setErrorMsg,
-    policyViolations,
     aiSpeed,
     highlightGoalMatches,
     settingsHref,
@@ -598,7 +564,6 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     handleUndo,
     handleBranchFromReplay,
     handlePlayAgain,
-    handleResetToCanonical,
     changeAiSpeed,
     toggleHighlightGoals,
     persistPausedSpeed,

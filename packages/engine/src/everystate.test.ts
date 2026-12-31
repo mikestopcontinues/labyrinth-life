@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RulesetSpec } from '@lablife/contract';
 import { check, conform, init } from 'everystate';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { chooseAiAction, createAiRng } from './ai';
 import { PLAYER_COLORS } from './deck';
 import { applyAction, createGame, getActingPlayerIndex } from './engine';
-import { RULESET_PRESETS } from './ruleset';
 import {
   formatTraceJsonl,
   mapActionToSpec,
@@ -14,7 +14,7 @@ import {
   toSpecObservation,
   type SpecObservation,
 } from './trace';
-import type { GameAction, GameState, PlayerConfig, RulesetConfig } from './types';
+import type { GameState, PlayerConfig } from './types';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const specDir = path.resolve(here, '../../../spec');
@@ -61,7 +61,7 @@ describe('everystate formal TLA+ verification', () => {
     expect(naiveRes.result.name).toBe('NoEmptyArmageddonLoop');
   });
 
-  test('LabyrinthLife: spec simulates cleanly and real headless traces conform across Canonical, Infinite Play Mat, and PDF Classic', async () => {
+  test('LabyrinthLife v13: spec simulates cleanly and real headless traces conform across 2P–6P and new phases', async () => {
     const spec = await loadSpec('LabyrinthLife');
     const simRes = check({
       ...spec,
@@ -69,192 +69,88 @@ describe('everystate formal TLA+ verification', () => {
     });
     expect(simRes.result.status).toBe('ok');
 
-    const playmatPreset = RULESET_PRESETS.find((r) => r.id === 'infinite-playmat')!;
-    const pdfClassicPreset = RULESET_PRESETS.find((r) => r.id === 'sudden-death-armageddon')!;
-
-    const cases = [
-      { seed: 'conform-canonical', playerCount: 2, ruleset: undefined, targetPoints: 12 },
-      { seed: 'conform-playmat', playerCount: 2, ruleset: playmatPreset, targetPoints: 12 },
-      { seed: 'conform-classic', playerCount: 2, ruleset: pdfClassicPreset, targetPoints: 12 },
+    const cases: readonly {
+      readonly seed: string;
+      readonly playerCount: number;
+      readonly targetPoints: number;
+      readonly ruleset?: Partial<RulesetSpec>;
+    }[] = [
+      { seed: 'conform-v13-open', playerCount: 2, targetPoints: 14 },
+      { seed: 'conform-v13-pm18', playerCount: 2, targetPoints: 14, ruleset: { board: 'pm18' } },
       {
-        seed: 'conform-v7-play-then-move',
-        playerCount: 2,
-        ruleset: {
-          turnOrderMode: 'play-then-move' as const,
-          luckMode: 'draw2-keep3' as const,
-          matchPoints: 3,
-        },
-        targetPoints: 14,
-      },
-      {
-        seed: 'conform-v10-draw2-pick1',
-        playerCount: 2,
-        ruleset: {
-          turnOrderMode: 'play-then-move' as const,
-          luckMode: 'top-deck-power' as const,
-          commandMode: 'hijack-score' as const,
-          commandSteps: 3,
-          optionalPower: true,
-          voidBehavior: 'optional-swap' as const,
-          goalSwapMode: 'draw2-pick1' as const,
-          freshHexMode: 'once-per-turn' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 24,
-      },
-      {
-        seed: 'conform-v10-crossroads3-no-reshuffle',
-        playerCount: 2,
-        ruleset: {
-          turnOrderMode: 'choice-per-turn' as const,
-          luckMode: 'draw3-keep3' as const,
-          knowHowMode: 'sanctuary' as const,
-          sanctuaryMode: 'perimeter-and-inhabitants' as const,
-          deckExhaustionMode: 'sudden-death-only' as const,
-          voidBehavior: 'optional-swap' as const,
-          goalSwapMode: 'crossroads3' as const,
-          freshHexMode: 'exclude-turn-start' as const,
-          hazardMoveMode: 'ricochet-walls-stop-void' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 24,
-      },
-      {
-        seed: 'conform-3p-crossroads3',
+        seed: 'conform-v13-card-sanctuary',
         playerCount: 3,
+        targetPoints: 14,
         ruleset: {
-          turnOrderMode: 'choice-per-turn' as const,
-          voidBehavior: 'optional-swap' as const,
-          goalSwapMode: 'crossroads3' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
+          defense: {
+            slot: 'know-how',
+            sanctuary: 'self-or-card',
+            luck: 'draw3-keep3',
+            philosophy: 'discard-draw2-pick1',
+          },
+          charm: 'flip-and-peek',
+          chapters: 'midlife-50',
         },
-        targetPoints: 18,
       },
       {
-        seed: 'conform-4p-sanctuary-deviance',
+        seed: 'conform-v13-peek-swap-keep-goal',
+        playerCount: 2,
+        targetPoints: 14,
+        ruleset: {
+          goalSwap: 'draw1-pick-hand',
+          charm: 'peek-and-swap',
+          stealth: 'local-teleport',
+          defense: {
+            slot: 'know-how',
+            sanctuary: 'self-and-card',
+            luck: 'draw2-keep3',
+            philosophy: 'keep-goal-hand',
+          },
+          chapters: 'three-act-33-66',
+          sideHustle: 'greed-only',
+        },
+      },
+      {
+        seed: 'conform-v13-luck-sanctuary',
         playerCount: 4,
-        ruleset: {
-          turnOrderMode: 'play-then-move' as const,
-          devianceMode: 'sanctuary' as const,
-          sanctuaryMode: 'self-and-perimeter' as const,
-          knowHowMode: 'remove-and-draw' as const,
-          luckMode: 'draw2-keep3' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 16,
-      },
-      {
-        seed: 'conform-v12-open3-chapters',
-        playerCount: 3,
-        ruleset: {
-          turnOrderMode: 'choice-per-turn' as const,
-          marketMode: 'open3' as const,
-          creativityMode: 'board-or-market' as const,
-          faithMode: 'table-goal-fallback' as const,
-          chaptersMode: 'midlife-50' as const,
-          greedReinvention: true,
-          sideHustleMode: 'luck-only' as const,
-          lastLapFinale: true,
-          voidBehavior: 'optional-swap' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 16,
-      },
-      {
-        seed: 'conform-v12-twin-explorers',
-        playerCount: 2,
-        ruleset: {
-          turnOrderMode: 'choice-per-turn' as const,
-          marketMode: 'open2' as const,
-          twoPlayerMode: 'twin-explorers-min' as const,
-          chaptersMode: 'three-act-33-66' as const,
-          voidBehavior: 'optional-swap' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 14,
-      },
-      {
-        seed: 'conform-v12-twin-sum-midstride-greed',
-        playerCount: 2,
-        ruleset: {
-          twoPlayerMode: 'twin-explorers-sum' as const,
-          midStridePlay: true,
-          sideHustleMode: 'greed-only' as const,
-          overdriveMode: 'lower-target-by-two' as const,
-          deckExhaustionMode: 'reshuffle-discard' as const,
-          voidBehavior: 'optional-swap' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
-        targetPoints: 14,
-      },
-      {
-        seed: 'conform-v12-allcards-overdrive-midstride',
-        playerCount: 2,
-        ruleset: {
-          connectivityMode: 'all-cards' as const,
-          overdriveMode: 'bonus-match-point' as const,
-          midStridePlay: true,
-          sideHustleMode: 'greed-only' as const,
-          deckExhaustionMode: 'reshuffle-discard' as const,
-          optionalPower: true,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
         targetPoints: 12,
+        ruleset: {
+          board: 'pm18',
+          hazardMove: 'ricochet',
+          freshHex: 'once-per-turn',
+          defense: {
+            slot: 'luck',
+            sanctuary: 'card-only',
+            philosophy: 'discard-draw1-hand',
+          },
+          command: 'canon5',
+          sideHustle: 'know-how-only',
+        },
       },
       {
-        seed: 'conform-5p-canonical-open3-lastlap',
+        seed: 'conform-v13-5p-chapters',
         playerCount: 5,
-        ruleset: {
-          turnOrderMode: 'choice-per-turn' as const,
-          marketMode: 'open3' as const,
-          lastLapFinale: true,
-          voidBehavior: 'optional-swap' as const,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
         targetPoints: 12,
+        ruleset: {
+          charm: 'peek-and-swap',
+          goalSwap: 'blind-top',
+          chapters: 'late-twist-66',
+          sideHustle: 'luck-only',
+        },
       },
       {
-        seed: 'conform-6p-playmat-overdrive',
+        seed: 'conform-v13-6p-pm18',
         playerCount: 6,
-        ruleset: {
-          ...playmatPreset,
-          turnOrderMode: 'choice-per-turn' as const,
-          overdriveMode: 'lower-target-by-two' as const,
-          deckExhaustionMode: 'reshuffle-discard' as const,
-          lastLapFinale: true,
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
-        },
         targetPoints: 10,
+        ruleset: {
+          board: 'pm18',
+          stealth: 'white-or-same-card',
+          defense: {
+            slot: 'philosophy',
+            sanctuary: 'self-or-card',
+            luck: 'replace-hand',
+          },
+        },
       },
     ];
 
@@ -287,7 +183,7 @@ describe('everystate formal TLA+ verification', () => {
     }
   });
 
-  test('LabyrinthLife: small-deck exhaustive check passes and conform negative controls reject illegal phase jumps and card conservation leaks', async () => {
+  test('LabyrinthLife v13: small-deck exhaustive check passes and conform negative controls reject illegal phase jumps and card leaks', async () => {
     const smallSpec = await loadSpec('LabyrinthLife', 'LabyrinthLifeSmall');
     const exhaustiveRes = check(smallSpec);
     expect(exhaustiveRes.result.status).toBe('ok');
@@ -295,7 +191,7 @@ describe('everystate formal TLA+ verification', () => {
 
     const spec = await loadSpec('LabyrinthLife');
     const traceRes = recordGameTrace({
-      seed: 'conform-negative-controls',
+      seed: 'conform-negative-controls-v13',
       playerCount: 2,
       difficulty: 'medium',
       targetPoints: 8,
@@ -305,26 +201,21 @@ describe('everystate formal TLA+ verification', () => {
     const baseline = traceRes.value.observations;
     expect(baseline.length).toBeGreaterThan(10);
 
-    // Baseline conforms cleanly with action labels on every step after Init
     expect(baseline.slice(1).every((obs) => typeof obs.action === 'string')).toBe(true);
     const baselineConf = conform({ ...spec, trace: formatTraceJsonl(baseline) });
     expect(baselineConf.status).toBe('conforms');
 
-    // Negative control 1: illegal phase jump (setup-goal -> move, skipping setup-place & setup-explorer)
+    // Negative control 1: illegal phase jump (setup-goal -> move)
     const illegalJumpTrace: SpecObservation[] = [
       baseline[0]!,
       {
         action: 'SetupGoal',
-        state: {
-          ...baseline[1]!.state,
-          phase: 'move',
-        },
+        state: { ...baseline[1]!.state, phase: 'move' },
       },
     ];
-    const jumpConf = conform({ ...spec, trace: formatTraceJsonl(illegalJumpTrace) });
-    expect(jumpConf.status).toBe('mismatch');
+    expect(conform({ ...spec, trace: formatTraceJsonl(illegalJumpTrace) }).status).toBe('mismatch');
 
-    // Negative control 2: illegal action label for a valid state (e.g. PlayCard during setup-goal)
+    // Negative control 2: illegal action label for a valid state
     const illegalActionTrace: SpecObservation[] = [
       baseline[0]!,
       {
@@ -332,20 +223,18 @@ describe('everystate formal TLA+ verification', () => {
         state: baseline[1]!.state,
       },
     ];
-    const actionConf = conform({ ...spec, trace: formatTraceJsonl(illegalActionTrace) });
-    expect(actionConf.status).toBe('mismatch');
+    expect(conform({ ...spec, trace: formatTraceJsonl(illegalActionTrace) }).status).toBe(
+      'mismatch',
+    );
 
-    // Negative control 3: card conservation leak (drop 1 card from deckCount)
+    // Negative control 3: card conservation leak
     const leakIdx = baseline.findIndex((obs, idx) => idx > 0 && obs.state.deckCount > 0);
     expect(leakIdx).toBeGreaterThan(0);
     const leakedTrace = baseline.slice(0, leakIdx + 1).map((obs, idx) =>
       idx === leakIdx
         ? {
             ...obs,
-            state: {
-              ...obs.state,
-              deckCount: obs.state.deckCount - 1,
-            },
+            state: { ...obs.state, deckCount: obs.state.deckCount - 1 },
           }
         : obs,
     );
@@ -354,244 +243,44 @@ describe('everystate formal TLA+ verification', () => {
     expect(['mismatch', 'invariant']).toContain(leakConf.status);
   });
 
-  test('LabyrinthLife: step-level invariants hold and conform across 5P/6P, Overdrive, LastLapFinale, OpenMarket, and TwinExplorers', async () => {
+  test('LabyrinthLife v13: step-level card conservation holds across PeekAndSwap and KeepGoalHand', async () => {
     const spec = await loadSpec('LabyrinthLife');
-
-    const runCheckedTrace = (options: {
-      readonly seed: string;
-      readonly playerCount: number;
-      readonly targetPoints: number;
-      readonly ruleset: Partial<RulesetConfig>;
-      readonly maxSteps?: number;
-      readonly onStep?: (state: GameState, obs: SpecObservation, action?: GameAction) => void;
-    }) => {
-      const players: PlayerConfig[] = Array.from({ length: options.playerCount }, (_, i) => ({
-        name: `P${i + 1}`,
-        control: 'medium',
-        color: PLAYER_COLORS[i % PLAYER_COLORS.length]!,
-      }));
-      let state = createGame({
-        seed: options.seed,
-        players,
-        targetPoints: options.targetPoints,
-        ruleset: options.ruleset,
-      });
-      const rng = createAiRng(`inv:${options.seed}`);
-      const firstObs = toSpecObservation(state);
-      const observations: SpecObservation[] = [firstObs];
-      const actions: GameAction[] = [];
-      options.onStep?.(state, firstObs);
-
-      const maxSteps = options.maxSteps ?? 1800;
-      for (let i = 0; i < maxSteps && state.phase.kind !== 'game-over'; i++) {
-        const actor = getActingPlayerIndex(state);
-        const control = state.players[actor]?.control ?? 'medium';
-        const action = chooseAiAction(state, control === 'human' ? 'medium' : control, rng);
-        const next = applyAction(state, action);
-        expect(next.ok).toBe(true);
-        if (!next.ok) break;
-        actions.push(action);
-        state = next.value;
-        const obs = toSpecObservation(state, mapActionToSpec(action));
-        observations.push(obs);
-        options.onStep?.(state, obs, action);
-      }
-
-      const seatCount = state.players.length;
-      const caseSpec =
-        seatCount === 2
-          ? spec
-          : {
-              ...spec,
-              config: spec.config.replace('NumPlayers = 2', `NumPlayers = ${seatCount}`),
-            };
-      const conf = conform({
-        ...caseSpec,
-        trace: formatTraceJsonl(observations),
-      });
-      expect(conf.status).toBe('conforms');
-      expect(conf.matched).toBe(observations.length);
-      return { observations, actions, finalState: state };
-    };
-
-    // 1. 5P OpenMarket (open3) + LastLapFinale invariants
-    let prevFinalRound5p = false;
-    let sawMarketDraft5p = false;
-    const res5p = runCheckedTrace({
-      seed: '5p-open3-lastlap-v2',
-      playerCount: 5,
-      targetPoints: 12,
+    const players: PlayerConfig[] = [
+      { name: 'P1', control: 'medium', color: PLAYER_COLORS[0]! },
+      { name: 'P2', control: 'medium', color: PLAYER_COLORS[1]! },
+    ];
+    let state: GameState = createGame({
+      seed: 'v13-conservation-step-check',
+      players,
+      targetPoints: 16,
       ruleset: {
-        turnOrderMode: 'choice-per-turn',
-        marketMode: 'open3',
-        creativityMode: 'board-or-market',
-        lastLapFinale: true,
-        voidBehavior: 'optional-swap',
-        matchPoints: 3,
-        mismatchPoints: 0,
-        deadEndPenalty: -1,
-        voidPoints: -1,
-      },
-      onStep: (st, obs, act) => {
-        expect(st.players).toHaveLength(5);
-        expect(obs.state.totalCards).toBe(120);
-        const marketLen = st.marketCards?.length ?? 0;
-        expect(marketLen).toBeLessThanOrEqual(3);
-        expect(st.crossroadsCards?.length ?? 0).toBe(0);
-        expect(obs.state.faceUpSupplyCount).toBe(marketLen);
-        if (prevFinalRound5p) {
-          expect(st.finalRoundTriggered).toBe(true);
-        }
-        prevFinalRound5p = Boolean(st.finalRoundTriggered);
-        if (act?.type === 'draft-market-card') sawMarketDraft5p = true;
-      },
-    });
-    expect(sawMarketDraft5p).toBe(true);
-    expect(prevFinalRound5p).toBe(true);
-    expect(res5p.finalState.phase.kind).toBe('game-over');
-    if (
-      res5p.finalState.phase.kind === 'game-over' &&
-      res5p.finalState.phase.reasonKind === 'target-reached'
-    ) {
-      expect(res5p.finalState.finalRoundTriggered).toBe(true);
-      expect(res5p.finalState.activePlayerIndex).toBe(4);
-      expect(res5p.finalState.phase.winnerIds).toHaveLength(1);
-      const maxScore = Math.max(...res5p.finalState.players.map((p) => p.score));
-      const winSeat = res5p.finalState.phase.winnerIds[0]!;
-      expect(res5p.finalState.players[winSeat]?.score).toBe(maxScore);
-    }
-
-    // 2. 6P PlayMat + OpenMarket (open2) + Overdrive (lower-target-by-two) invariants
-    const playmatPreset = RULESET_PRESETS.find((r) => r.id === 'infinite-playmat')!;
-    let prevReshuffles6p = 0;
-    let sawOverdriveActive6p = false;
-    let sawMarketDraft6p = false;
-    const res6p = runCheckedTrace({
-      seed: 'inv-6p-playmat-open2-overdrive',
-      playerCount: 6,
-      targetPoints: 18,
-      ruleset: {
-        ...playmatPreset,
-        turnOrderMode: 'choice-per-turn',
-        marketMode: 'open2',
-        overdriveMode: 'lower-target-by-two',
-        deckExhaustionMode: 'reshuffle-discard',
-        voidBehavior: 'optional-swap',
-        matchPoints: 3,
-        mismatchPoints: 0,
-        deadEndPenalty: -1,
-        voidPoints: -1,
-      },
-      onStep: (st, obs, act) => {
-        expect(st.players).toHaveLength(6);
-        expect(obs.state.totalCards).toBe(120);
-        expect(st.marketCards?.length ?? 0).toBeLessThanOrEqual(2);
-        expect(st.crossroadsCards?.length ?? 0).toBe(0);
-        expect(obs.state.faceUpSupplyCount).toBe(st.marketCards?.length ?? 0);
-        const reshuffles = st.reshuffles ?? 0;
-        expect(reshuffles).toBeGreaterThanOrEqual(prevReshuffles6p);
-        prevReshuffles6p = reshuffles;
-        if (reshuffles > 0) sawOverdriveActive6p = true;
-        if (act?.type === 'draft-market-card') sawMarketDraft6p = true;
-      },
-    });
-    expect(sawOverdriveActive6p).toBe(true);
-    expect(sawMarketDraft6p).toBe(true);
-    expect(res6p.finalState.phase.kind).toBe('game-over');
-    if (
-      res6p.finalState.phase.kind === 'game-over' &&
-      res6p.finalState.phase.reasonKind === 'target-reached'
-    ) {
-      const effectiveTarget = Math.max(1, res6p.finalState.targetPoints - 2);
-      const winnerId = res6p.finalState.phase.winnerIds[0]!;
-      expect(res6p.finalState.players[winnerId]?.score).toBeGreaterThanOrEqual(effectiveTarget);
-      expect(res6p.finalState.phase.reason).toContain(`target ${effectiveTarget}`);
-    }
-
-    // 3. Overdrive (bonus-match-point) reshuffle invariant on high target
-    let prevReshufflesOd = 0;
-    let sawBonusMatchPoint = false;
-    const resOd = runCheckedTrace({
-      seed: 'inv-overdrive-bonus-match',
-      playerCount: 3,
-      targetPoints: 24,
-      ruleset: {
-        turnOrderMode: 'choice-per-turn',
-        overdriveMode: 'bonus-match-point',
-        deckExhaustionMode: 'reshuffle-discard',
-        voidBehavior: 'optional-swap',
-        matchPoints: 3,
-        mismatchPoints: 0,
-        deadEndPenalty: -1,
-        voidPoints: -1,
-      },
-      onStep: (st, obs) => {
-        expect(obs.state.totalCards).toBe(120);
-        const reshuffles = st.reshuffles ?? 0;
-        expect(reshuffles).toBeGreaterThanOrEqual(prevReshufflesOd);
-        prevReshufflesOd = reshuffles;
-        for (const ev of st.events.slice(-4)) {
-          if (reshuffles > 0 && ev.pointsDelta === 4) {
-            sawBonusMatchPoint = true;
-          }
-          if (typeof ev.pointsDelta === 'number') {
-            expect(ev.pointsDelta).toBeLessThanOrEqual(reshuffles > 0 ? 4 : 3);
-          }
-        }
-      },
-    });
-    expect(resOd.finalState.phase.kind).toBe('game-over');
-    expect(prevReshufflesOd).toBeGreaterThan(0);
-    expect(sawBonusMatchPoint).toBe(true);
-
-    // 4. TwinExplorers (min & sum) + LastLapFinale + OpenMarket team invariants
-    for (const mode of ['twin-explorers-min', 'twin-explorers-sum'] as const) {
-      let prevFinalRoundTwin = false;
-      const twinRes = runCheckedTrace({
-        seed: `inv-${mode}-lastlap`,
-        playerCount: 2,
-        targetPoints: mode === 'twin-explorers-min' ? 9 : 18,
-        ruleset: {
-          turnOrderMode: 'choice-per-turn',
-          twoPlayerMode: mode,
-          marketMode: 'open3',
-          lastLapFinale: true,
-          voidBehavior: 'optional-swap',
-          matchPoints: 3,
-          mismatchPoints: 0,
-          deadEndPenalty: -1,
-          voidPoints: -1,
+        charm: 'peek-and-swap',
+        goalSwap: 'draw1-pick-hand',
+        defense: {
+          slot: 'know-how',
+          sanctuary: 'self-or-card',
+          luck: 'draw3-keep3',
+          philosophy: 'keep-goal-hand',
         },
-        onStep: (st, obs) => {
-          expect(st.isTwinExplorers).toBe(true);
-          expect(st.players).toHaveLength(4);
-          expect(obs.state.totalCards).toBe(120);
-          expect(st.marketCards?.length ?? 0).toBeLessThanOrEqual(3);
-          if (prevFinalRoundTwin) {
-            expect(st.finalRoundTriggered).toBe(true);
-          }
-          prevFinalRoundTwin = Boolean(st.finalRoundTriggered);
-        },
-      });
-      expect(twinRes.finalState.phase.kind).toBe('game-over');
-      if (twinRes.finalState.phase.kind === 'game-over') {
-        const winners = [...twinRes.finalState.phase.winnerIds].toSorted((a, b) => a - b);
-        if (winners.length > 0) {
-          const isValidTeamUnion =
-            JSON.stringify(winners) === '[0,2]' ||
-            JSON.stringify(winners) === '[1,3]' ||
-            JSON.stringify(winners) === '[0,1,2,3]';
-          expect(isValidTeamUnion).toBe(true);
-        }
-        if (twinRes.finalState.phase.reasonKind === 'target-reached' && winners.length === 2) {
-          expect(twinRes.finalState.finalRoundTriggered).toBe(true);
-          expect(twinRes.finalState.activePlayerIndex).toBe(3);
-          const a = twinRes.finalState.players[winners[0]!]!.score;
-          const b = twinRes.finalState.players[winners[1]!]!.score;
-          const teamScore = mode === 'twin-explorers-min' ? Math.min(a, b) : a + b;
-          expect(teamScore).toBeGreaterThanOrEqual(twinRes.finalState.targetPoints);
-        }
-      }
+        chapters: 'three-act-33-66',
+      },
+    });
+    const rng = createAiRng('v13-cons-rng');
+    const observations: SpecObservation[] = [toSpecObservation(state)];
+    for (let i = 0; i < 600 && state.phase.kind !== 'game-over'; i++) {
+      const actor = getActingPlayerIndex(state);
+      const control = state.players[actor]?.control ?? 'medium';
+      const action = chooseAiAction(state, control === 'human' ? 'medium' : control, rng);
+      const next = applyAction(state, action);
+      expect(next.ok).toBe(true);
+      if (!next.ok) break;
+      state = next.value;
+      const obs = toSpecObservation(state, mapActionToSpec(action, state));
+      expect(obs.state.totalCards).toBe(120);
+      observations.push(obs);
     }
+    const conf = conform({ ...spec, trace: formatTraceJsonl(observations) });
+    expect(conf.status).toBe('conforms');
+    expect(conf.matched).toBe(observations.length);
   });
 });

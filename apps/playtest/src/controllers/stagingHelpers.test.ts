@@ -1,5 +1,5 @@
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createGame,
   initEngine,
   PLAYER_COLORS,
@@ -36,7 +36,7 @@ function makeBaseState(overrides: Partial<GameState> = {}): GameState {
       { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
       { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
     ],
-    ruleset: CANONICAL_ONLINE_RULESET,
+    ruleset: CANONICAL_RULESET,
   });
   return { ...base, ...overrides };
 }
@@ -221,6 +221,25 @@ describe('stagingHelpers', () => {
         ),
       ),
     ).toEqual(['2,-1']);
+
+    const sancBoard: Record<CoordKey, PlacedCard> = {
+      '0,0': { cardId: 42, coord: { q: 0, r: 0 }, rotation: 0, underStack: [] },
+      '1,0': { cardId: 43, coord: { q: 1, r: 0 }, rotation: 0, underStack: [] },
+    };
+    const sancState = makePowerState('know-how', sancBoard);
+    expect(
+      Array.from(
+        computeTargetableBoardKeys(
+          sancState,
+          [
+            { type: 'power-sanctuary', protectSelf: true, target: { kind: 'none' } },
+            { type: 'power-sanctuary', protectSelf: false, target: { kind: 'card', cardId: 43 } },
+          ],
+          null,
+          null,
+        ),
+      ),
+    ).toEqual(['1,0']);
   });
 
   it('computes dimmed board keys and placement previews for staged powers', () => {

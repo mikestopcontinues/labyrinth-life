@@ -134,31 +134,21 @@ fn bivariate_margin_cokriging_respects_same_match_obs_correlation() {
 fn hierarchical_ridge_v2_rbf_captures_distinct_per_p_interior_peaks() {
     let spec = FeaturePlanSpec {
         version: 2,
-        dim: 9,
-        main_end: 9,
-        boards: vec!["pm9".to_owned()],
-        turns: vec!["move-first".to_owned()],
-        hazards: vec![],
-        voids: vec![],
+        dim: 8,
+        main_end: 8,
+        boards: vec!["pm18".to_owned()],
         hmoves: vec![],
-        lucks: vec![],
-        sks: vec![],
-        cmds: vec![],
-        decks: vec![],
-        ladders: vec![],
-        move_steps: vec![],
-        power_uses: vec![],
         fresh_hexes: vec![],
         goal_swaps: vec![],
-        market_modes: vec![],
+        lucks: vec![],
+        philosophies: vec![],
+        sks: vec![],
+        cmds: vec![],
+        stealth_modes: vec![],
+        charm_modes: vec![],
         chapters_modes: vec![],
         side_hustle_modes: vec![],
         greed_reinventions: vec![],
-        last_lap_finales: vec![],
-        mid_stride_plays: vec![],
-        creativity_modes: vec![],
-        faith_modes: vec![],
-        two_player_modes: vec![],
         use_cont_target: true,
         cont_target_center: 18.6,
         cont_target_scale: 5.0,
@@ -173,18 +163,11 @@ fn hierarchical_ridge_v2_rbf_captures_distinct_per_p_interior_peaks() {
     let true_peaks: [f64; 7] = [0.0, 0.0, 26.0, 21.0, 18.0, 16.0, 14.0];
     let base_ax = RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "stop".to_owned(),
         luck: "draw3-keep3".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-and-perim".to_owned(),
         command: "canon3".to_owned(),
-        rules_weight: 2,
-        know_how_override: String::new(),
-        target_offset: 0,
-        deck_exhaustion: String::new(),
         ..Default::default()
     };
     let mut rows = Vec::new();
@@ -193,11 +176,11 @@ fn hierarchical_ridge_v2_rbf_captures_distinct_per_p_interior_peaks() {
         for &t in &[10i16, 14, 18, 22, 26, 30] {
             let mut ax = base_ax.clone();
             if (t - 10) % 8 == 0 {
-                ax.board = "pm9".to_owned();
+                ax.board = "pm18".to_owned();
             }
             let row = eval_feature_sparse_for_cell(&spec, &ax, p, t);
             let dist = f64::from(t) - true_peaks[p];
-            let y = 88.0 - 0.18 * dist * dist + if ax.board == "pm9" { -1.5 } else { 0.0 };
+            let y = 88.0 - 0.18 * dist * dist + if ax.board == "pm18" { -1.5 } else { 0.0 };
             rows.push(row);
             obs_meta.push((format!("cfg-{}", ax.board), p, t, y));
         }
@@ -302,43 +285,33 @@ fn condition_target_curve_1d_eliminates_pothole_evasion() {
 #[test]
 fn predict_ridge_target_curve_exact_matches_predict_ridge_sparse_bit_for_bit() {
     let boards = vec!["pm18".to_owned()];
-    let turns = vec!["play-then-move".to_owned(), "move-first".to_owned()];
-    let hazards = vec!["all-three".to_owned()];
-    let voids = vec!["auto-replace".to_owned()];
     let hmoves = vec!["ricochet".to_owned()];
-    let lucks = vec!["draw3-keep3".to_owned()];
-    let sks = vec!["know-how|self-or-perim|".to_owned()];
-    let cmds = vec!["hijack3".to_owned()];
-    let decks = vec!["no-reshuffle-sd".to_owned()];
-    let move_steps = vec!["6".to_owned()];
-    let power_uses = vec!["optional".to_owned()];
     let fresh_hexes = vec!["once-per-turn".to_owned()];
-    let goal_swaps = vec!["draw2-pick1".to_owned()];
+    let goal_swaps = vec!["draw2-pick1".to_owned(), "draw1-pick-hand".to_owned()];
+    let lucks = vec!["draw3-keep3".to_owned()];
+    let philosophies = vec!["keep-goal-hand".to_owned()];
+    let sks = vec!["know-how|self-or-perim".to_owned()];
     let slots = vec!["know-how".to_owned()];
-    let market_modes = vec!["open-3".to_owned()];
+    let cmds = vec!["hijack3".to_owned()];
+    let stealth_modes = vec!["local-teleport".to_owned()];
+    let charm_modes = vec!["peek-and-swap".to_owned()];
     let chapters_modes = vec!["midlife-50".to_owned(), "three-act-33-66".to_owned()];
     let side_hustle_modes = vec!["luck-only".to_owned()];
-    let mid_stride_plays = vec!["on".to_owned()];
     let spec = build_feature_plan_spec(
         &FeaturePlanDomains {
             boards: &boards,
-            turns: &turns,
-            hazards: &hazards,
-            voids: &voids,
             hmoves: &hmoves,
-            lucks: &lucks,
-            sks: &sks,
-            cmds: &cmds,
-            decks: &decks,
-            move_steps: &move_steps,
-            power_uses: &power_uses,
             fresh_hexes: &fresh_hexes,
             goal_swaps: &goal_swaps,
+            lucks: &lucks,
+            philosophies: &philosophies,
+            sks: &sks,
             slots: &slots,
-            market_modes: &market_modes,
+            cmds: &cmds,
+            stealth_modes: &stealth_modes,
+            charm_modes: &charm_modes,
             chapters_modes: &chapters_modes,
             side_hustle_modes: &side_hustle_modes,
-            mid_stride_plays: &mid_stride_plays,
             ..FeaturePlanDomains::default()
         },
         TargetRangeConfig {
@@ -374,19 +347,16 @@ fn predict_ridge_target_curve_exact_matches_predict_ridge_sparse_bit_for_bit() {
     };
     let ax = RulesetAxes {
         board: "pm18".to_owned(),
-        turn_order: "play-then-move".to_owned(),
-        hazards: "all-three".to_owned(),
-        void_rule: "auto-replace".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw3-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        deck_exhaustion: "no-reshuffle-sd".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw3-keep3".to_owned(),
+        philosophy_mode: "keep-goal-hand".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "local-teleport".to_owned(),
+        charm_mode: "peek-and-swap".to_owned(),
         ..RulesetAxes::default()
     };
     let base = precompute_rule_base(&spec, &ax);
@@ -560,31 +530,21 @@ proptest::proptest! {
 fn pooled_design_matrix_fit_matches_direct_fit_bit_for_bit() {
     let spec = FeaturePlanSpec {
         version: 2,
-        dim: 9,
-        main_end: 9,
-        boards: vec!["pm9".to_owned()],
-        turns: vec!["move-first".to_owned()],
-        hazards: vec![],
-        voids: vec![],
+        dim: 8,
+        main_end: 8,
+        boards: vec!["pm18".to_owned()],
         hmoves: vec![],
-        lucks: vec![],
-        sks: vec![],
-        cmds: vec![],
-        decks: vec![],
-        ladders: vec![],
-        move_steps: vec![],
-        power_uses: vec![],
         fresh_hexes: vec![],
         goal_swaps: vec![],
-        market_modes: vec![],
+        lucks: vec![],
+        philosophies: vec![],
+        sks: vec![],
+        cmds: vec![],
+        stealth_modes: vec![],
+        charm_modes: vec![],
         chapters_modes: vec![],
         side_hustle_modes: vec![],
         greed_reinventions: vec![],
-        last_lap_finales: vec![],
-        mid_stride_plays: vec![],
-        creativity_modes: vec![],
-        faith_modes: vec![],
-        two_player_modes: vec![],
         use_cont_target: true,
         cont_target_center: 18.6,
         cont_target_scale: 5.0,
@@ -598,18 +558,11 @@ fn pooled_design_matrix_fit_matches_direct_fit_bit_for_bit() {
     };
     let base_ax = RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "stop".to_owned(),
         luck: "draw3-keep3".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "perim-only".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
         command: "hijack3".to_owned(),
-        rules_weight: 8,
-        know_how_override: String::new(),
-        target_offset: 0,
-        deck_exhaustion: String::new(),
         ..Default::default()
     };
     let mut design_rows = Vec::new();
@@ -620,7 +573,7 @@ fn pooled_design_matrix_fit_matches_direct_fit_bit_for_bit() {
         for &t in &[12i16, 16, 20, 24, 28] {
             let mut ax = base_ax.clone();
             if (t + p as i16) % 3 == 0 {
-                ax.board = "pm9".to_owned();
+                ax.board = "pm18".to_owned();
             }
             let sp = eval_feature_sparse_for_cell(&spec, &ax, p, t);
             let idx = design_rows.len();
@@ -671,36 +624,31 @@ fn pooled_design_matrix_fit_matches_direct_fit_bit_for_bit() {
 }
 
 #[test]
-fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
+fn cartesian_space_enforces_v13_defense_slot_coherence_and_15_seg_key_roundtrip() {
     let sweep_cfg = SweepConfig {
-        schema_version: 2,
-        updated_at: "2026-12-27T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: Some("test".to_owned()),
         axes: SweepAxesConfig {
-            board: vec!["open".to_owned(), "pm9".to_owned()],
-            turn_order: vec!["choice".to_owned()],
-            hazards: vec!["physical-only".to_owned()],
-            void_rule: vec!["optional-swap".to_owned()],
+            board: vec!["open".to_owned(), "pm18".to_owned()],
             hazard_move: vec!["stop".to_owned(), "ricochet".to_owned()],
-            luck: vec!["draw2-keep3".to_owned(), "sanctuary".to_owned()],
-            sanctuary_slot: vec!["know-how".to_owned(), "luck".to_owned()],
-            sanctuary_mode: vec!["self-or-perim".to_owned()],
-            know_how_override: vec!["remove-only".to_owned()],
+            fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
+            goal_swap: vec!["draw2-pick1".to_owned(), "draw1-pick-hand".to_owned()],
+            sanctuary_slot: vec![
+                "know-how".to_owned(),
+                "luck".to_owned(),
+                "philosophy".to_owned(),
+            ],
+            sanctuary_mode: vec!["self-or-perim".to_owned(), "card-only".to_owned()],
+            luck: vec!["draw2-keep3".to_owned(), "draw3-keep3".to_owned()],
+            philosophy_mode: vec!["discard-blind-top".to_owned(), "keep-goal-hand".to_owned()],
             command: vec!["hijack3".to_owned()],
-            deck_exhaustion: vec!["reshuffle".to_owned()],
-            goal_swap: vec!["draw2-pick1".to_owned(), "crossroads3".to_owned()],
-            market_mode: vec!["blind-deck".to_owned(), "open-3".to_owned()],
+            stealth_mode: vec!["white-only".to_owned(), "local-teleport".to_owned()],
+            charm_mode: vec!["flip-only".to_owned(), "peek-and-swap".to_owned()],
             chapters_mode: vec!["off".to_owned(), "three-act-33-66".to_owned()],
             side_hustle_mode: vec!["off".to_owned(), "luck-only".to_owned()],
             greed_reinvention: vec!["off".to_owned(), "on".to_owned()],
-            last_lap_finale: vec!["off".to_owned(), "on".to_owned()],
-            mid_stride_play: vec!["off".to_owned(), "on".to_owned()],
-            creativity_mode: vec!["board-only".to_owned(), "board-or-market".to_owned()],
-            faith_mode: vec!["own-goal-only".to_owned(), "table-goal-fallback".to_owned()],
-            two_player_mode: vec!["standard".to_owned(), "twin-explorers-sum".to_owned()],
-            ..Default::default()
         },
-        target_ladders: Vec::new(),
         target_range: TargetRangeConfig::default(),
         constraints: SweepConstraints {
             require_coherent: true,
@@ -712,41 +660,35 @@ fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
             batch_games: 1000,
         },
     };
-    let space = CartesianSpace::from_sweep_config(sweep_cfg).expect("wave-b space");
+    assert_eq!(sweep_cfg.target_range.max, 34);
+    let space = CartesianSpace::from_sweep_config(sweep_cfg).expect("v13 space");
     assert!(space.feature_plan.dim <= 300);
-    assert_eq!(space.feature_plan.axis_domains_map().len(), 20);
-    // Hazard/Market combos: blind-deck x {draw2-pick1, crossroads3} x {board-only} = 2
-    //                     + open-3 x {draw2-pick1} x {board-only, board-or-market} = 2 -> total 4
-    assert_eq!(space.hazard_void_pairs.len(), 4);
-    // Luck/Sanctuary combos: (draw2-keep3, know-how) + (sanctuary, luck) = 2 (no dual sanctuary!)
-    assert_eq!(space.sk_combos.len(), 2);
+    assert_eq!(space.feature_plan.axis_domains_map().len(), 12);
+    // know-how: 2*2*2 = 8, luck: 2*2 = 4, philosophy: 2*2 = 4 => 16
+    assert_eq!(space.sk_combos.len(), 16);
 
     let all = space.enumerate_all();
     assert_eq!(all.len(), space.total_configs);
     for cfg in all.iter().take(64) {
         assert_eq!(
             cfg.key.split('|').count(),
-            25,
-            "expected 25-segment key: {}",
+            15,
+            "expected 15-segment key: {}",
             cfg.key
         );
         let parsed = space
             .parse_active_key(&cfg.key)
             .expect("roundtrip parse_active_key");
         assert_eq!(parsed.key, cfg.key);
-        assert!(
-            !(cfg.axes.market_mode != "blind-deck" && cfg.axes.goal_swap == "crossroads3"),
-            "illegal OpenMarket+Crossroads3 leaked"
-        );
-        assert!(
-            !(cfg.axes.market_mode == "blind-deck"
-                && cfg.axes.creativity_mode == "board-or-market"),
-            "illegal BlindDeck+BoardOrMarket leaked"
-        );
         assert_eq!(
             cfg.axes.luck == "sanctuary",
             cfg.axes.sanctuary_slot == "luck",
             "mismatched luck/sanctuary_slot leaked"
+        );
+        assert_eq!(
+            cfg.axes.philosophy_mode == "sanctuary",
+            cfg.axes.sanctuary_slot == "philosophy",
+            "mismatched philosophy_mode/sanctuary_slot leaked"
         );
     }
 
@@ -768,10 +710,10 @@ fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
         );
     }
 
-    // Strict config-key parser rejects bogus values & incoherent combos without silent coercion
+    // Strict config-key parser rejects incoherent DefenseSlot without silent coercion
     let mut bad_segs: Vec<&str> = focus.key.split('|').collect();
-    bad_segs[15] = "blind-deck";
-    bad_segs[21] = "board-or-market";
+    bad_segs[4] = "know-how";
+    bad_segs[7] = "sanctuary";
     let bad_key = bad_segs.join("|");
     assert!(parse_config_key_axes_strict(&bad_key).is_err());
 
@@ -780,6 +722,7 @@ fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
     none_only_cfg.axes.sanctuary_slot = vec!["none".to_owned()];
     none_only_cfg.axes.sanctuary_mode = vec!["none".to_owned()];
     none_only_cfg.axes.luck = vec!["draw2-keep3".to_owned()];
+    none_only_cfg.axes.philosophy_mode = vec!["discard-blind-top".to_owned()];
     let none_space = CartesianSpace::from_sweep_config(none_only_cfg)
         .expect("sanctuary_slot=none + sanctuary_mode=none valid");
     assert_eq!(none_space.sk_combos.len(), 1);
@@ -827,10 +770,10 @@ fn cartesian_space_enforces_wave_b_coherence_and_25_seg_key_roundtrip() {
 fn sparse_ridge_and_hierarchical_ridge_are_invariant_to_unsorted_sparse_rows() {
     let fp = build_feature_plan_spec(
         &FeaturePlanDomains {
-            boards: &["pm9".to_owned()],
-            turns: &["move-first".to_owned()],
-            hmoves: &["stop".to_owned()],
-            decks: &["no-reshuffle-sd".to_owned()],
+            boards: &["pm18".to_owned()],
+            hmoves: &["ricochet".to_owned()],
+            stealth_modes: &["local-teleport".to_owned()],
+            charm_modes: &["peek-and-swap".to_owned()],
             ..Default::default()
         },
         TargetRangeConfig {

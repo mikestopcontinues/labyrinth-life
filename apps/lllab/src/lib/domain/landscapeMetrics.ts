@@ -125,7 +125,7 @@ export interface EligibilityFilter {
   readonly requireGatePass: boolean;
   readonly maxDeadEndDodge: number | null;
   readonly boardFilter: string;
-  readonly turnOrderFilter: string;
+  readonly hazardMoveFilter: string;
   readonly minAvgN: number;
 }
 
@@ -134,7 +134,7 @@ export const DEFAULT_ELIGIBILITY: EligibilityFilter = {
   requireGatePass: true,
   maxDeadEndDodge: null,
   boardFilter: 'all',
-  turnOrderFilter: 'all',
+  hazardMoveFilter: 'all',
   minAvgN: 0,
 };
 
@@ -145,8 +145,7 @@ export interface ExclusionInfo {
 
 export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter): ExclusionInfo {
   const reasons: string[] = [];
-  if (filter.requireCoherent && !rec.coherent)
-    reasons.push('invalid combo (0-pt void + optional swap)');
+  if (filter.requireCoherent && !rec.coherent) reasons.push('invalid defense slot combo');
   if (filter.requireGatePass && !rec.okAll) reasons.push('failed playability check');
   if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {
     reasons.push(`Dead-end dodges ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
@@ -154,8 +153,8 @@ export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter)
   if (filter.boardFilter !== 'all' && rec.axes.board !== filter.boardFilter) {
     reasons.push(`board ≠ ${filter.boardFilter}`);
   }
-  if (filter.turnOrderFilter !== 'all' && rec.axes.turn_order !== filter.turnOrderFilter) {
-    reasons.push(`turn order ≠ ${filter.turnOrderFilter}`);
+  if (filter.hazardMoveFilter !== 'all' && rec.axes.hazard_move !== filter.hazardMoveFilter) {
+    reasons.push(`hazard move ≠ ${filter.hazardMoveFilter}`);
   }
   if (filter.minAvgN > 0 && rec.ai.avgN < filter.minAvgN) {
     reasons.push(`${rec.ai.avgN} games < ${filter.minAvgN} min`);

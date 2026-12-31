@@ -4,61 +4,41 @@ import { escapeHtml } from '~/lib/domain/html';
 import type { ConvergencePoint } from '~/lib/domain/schemas';
 import {
   resolveSweepChaptersMode,
-  resolveSweepCreativityMode,
-  resolveSweepFaithMode,
+  resolveSweepCharmMode,
   resolveSweepFreshHex,
   resolveSweepGoalSwap,
   resolveSweepGreedReinvention,
-  resolveSweepLastLapFinale,
-  resolveSweepMarketMode,
-  resolveSweepMidStridePlay,
-  resolveSweepMoveSteps,
-  resolveSweepPowerUse,
+  resolveSweepPhilosophyMode,
   resolveSweepSideHustleMode,
-  resolveSweepTwoPlayerMode,
+  resolveSweepStealthMode,
   type NonTargetSweepAxisKey,
   type SweepAxes,
 } from '~/lib/domain/sweep';
 
 export function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): readonly string[] {
   switch (axis) {
-    case 'move_steps':
-      return resolveSweepMoveSteps(axes);
-    case 'power_use':
-      return resolveSweepPowerUse(axes);
     case 'fresh_hex':
       return resolveSweepFreshHex(axes);
     case 'goal_swap':
       return resolveSweepGoalSwap(axes);
-    case 'market_mode':
-      return resolveSweepMarketMode(axes);
+    case 'philosophy_mode':
+      return resolveSweepPhilosophyMode(axes);
+    case 'stealth_mode':
+      return resolveSweepStealthMode(axes);
+    case 'charm_mode':
+      return resolveSweepCharmMode(axes);
     case 'chapters_mode':
       return resolveSweepChaptersMode(axes);
     case 'side_hustle_mode':
       return resolveSweepSideHustleMode(axes);
     case 'greed_reinvention':
       return resolveSweepGreedReinvention(axes);
-    case 'last_lap_finale':
-      return resolveSweepLastLapFinale(axes);
-    case 'mid_stride_play':
-      return resolveSweepMidStridePlay(axes);
-    case 'creativity_mode':
-      return resolveSweepCreativityMode(axes);
-    case 'faith_mode':
-      return resolveSweepFaithMode(axes);
-    case 'two_player_mode':
-      return resolveSweepTwoPlayerMode(axes);
     case 'board':
     case 'command':
-    case 'deck_exhaustion':
     case 'hazard_move':
-    case 'hazards':
-    case 'know_how_override':
     case 'luck':
     case 'sanctuary_mode':
     case 'sanctuary_slot':
-    case 'turn_order':
-    case 'void_rule':
       return axes[axis];
   }
   return axis satisfies never;

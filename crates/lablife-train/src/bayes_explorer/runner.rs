@@ -1,5 +1,6 @@
 use super::batch_builder::{InFlightBatch, build_batch_from_plan};
 use super::bgg::{compute_bgg_gradients, discover_and_load_cqr_model};
+use super::canaries::{MechanicActivationTotals, evaluate_canaries};
 use super::publisher::{PublisherHandle, PublisherThreadInit};
 use super::snapshot_meta::{compute_and_publish, load_existing_loops_history};
 use super::types::{
@@ -38,6 +39,7 @@ struct LiveLoopState {
     last_games_per_sec: f64,
     last_batch_summary: String,
     last_published_status: &'static str,
+    last_mechanic_totals: Option<MechanicActivationTotals>,
 }
 
 impl LiveLoopState {
@@ -96,6 +98,7 @@ impl LiveLoopState {
             last_games_per_sec: self.last_games_per_sec,
             last_batch_summary: self.last_batch_summary.clone(),
             last_config_warning: self.last_config_warning.clone(),
+            mechanic_totals: self.last_mechanic_totals.clone(),
         }
     }
 }
@@ -170,6 +173,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         last_games_per_sec: 0.0,
         last_batch_summary: "Initializing".to_owned(),
         last_published_status: "running",
+        last_mechanic_totals: None,
     };
 
     let mut measured: BTreeMap<String, CellOutput> = BTreeMap::new();
@@ -230,6 +234,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             "[rust-bayes-explore] In-process Metal engine ready in {:.1}s — {}",
             ready.wall_sec, live.last_batch_summary
         );
+        live.last_mechanic_totals = Some(eng.mechanic_totals());
         engine = Some(eng);
     }
 
@@ -272,6 +277,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             last_games_per_sec: live.last_games_per_sec,
             last_batch_summary: &live.last_batch_summary,
             last_config_warning: live.last_config_warning.as_deref(),
+            mechanic_totals: live.last_mechanic_totals.as_ref(),
         };
         let _ = compute_and_publish(
             &prep_pool,
@@ -499,6 +505,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         live.total_leaves = resp.total_leaves_run;
         live.last_evals_per_sec = resp.evals_per_sec;
         live.last_games_per_sec = resp.games_per_sec;
+        live.last_mechanic_totals = Some(eng.mechanic_totals());
         for c in resp.cells {
             let p_c = c.row.players.clamp(2, 6);
             let sk = semantic_cell_key(&c.row.axes, p_c, c.row.target);
@@ -515,6 +522,22 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &measured,
             live.sweep_cfg.sampler.max_cell_n,
         );
+        let batch_canaries = evaluate_canaries(&measured, live.last_mechanic_totals.as_ref());
+        if !batch_canaries.healthy {
+            let first = batch_canaries
+                .alerts
+                .first()
+                .map_or("unknown", |a| a.message.as_str());
+            eprintln!(
+                "[rust-bayes-explore] WARNING batch #{} canary alert (non_finite={} fizzle={} dead={} skew={} stall={}): {first}",
+                curr_batch.batch_id,
+                batch_canaries.non_finite_count,
+                batch_canaries.high_fizzle_count,
+                batch_canaries.dead_mechanic_count,
+                batch_canaries.high_seat_skew_count,
+                batch_canaries.high_stall_count,
+            );
+        }
         batches_since_publish += 1;
 
         publisher.harvest_bg(&mut plan, &mut pub_tracker, &mut live.last_published_status);

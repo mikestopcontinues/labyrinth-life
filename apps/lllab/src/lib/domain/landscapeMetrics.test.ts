@@ -18,7 +18,7 @@ import type { ConfigAxes, JointRecord } from './schemas';
 function makeRec(overrides: {
   readonly key: string;
   readonly board?: ConfigAxes['board'];
-  readonly turn_order?: ConfigAxes['turn_order'];
+  readonly hazard_move?: ConfigAxes['hazard_move'];
   readonly eb246?: number;
   readonly eb5?: number;
   readonly avgN?: number;
@@ -44,14 +44,19 @@ function makeRec(overrides: {
     okAll: overrides.okAll ?? true,
     axes: {
       board: overrides.board ?? 'open',
-      turn_order: overrides.turn_order ?? 'choice',
-      hazards: 'physical-only',
-      void_rule: 'optional-swap',
-      hazard_move: 'stop',
+      hazard_move: overrides.hazard_move ?? 'stop',
+      fresh_hex: 'off',
+      goal_swap: 'draw2-pick1',
+      sanctuary_slot: 'philosophy',
+      sanctuary_mode: 'card-only',
       luck: 'draw3-keep3',
-      sanctuary_slot: 'deviance',
-      sanctuary_mode: 'perim-inhab',
+      philosophy_mode: 'sanctuary',
       command: 'canon5',
+      stealth_mode: 'white-only',
+      charm_mode: 'flip-only',
+      chapters_mode: 'off',
+      side_hustle_mode: 'off',
+      greed_reinvention: 'on',
       rules_weight: 5,
     },
     ai: {
@@ -221,8 +226,8 @@ describe('landscapeMetrics domain helpers', () => {
   it('evaluates every classifyEligibility predicate individually and in combination', () => {
     const rec = makeRec({
       key: 'elig',
-      board: 'pm9',
-      turn_order: 'move-first',
+      board: 'pm18',
+      hazard_move: 'ricochet',
       coherent: false,
       okAll: false,
       ded: 0.75,
@@ -234,24 +239,24 @@ describe('landscapeMetrics domain helpers', () => {
       requireGatePass: true,
       maxDeadEndDodge: 0.25,
       boardFilter: 'open',
-      turnOrderFilter: 'choice',
+      hazardMoveFilter: 'stop',
       minAvgN: 20,
     });
     expect(allFail.excluded).toBe(true);
     expect(allFail.reasons).toHaveLength(6);
-    expect(allFail.reasons[0]).toContain('invalid combo');
+    expect(allFail.reasons[0]).toContain('invalid defense slot combo');
     expect(allFail.reasons[1]).toContain('failed playability check');
     expect(allFail.reasons[2]).toContain('Dead-end dodges');
     expect(allFail.reasons[3]).toContain('board ≠ open');
-    expect(allFail.reasons[4]).toContain('turn order ≠ choice');
+    expect(allFail.reasons[4]).toContain('hazard move ≠ stop');
     expect(allFail.reasons[5]).toContain('10 games < 20 min');
 
     const allPass = classifyEligibility(rec, {
       requireCoherent: false,
       requireGatePass: false,
       maxDeadEndDodge: 0.75,
-      boardFilter: 'pm9',
-      turnOrderFilter: 'move-first',
+      boardFilter: 'pm18',
+      hazardMoveFilter: 'ricochet',
       minAvgN: 10,
     });
     expect(allPass).toEqual({ excluded: false, reasons: [] });

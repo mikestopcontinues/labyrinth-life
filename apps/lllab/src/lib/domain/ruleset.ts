@@ -15,40 +15,26 @@ export function extractTargetLadderFromKey(recordKey?: string): string | null {
 
 export function readAxisValue(axes: ConfigAxes, key: EditableAxisKey, recordKey?: string): string {
   switch (key) {
-    case 'move_steps':
-      return '5';
     case 'target_offset': {
       const ladder = extractTargetLadderFromKey(recordKey);
       if (ladder) return ladder;
       return String(axes.target_offset ?? 0);
     }
-    case 'goal_swap':
-      if (axes.void_rule !== 'optional-swap') return 'blind-top';
-      return resolveAxisOptionOrDefault('goal_swap', axes.goal_swap);
-    case 'know_how_override':
-      return axes.know_how_override || 'default';
     case 'board':
-    case 'turn_order':
-    case 'hazards':
-    case 'void_rule':
     case 'hazard_move':
-    case 'luck':
+    case 'fresh_hex':
+    case 'goal_swap':
     case 'sanctuary_slot':
     case 'sanctuary_mode':
+    case 'luck':
+    case 'philosophy_mode':
     case 'command':
-    case 'deck_exhaustion':
-    case 'power_use':
-    case 'fresh_hex':
-    case 'market_mode':
+    case 'stealth_mode':
+    case 'charm_mode':
     case 'chapters_mode':
     case 'side_hustle_mode':
     case 'greed_reinvention':
-    case 'last_lap_finale':
-    case 'mid_stride_play':
-    case 'creativity_mode':
-    case 'faith_mode':
-    case 'two_player_mode':
-      return resolveAxisOptionOrDefault(key, axes[key]);
+      return resolveAxisOptionOrDefault(key, axes[key] || undefined);
     default: {
       const exhaustive: never = key;
       return exhaustive;
@@ -90,9 +76,6 @@ export function formatAxisValue(key: EditableAxisKey, raw: string): string {
     });
     return parts.join(' · ');
   }
-  if (key === 'move_steps') {
-    return `${raw} steps`;
-  }
   const opt = getAxisOption(key, raw);
   if (!opt) return raw;
   return opt.vector ? `${opt.label} (${opt.vector})` : opt.label;
@@ -111,7 +94,6 @@ export function formatCompactAxisValue(key: EditableAxisKey, raw: string): strin
     });
     return nums.join('/');
   }
-  if (key === 'move_steps') return `${raw} steps`;
   const opt = getAxisOption(key, raw);
   if (!opt) return raw;
   return opt.compactLabel ?? opt.vector ?? opt.label;
@@ -131,39 +113,34 @@ export interface RulesetDisplayLines {
 export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
   const turn: RulesetDisplayToken[] = [
     { text: formatCompactAxisValue('board', axes.board) },
-    { text: formatAxisValue('turn_order', axes.turn_order) },
-    {
-      text: formatAxisValue('power_use', axes.power_use === 'optional' ? 'optional' : 'mandatory'),
-    },
+    { text: formatAxisValue('hazard_move', axes.hazard_move) },
   ];
   if (axes.fresh_hex && axes.fresh_hex !== 'off') {
     turn.push({ text: formatAxisValue('fresh_hex', axes.fresh_hex) });
   }
-  if (axes.mid_stride_play === 'on') {
-    turn.push({ text: formatAxisValue('mid_stride_play', 'on') });
-  }
-  if (axes.two_player_mode && axes.two_player_mode !== 'standard') {
-    turn.push({ text: formatAxisValue('two_player_mode', axes.two_player_mode) });
+  if (axes.chapters_mode && axes.chapters_mode !== 'off') {
+    turn.push({ text: formatAxisValue('chapters_mode', axes.chapters_mode) });
   }
 
   const hazardsVoid: RulesetDisplayToken[] = [
-    { text: formatCompactAxisValue('hazards', axes.hazards) },
-    { text: formatCompactAxisValue('hazard_move', axes.hazard_move) },
-    { text: formatAxisValue('void_rule', axes.void_rule) },
+    {
+      text: formatAxisValue('goal_swap', axes.goal_swap || 'draw2-pick1'),
+    },
   ];
-  if (axes.void_rule === 'optional-swap') {
+  if (axes.stealth_mode && axes.stealth_mode !== 'white-only') {
     hazardsVoid.push({
-      text: formatAxisValue('goal_swap', axes.goal_swap ?? 'blind-top'),
+      text: formatAxisValue('stealth_mode', axes.stealth_mode),
+      swatch: POWER_HUES.stealth,
     });
   }
-  if (axes.market_mode && axes.market_mode !== 'blind-deck') {
-    hazardsVoid.push({ text: formatAxisValue('market_mode', axes.market_mode) });
+  if (axes.charm_mode && axes.charm_mode !== 'flip-only') {
+    hazardsVoid.push({
+      text: formatAxisValue('charm_mode', axes.charm_mode),
+      swatch: POWER_HUES.charm,
+    });
   }
 
-  const powersEndgame: RulesetDisplayToken[] = [
-    { text: formatAxisValue('luck', axes.luck), swatch: POWER_HUES.luck },
-    { text: formatAxisValue('command', axes.command), swatch: POWER_HUES.command },
-  ];
+  const powersEndgame: RulesetDisplayToken[] = [];
   if (axes.sanctuary_slot !== 'none') {
     const scope =
       axes.sanctuary_mode && axes.sanctuary_mode !== 'none'
@@ -174,16 +151,23 @@ export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
       swatch: POWER_HUES[axes.sanctuary_slot],
     });
   }
+  if (axes.sanctuary_slot !== 'luck') {
+    powersEndgame.push({ text: formatAxisValue('luck', axes.luck), swatch: POWER_HUES.luck });
+  }
   if (
-    axes.sanctuary_slot !== 'know-how' &&
-    axes.know_how_override &&
-    axes.know_how_override !== 'default'
+    axes.sanctuary_slot !== 'philosophy' &&
+    axes.philosophy_mode &&
+    axes.philosophy_mode !== 'discard-blind-top'
   ) {
     powersEndgame.push({
-      text: formatAxisValue('know_how_override', axes.know_how_override),
-      swatch: POWER_HUES['know-how'],
+      text: formatAxisValue('philosophy_mode', axes.philosophy_mode),
+      swatch: POWER_HUES.philosophy,
     });
   }
+  powersEndgame.push({
+    text: formatAxisValue('command', axes.command),
+    swatch: POWER_HUES.command,
+  });
   if (axes.side_hustle_mode && axes.side_hustle_mode !== 'off') {
     powersEndgame.push({ text: formatAxisValue('side_hustle_mode', axes.side_hustle_mode) });
   }
@@ -192,27 +176,6 @@ export function formatRulesetLines(axes: ConfigAxes): RulesetDisplayLines {
       text: formatAxisValue('greed_reinvention', 'on'),
       swatch: POWER_HUES.greed,
     });
-  }
-  if (axes.creativity_mode === 'board-or-market') {
-    powersEndgame.push({
-      text: formatAxisValue('creativity_mode', 'board-or-market'),
-      swatch: POWER_HUES.creativity,
-    });
-  }
-  if (axes.faith_mode === 'table-goal-fallback') {
-    powersEndgame.push({
-      text: formatAxisValue('faith_mode', 'table-goal-fallback'),
-      swatch: POWER_HUES.faith,
-    });
-  }
-  powersEndgame.push({
-    text: formatAxisValue('deck_exhaustion', axes.deck_exhaustion || 'reshuffle'),
-  });
-  if (axes.chapters_mode && axes.chapters_mode !== 'off') {
-    powersEndgame.push({ text: formatAxisValue('chapters_mode', axes.chapters_mode) });
-  }
-  if (axes.last_lap_finale === 'on') {
-    powersEndgame.push({ text: formatAxisValue('last_lap_finale', 'on') });
   }
 
   return { turn, hazardsVoid, powersEndgame };

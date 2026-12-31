@@ -396,7 +396,8 @@ pub(super) fn build_snapshot_plan(
         }
         if bd == headline_board {
             headline_passing_len = bd_passing.len();
-            pareto_hv = compute_hypervolume(&hv_points, 70.0, 70.0);
+            // Reference `(60.0, 70.0)` reflects the fresh v13 epoch shift (`score_cell_ai` mean 81.3 -> 73.0).
+            pareto_hv = compute_hypervolume(&hv_points, 60.0, 70.0);
         }
     }
 

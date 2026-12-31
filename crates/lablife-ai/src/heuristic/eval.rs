@@ -5,10 +5,12 @@ use lablife_rules::engine::shares_power_with_goal;
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{
     GameAction, GamePhase, GameState, GoalSwapMode, HexCoord, PlayerId, PlayerState, Power,
+    STEPS_PER_MOVE,
 };
 
 #[inline]
-pub fn power_base_utility(power: Power) -> f32 {
+#[must_use]
+pub const fn power_base_utility(power: Power) -> f32 {
     match power {
         Power::Gusto => 4.2,
         Power::Stealth => 4.0,
@@ -29,13 +31,9 @@ pub fn power_base_utility(power: Power) -> f32 {
     }
 }
 
+#[must_use]
 pub fn count_board_matches_for_card(state: &GameState, goal_card_id: lablife_core::CardId) -> u32 {
-    let card = state.card(goal_card_id);
-    let mask = if state.ruleset.avatar_single_power_goal {
-        card.powers[0].bit()
-    } else {
-        card.power_mask()
-    };
+    let mask = state.card(goal_card_id).power_mask();
     if mask == 0 {
         return 0;
     }
@@ -46,6 +44,7 @@ pub fn count_board_matches_for_card(state: &GameState, goal_card_id: lablife_cor
         .count() as u32
 }
 
+#[must_use]
 pub fn count_board_goal_matches(state: &GameState, player: &PlayerState) -> u32 {
     if player.goal_card_id.is_none() {
         return 0;
@@ -57,32 +56,20 @@ pub fn count_board_goal_matches(state: &GameState, player: &PlayerState) -> u32 
         .count() as u32
 }
 
-/// Public-information expectation heuristic for `ChooseVoidGoal` (never peeks at hidden draw pile):
-/// shared by both Heuristic AI (`choose_ai_action`) and MCTS interior fast-forwarding (`mcts/tree.rs`).
+/// Public-information expectation heuristic for `ChooseVoidGoal` (never peeks at hidden draw pile).
 #[inline]
 pub(crate) fn should_swap_void_goal(state: &GameState, player_id: PlayerId) -> bool {
     let p = &state.players[player_id as usize];
     let current_matches = count_board_goal_matches(state, p) as f32;
-    if state.ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
-        && !state.crossroads_cards.is_empty()
-    {
-        let best_cr = state
-            .crossroads_cards
-            .iter()
-            .map(|&cid| count_board_matches_for_card(state, cid))
-            .max()
-            .unwrap_or(0) as f32;
-        best_cr > current_matches
-    } else if state.ruleset.goal_swap_mode == GoalSwapMode::Draw2Pick1 {
-        let expected_best2 = 0.312 * (state.board.len() as f32);
-        current_matches + 0.35 < expected_best2
-    } else {
-        let expected_random = 0.2353 * (state.board.len() as f32);
-        current_matches + 0.5 < expected_random
+    match state.ruleset.goal_swap {
+        GoalSwapMode::Draw2Pick1 => current_matches + 0.35 < 0.312 * (state.board.len() as f32),
+        GoalSwapMode::Draw1PickHand => current_matches + 0.30 < 0.340 * (state.board.len() as f32),
+        GoalSwapMode::BlindTop => current_matches + 0.5 < 0.2353 * (state.board.len() as f32),
     }
 }
 
 #[inline]
+#[must_use]
 pub fn opponent_threat_weight(state: &GameState, opp: &PlayerState, my_score: i16) -> f32 {
     let target = (state.target_points.max(1)) as f32;
     let progress = (opp.score.max(0) as f32 / target).clamp(0.0, 1.0);
@@ -90,6 +77,7 @@ pub fn opponent_threat_weight(state: &GameState, opp: &PlayerState, my_score: i1
     0.5 + progress * progress * 4.2 + lead_over_me * 0.45
 }
 
+#[must_use]
 pub fn evaluate_state_for_player(
     state: &GameState,
     player_id: PlayerId,
@@ -97,10 +85,11 @@ pub fn evaluate_state_for_player(
 ) -> f32 {
     if let GamePhase::GameOver { winner_ids, .. } = &state.phase {
         if winner_ids.contains(&player_id) {
-            let clean_win = winner_ids
-                .iter()
-                .all(|&w| lablife_rules::engine::is_teammate(state, w, player_id));
-            return if clean_win { 10_000.0 } else { 2_000.0 };
+            return if winner_ids.len() == 1 {
+                10_000.0
+            } else {
+                2_000.0
+            };
         }
         return if winner_ids.is_empty() {
             -500.0
@@ -110,21 +99,15 @@ pub fn evaluate_state_for_player(
     }
 
     let me = &state.players[player_id as usize];
-    let my_eff = lablife_rules::engine::effective_team_score(state, player_id);
+    let my_eff = me.score;
     let eff_target = state.effective_target_points();
-    let mut best_opp = i16::MIN;
-    for p in &state.players {
-        if lablife_rules::engine::is_teammate(state, p.id, player_id) {
-            continue;
-        }
-        let opp_eff = lablife_rules::engine::effective_team_score(state, p.id);
-        if opp_eff > best_opp {
-            best_opp = opp_eff;
-        }
-    }
-    if best_opp == i16::MIN {
-        best_opp = 0;
-    }
+    let best_opp = state
+        .players
+        .iter()
+        .filter(|p| p.id != player_id)
+        .map(|p| p.score)
+        .max()
+        .unwrap_or(0);
 
     let is_hard = difficulty == AiDifficulty::Hard;
     let is_med = difficulty == AiDifficulty::Medium;
@@ -135,22 +118,18 @@ pub fn evaluate_state_for_player(
     }
 
     let my_runway_steps = if is_hard {
-        lablife_rules::types::STEPS_PER_MOVE
+        STEPS_PER_MOVE
     } else if is_med {
         3
     } else {
         0
     };
     if let Some(ex) = me.explorer {
-        let eval_steps = state
-            .paused_move
-            .filter(|m| m.target_player_id == player_id)
-            .map_or(lablife_rules::types::STEPS_PER_MOVE, |m| m.steps_remaining);
         let outlook =
-            evaluate_move_outlook(state, player_id, ex, eval_steps, true, my_runway_steps);
+            evaluate_move_outlook(state, player_id, ex, STEPS_PER_MOVE, true, my_runway_steps);
         value += outlook * if is_hard { 5.4 } else { 4.2 };
         if is_hard || is_med {
-            let imm_runway = measure_safe_runway(state, ex, eval_steps);
+            let imm_runway = measure_safe_runway(state, ex, STEPS_PER_MOVE);
             if imm_runway < 2 {
                 value -= if is_hard { 8.5 } else { 4.5 };
             }
@@ -160,7 +139,7 @@ pub fn evaluate_state_for_player(
     let mut weighted_threat = 0.0f32;
     let mut total_weight = 0.0f32;
     for p in &state.players {
-        if lablife_rules::engine::is_teammate(state, p.id, player_id) {
+        if p.id == player_id {
             continue;
         }
         let Some(ex) = p.explorer else { continue };
@@ -169,25 +148,14 @@ pub fn evaluate_state_for_player(
             state,
             p.id,
             ex,
-            lablife_rules::types::STEPS_PER_MOVE,
+            STEPS_PER_MOVE,
             true,
             if is_hard { 2 } else { 0 },
         );
         weighted_threat += opp_outlook * w;
         total_weight += w;
 
-        let opp_eff = lablife_rules::engine::effective_team_score(state, p.id);
-        let opp_imminent = if state.is_twin_explorers
-            && state.ruleset.two_player_mode
-                == lablife_rules::types::TwoPlayerMode::TwinExplorersMin
-        {
-            let partner_done = lablife_rules::engine::partner_seat(state, p.id)
-                .is_some_and(|pid| state.players[pid as usize].score >= eff_target);
-            partner_done && (p.score as f32) + opp_outlook >= (eff_target as f32) - 0.5
-        } else {
-            (opp_eff as f32) + opp_outlook >= (eff_target as f32) - 0.5
-        };
-        if (is_hard || is_med) && opp_imminent {
+        if (is_hard || is_med) && (p.score as f32) + opp_outlook >= (eff_target as f32) - 0.5 {
             value -= if is_hard { 68.0 } else { 34.0 };
         }
     }
@@ -199,8 +167,6 @@ pub fn evaluate_state_for_player(
 
     value += (count_board_goal_matches(state, me) as f32) * 1.0;
 
-    // Cap hand evaluation to top-3 cards so TrimHand / Draw2Keep3 / Draw3Keep3 / Greed
-    // never double-count temporary 4-5 card hands, and score cards without hardcoded power bias!
     let mut card_vals: Vec<f32> = me
         .hand
         .iter()
@@ -221,8 +187,6 @@ pub fn evaluate_state_for_player(
     value
 }
 
-/// Index-returning variant of `prune_candidate_actions` (avoids cloning `actions` when
-/// `get_candidate_actions` scores non-placement phases). Bit-identical RNG & sort order.
 pub fn prune_candidate_indices(
     state: &GameState,
     actions: &[GameAction],
@@ -241,7 +205,7 @@ pub fn prune_candidate_indices(
     let mut leader_coord: Option<HexCoord> = None;
     let mut best_opp = i16::MIN;
     for p in &state.players {
-        if lablife_rules::engine::is_teammate(state, p.id, actor_id) {
+        if p.id == actor_id {
             continue;
         }
         if let Some(ex) = p.explorer
@@ -311,40 +275,36 @@ pub fn prune_candidate_indices(
                 GameAction::PowerCreativity { target, .. } => {
                     priority += 10.0 - min_dist(target) * 2.0;
                 }
-                GameAction::PowerCreativityMarket { .. } => {
-                    priority += 9.5;
-                }
                 GameAction::PowerLogic { coord, .. } | GameAction::PowerKnowHow { coord } => {
                     priority += 10.0 - min_dist(coord) * 2.0;
                 }
-                GameAction::GreedReinventGoal { .. } | GameAction::DraftMarketCard { .. } => {
+                GameAction::GreedReinventGoal { .. } => {
                     priority += 10.5;
                 }
                 GameAction::SetupGoal { .. }
                 | GameAction::SetupExplorer { .. }
                 | GameAction::ChooseTurnOrder { .. }
-                | GameAction::UseAvatarAbility
                 | GameAction::StepMove { .. }
                 | GameAction::ChooseVoidGoal { .. }
                 | GameAction::SelectSwappedGoal { .. }
+                | GameAction::PickGoalFromHand { .. }
                 | GameAction::ChoosePower { .. }
                 | GameAction::DeclinePower
                 | GameAction::PowerFizzle
                 | GameAction::PowerCuriosity { .. }
                 | GameAction::PowerCharm { .. }
+                | GameAction::CharmSwapCards { .. }
                 | GameAction::PowerGusto
                 | GameAction::PowerCommand { .. }
                 | GameAction::PowerStealth { .. }
                 | GameAction::PowerSanctuary { .. }
                 | GameAction::PowerLuck
-                | GameAction::PowerPhilosophy { .. }
+                | GameAction::PowerPhilosophy
                 | GameAction::PowerFaith { .. }
                 | GameAction::PowerWit { .. }
                 | GameAction::PowerGreed
                 | GameAction::PowerLust { .. }
-                | GameAction::DiscardHandCard { .. }
-                | GameAction::ChooseExhaustion { .. }
-                | GameAction::PauseMoveToPlay => {}
+                | GameAction::DiscardHandCard { .. } => {}
             }
             (idx, priority)
         })
@@ -385,7 +345,7 @@ pub(crate) fn evaluate_state_after_resolution(
                 return base;
             };
             let runway = if difficulty == AiDifficulty::Hard {
-                lablife_rules::types::STEPS_PER_MOVE
+                STEPS_PER_MOVE
             } else {
                 3
             };
@@ -419,11 +379,11 @@ pub(crate) fn evaluate_state_after_resolution(
         | GamePhase::ChooseTurnOrder
         | GamePhase::ChooseVoidGoal { .. }
         | GamePhase::SelectSwappedGoal { .. }
+        | GamePhase::PickGoalFromHand { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
-        | GamePhase::DraftMarket { .. }
+        | GamePhase::CharmSwap { .. }
         | GamePhase::TrimHand { .. }
-        | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => evaluate_state_for_player(state, actor_id, difficulty),
     }
 }

@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { readStorage, writeStorage } from './persisted';
 
-export const BoardFilterSchema = v.picklist(['all', 'open', 'pm18', 'pm9']);
+export const BoardFilterSchema = v.picklist(['all', 'open', 'pm18']);
 export type BoardFilterValue = v.InferOutput<typeof BoardFilterSchema>;
 
 const SHARED_PREFS_KEY = 'lllab-rules-view-prefs-v1';

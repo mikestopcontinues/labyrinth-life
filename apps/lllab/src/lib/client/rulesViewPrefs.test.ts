@@ -28,8 +28,8 @@ describe('client UI utility helpers', () => {
 
     expect(readRulesViewPrefs()).toEqual(DEFAULT_RULES_VIEW_PREFS);
 
-    writeRulesViewPrefs({ boardFilter: 'pm9' });
-    expect(readRulesViewPrefs()).toEqual({ boardFilter: 'pm9' });
+    writeRulesViewPrefs({ boardFilter: 'pm18' });
+    expect(readRulesViewPrefs()).toEqual({ boardFilter: 'pm18' });
 
     // Invalid stored value falls back cleanly to default
     store.set('lllab-rules-view-prefs-v1', JSON.stringify({ boardFilter: 'invalid-board' }));

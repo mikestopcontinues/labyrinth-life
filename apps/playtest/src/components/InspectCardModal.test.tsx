@@ -29,7 +29,14 @@ describe('InspectCardModal', () => {
     const onClose = vi.fn();
     const deck = createCanonicalDeck('inspect-modal-seed');
     const card = deck[0]!;
-    const ruleset = createRuleset({ devianceMode: 'sanctuary' });
+    const ruleset = createRuleset({
+      defense: {
+        slot: 'know-how',
+        sanctuary: 'self-or-card',
+        luck: 'draw3-keep3',
+        philosophy: 'discard-blind-top',
+      },
+    });
     const overrides = getCardFacePowerOverrides(ruleset);
 
     mount(() => (

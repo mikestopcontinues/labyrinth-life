@@ -7,12 +7,12 @@ use anyhow::{Context, Result};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy};
-use lablife_rules::types::{DeckExhaustionMode, RulesetConfig};
+use lablife_rules::types::{HazardMoveMode, RulesetSpec};
 use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
 
 pub fn run_tier_calibration(net: &FastNet, games: usize) -> Result<()> {
-    let canon = RulesetConfig::canonical();
+    let canon = RulesetSpec::canonical();
     let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
@@ -70,14 +70,16 @@ pub fn run_tier_calibration(net: &FastNet, games: usize) -> Result<()> {
 }
 
 pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) -> Result<()> {
-    let modes: Vec<(&str, RulesetConfig)> = vec![
-        ("canonical", RulesetConfig::canonical()),
-        ("infinite-playmat", RulesetConfig::infinite_playmat()),
-        ("sudden-death-only", {
-            let mut r = RulesetConfig::canonical();
-            r.deck_exhaustion_mode = DeckExhaustionMode::SuddenDeathOnly;
-            r
-        }),
+    let modes: Vec<(&str, RulesetSpec)> = vec![
+        ("open-stop", RulesetSpec::canonical()),
+        ("playmat18", RulesetSpec::playmat18()),
+        (
+            "open-ricochet",
+            RulesetSpec {
+                hazard_move: HazardMoveMode::Ricochet,
+                ..RulesetSpec::canonical()
+            },
+        ),
     ];
 
     println!(
@@ -86,11 +88,8 @@ pub fn run_balance_sweep(net: &FastNet, sims: usize, games_per_cell: usize) -> R
 
     for (mode_name, ruleset) in &modes {
         println!("\n-- Mode: {mode_name} --");
-        for target in [7i16, 8, 9, 11] {
-            if *mode_name == "sudden-death-only" && target > 8 {
-                continue;
-            }
-            if *mode_name == "infinite-playmat" && target > 8 {
+        for target in [14i16, 18, 22, 26] {
+            if *mode_name == "playmat18" && target > 22 {
                 continue;
             }
             println!("  [Target = {target}]");
@@ -181,7 +180,7 @@ pub struct CapabilityStudyReport {
 /// Runs a comprehensive empirical study disentangling game-intrinsic skill normalization
 /// (horizon luck, multiplayer bash-the-leader, player count) from search/network ceilings.
 pub fn run_capability_study(net: &FastNet, games: usize, out_path: &std::path::Path) -> Result<()> {
-    let canon = RulesetConfig::canonical();
+    let canon = RulesetSpec::canonical();
     let easy = SeatAgent::Heuristic(AiDifficulty::Easy);
     let med = SeatAgent::Heuristic(AiDifficulty::Medium);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);

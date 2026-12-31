@@ -7,10 +7,10 @@ use crate::wire::{
 };
 use lablife_rules::BoardMap;
 use lablife_rules::graph::{
-    get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_shortcuts,
+    get_all_board_tiles, get_card_tiles, get_path_connected_neighbors, get_stealth_destinations,
     is_board_connectivity_valid, step_explorer,
 };
-use lablife_rules::types::ConnectivityMode;
+use lablife_rules::types::StealthMode;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -40,7 +40,7 @@ impl WasmGameSession {
         let we: WireExplorerState = serde_json::from_str(explorer_json)?;
         let ex = we.to_core()?;
         let state = self.inner.state();
-        let pm = state.ruleset.effective_playmat_spec();
+        let pm = state.effective_playmat_spec();
         let out = step_outcome_to_wire(&step_explorer(board.as_ref(), &state.cards, ex, pm));
         Ok(serde_json::to_string(&out)?)
     }
@@ -48,19 +48,24 @@ impl WasmGameSession {
     pub fn stealth_shortcuts_inner(
         &self,
         pos_json: &str,
-        allow_revisit_card: Option<bool>,
+        stealth_mode_json: Option<&str>,
         board_override_json: Option<&str>,
     ) -> WasmResult<String> {
         let board = self.resolve_board(board_override_json)?;
         let wp: WireTilePos = serde_json::from_str(pos_json)?;
         let pos = wp.to_core()?;
         let state = self.inner.state();
-        let allow_revisit = allow_revisit_card.unwrap_or(state.ruleset.stealth_allow_revisit_card);
-        let res = stealth_dests_to_wire(get_stealth_shortcuts(
+        let mode: StealthMode = match stealth_mode_json {
+            Some(raw) => serde_json::from_str(raw)?,
+            None => state.ruleset.stealth,
+        };
+        let pm = state.effective_playmat_spec();
+        let res = stealth_dests_to_wire(get_stealth_destinations(
             board.as_ref(),
             &state.cards,
             pos,
-            allow_revisit,
+            mode,
+            pm,
         ));
         Ok(serde_json::to_string(&res)?)
     }
@@ -95,7 +100,7 @@ impl WasmGameSession {
         let board = self.resolve_board(board_override_json)?;
         let coord = parse_coord_key(key)?;
         let state = self.inner.state();
-        let pm = state.ruleset.effective_playmat_spec();
+        let pm = state.effective_playmat_spec();
         let out: Vec<String> =
             get_path_connected_neighbors(board.as_ref(), &state.cards, coord, pm)
                 .into_iter()
@@ -107,26 +112,20 @@ impl WasmGameSession {
     pub fn is_board_connectivity_valid_inner(
         &self,
         touched_json: &str,
-        mode_json: Option<&str>,
         board_override_json: Option<&str>,
     ) -> WasmResult<bool> {
         let board = self.resolve_board(board_override_json)?;
         let touched_keys: Vec<String> = serde_json::from_str(touched_json)?;
         let state = self.inner.state();
-        let mode: ConnectivityMode = match mode_json {
-            Some(raw) => serde_json::from_str(raw)?,
-            None => state.ruleset.connectivity_mode,
-        };
         let mut touched = Vec::with_capacity(touched_keys.len());
         for k in touched_keys {
             touched.push(parse_coord_key(&k)?);
         }
-        let pm = state.ruleset.effective_playmat_spec();
+        let pm = state.effective_playmat_spec();
         Ok(is_board_connectivity_valid(
             board.as_ref(),
             &state.cards,
             &touched,
-            mode,
             pm,
         ))
     }
@@ -148,11 +147,15 @@ impl WasmGameSession {
     pub fn stealth_shortcuts_json(
         &self,
         pos_json: &str,
-        allow_revisit_card: Option<bool>,
+        stealth_mode_json: Option<String>,
         board_override_json: Option<String>,
     ) -> Result<String, JsValue> {
-        self.stealth_shortcuts_inner(pos_json, allow_revisit_card, board_override_json.as_deref())
-            .map_err(JsValue::from)
+        self.stealth_shortcuts_inner(
+            pos_json,
+            stealth_mode_json.as_deref(),
+            board_override_json.as_deref(),
+        )
+        .map_err(JsValue::from)
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -182,14 +185,9 @@ impl WasmGameSession {
     pub fn is_board_connectivity_valid(
         &self,
         touched_json: &str,
-        mode_json: Option<String>,
         board_override_json: Option<String>,
     ) -> Result<bool, JsValue> {
-        self.is_board_connectivity_valid_inner(
-            touched_json,
-            mode_json.as_deref(),
-            board_override_json.as_deref(),
-        )
-        .map_err(JsValue::from)
+        self.is_board_connectivity_valid_inner(touched_json, board_override_json.as_deref())
+            .map_err(JsValue::from)
     }
 }

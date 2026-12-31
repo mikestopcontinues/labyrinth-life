@@ -5,7 +5,6 @@ import { chooseAiAction, createAiRng } from './ai';
 import {
   applyAction,
   createGame,
-  getActingPlayerIndex,
   getLegalActions,
   serializeCanonicalReplay,
   tryCanonicalizeReplayJson,
@@ -32,12 +31,12 @@ const runSetupWithAi = (state: GameState): GameState => {
 };
 
 describe('engine lifecycle and setup', () => {
-  test('validates player counts and default target points', () => {
-    expect(getDefaultTargetPoints(2)).toBe(7);
-    expect(getDefaultTargetPoints(3)).toBe(7);
-    expect(getDefaultTargetPoints(4)).toBe(7);
-    expect(getDefaultTargetPoints(5)).toBe(7);
-    expect(getDefaultTargetPoints(6)).toBe(7);
+  test('validates player counts and default v13 target points', () => {
+    expect(getDefaultTargetPoints(2)).toBe(24);
+    expect(getDefaultTargetPoints(3)).toBe(20);
+    expect(getDefaultTargetPoints(4)).toBe(18);
+    expect(getDefaultTargetPoints(5)).toBe(16);
+    expect(getDefaultTargetPoints(6)).toBe(15);
     expect(() => createGame({ playerCount: 1 })).toThrow();
     expect(() => createGame({ playerCount: 7 })).toThrow();
   });
@@ -48,7 +47,7 @@ describe('engine lifecycle and setup', () => {
     expect(validateStateInvariants(initial)).toEqual([]);
 
     const ready = runSetupWithAi(initial);
-    expect(ready.phase.kind).toBe('move');
+    expect(ready.phase.kind).toBe('choose-turn-order');
     expect(ready.turn).toBe(1);
     expect(Object.keys(ready.board)).toHaveLength(3);
     for (const p of ready.players) {
@@ -68,10 +67,9 @@ describe('engine lifecycle and setup', () => {
   });
 });
 
-describe('power resolution, loop guards, and ruleset variants', () => {
+describe('power resolution, loop guards, and v13 ruleset variants', () => {
   test('exercises all 16 powers cleanly without invariant violations', () => {
     const base = runSetupWithAi(createGame({ seed: 'powers-all', playerCount: 3 }));
-    // Place 2 extra cards so uninhabited cards exist for DEVIANCE / BRAWN / LOGIC / CREATIVITY / KNOW-HOW
     let s = base;
     const rng = createAiRng('powers-setup');
     for (let i = 0; i < 80 && s.phase.kind !== 'game-over'; i++) {
@@ -122,7 +120,6 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       const actions = getLegalActions(testState, 50);
       expect(actions.length).toBeGreaterThan(0);
 
-      // Cannot fizzle if real targets exist
       if (actions[0]!.type !== 'power-fizzle') {
         const fizzleTry = applyAction(testState, { type: 'power-fizzle' });
         expect(fizzleTry.ok).toBe(false);
@@ -136,13 +133,12 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     }
   });
 
-  test('enforces canonical repeats-vanish power-chain rule (and no-repeat-source variant)', () => {
+  test('enforces canonical repeats-vanish power-chain rule', () => {
     const s = runSetupWithAi(createGame({ seed: 'faith-loop', playerCount: 2 }));
     const active = s.players[s.activePlayerIndex]!;
     const goalId = active.goalCardId!;
     const goalPowers = s.cardsById[goalId]!.powers;
 
-    // Canonical 'no-repeat-power': powers already used in chain vanish, non-repeated powers remain legal
     const repeatedAll: GameState = {
       ...s,
       phase: {
@@ -159,7 +155,6 @@ describe('power resolution, loop guards, and ruleset variants', () => {
     };
     expect(getLegalActions(repeatedAll)).toEqual([{ type: 'power-fizzle' }]);
 
-    // If only one of the goal's powers was already used in the chain, only the other remains
     const repeatedOne: GameState = {
       ...s,
       phase: {
@@ -175,29 +170,10 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       },
     };
     expect(getLegalActions(repeatedOne)).toEqual([{ type: 'power-faith', power: goalPowers[1] }]);
-
-    // Variant 'no-repeat-source': re-invoking same goal source fizzles completely
-    const noRepeatSource: GameState = {
-      ...s,
-      ruleset: createRuleset({ powerChainMode: 'no-repeat-source' }),
-      phase: {
-        kind: 'resolve-power',
-        pending: {
-          power: 'faith',
-          sourceKey: `faith:${goalId}`,
-          chainSources: ['played:1', `faith:${goalId}`],
-          chainPowers: ['faith'],
-          greedDepth: 0,
-        },
-        isGreedBonus: false,
-      },
-    };
-    expect(getLegalActions(noRepeatSource)).toEqual([{ type: 'power-fizzle' }]);
   });
 
-  test('reshuffles discard pile on empty draw pile and ends in draw when deck, discard, and hands are empty', () => {
+  test('reshuffles discard pile cleanly on empty draw pile (zero Sudden Death)', () => {
     const s = runSetupWithAi(createGame({ seed: 'reshuffle-1', playerCount: 2 }));
-    // Empty draw pile with cards in discard -> reshuffles automatically on turn-end draw
     const withDiscardOnly: GameState = {
       ...s,
       drawPile: [],
@@ -223,61 +199,10 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       expect(res.value.events.some((e) => e.kind === 'reshuffle')).toBe(true);
       expect(validateStateInvariants(res.value)).toEqual([]);
     }
-
-    // Canonical reshuffle-then-sudden-death: empty deck + empty discard + empty hands -> Sudden Death crowns highest scorer
-    const allCardsOnBoard = { ...s.board };
-    let q = 10;
-    for (const id of [...s.drawPile, ...s.discardPile, ...s.players.flatMap((p) => p.hand)]) {
-      allCardsOnBoard[`${q},0`] = { cardId: id, coord: { q, r: 0 }, rotation: 0, underStack: [] };
-      q++;
-    }
-    const emptyEverywhere: GameState = {
-      ...s,
-      drawPile: [],
-      discardPile: [],
-      board: allCardsOnBoard,
-      players: s.players.map((p, idx) => ({ ...p, hand: [], score: idx === 0 ? 5 : 2 })),
-      phase: {
-        kind: 'resolve-power',
-        pending: {
-          power: 'curiosity',
-          sourceKey: 'played:1',
-          chainSources: ['played:1'],
-          chainPowers: ['curiosity'],
-          greedDepth: 0,
-        },
-        isGreedBonus: false,
-      },
-    };
-    const sdRes = applyAction(emptyEverywhere, getLegalActions(emptyEverywhere)[0]!);
-    expect(sdRes.ok).toBe(true);
-    if (sdRes.ok) {
-      expect(sdRes.value.suddenDeath).toBe(true);
-      expect(sdRes.value.phase.kind).toBe('game-over');
-      if (sdRes.value.phase.kind === 'game-over') {
-        expect(sdRes.value.phase.winnerIds).toEqual([0]);
-      }
-      expect(validateStateInvariants(sdRes.value)).toEqual([]);
-    }
-
-    // Explicit reshuffle-discard variant still ends in a draw (winnerIds = [])
-    const drawModeState: GameState = {
-      ...emptyEverywhere,
-      ruleset: createRuleset({ deckExhaustionMode: 'reshuffle-discard' }),
-    };
-    const drawRes = applyAction(drawModeState, getLegalActions(drawModeState)[0]!);
-    expect(drawRes.ok).toBe(true);
-    if (drawRes.ok) {
-      expect(drawRes.value.phase.kind).toBe('game-over');
-      if (drawRes.value.phase.kind === 'game-over') {
-        expect(drawRes.value.phase.winnerIds).toEqual([]);
-      }
-      expect(validateStateInvariants(drawRes.value)).toEqual([]);
-    }
   });
 
-  test('infinite playmat runs cleanly with replacement-to-discard and zero invariant violations', () => {
-    const ruleset = createRuleset({ infinitePlaymat: true });
+  test('pm18 playmat runs cleanly with replacement-to-discard and zero invariant violations', () => {
+    const ruleset = createRuleset({ board: 'pm18' });
     const s = runSetupWithAi(createGame({ seed: 'playmat-test-1', playerCount: 3, ruleset }));
     let curr = s;
     const rng = createAiRng('playmat-run');
@@ -288,145 +213,125 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       if (next.ok) curr = next.value;
       expect(validateStateInvariants(curr)).toEqual([]);
     }
-    // Every board card stays within radius 3 (max 37 hexes) and never stacks underStack
     expect(Object.keys(curr.board).length).toBeLessThanOrEqual(37);
     for (const placed of Object.values(curr.board)) {
       expect(placed.underStack).toHaveLength(0);
     }
   });
 
-  test('handles Sudden Death and Armageddon deck exhaustion cleanly', () => {
-    const s = runSetupWithAi(createGame({ seed: 'exhaust-1', playerCount: 2 }));
-    // Force draw-exhausted state
-    const exhausted: GameState = {
-      ...s,
-      drawPile: [],
-      discardPile: s.drawPile.slice(0, 10),
-      phase: {
-        kind: 'draw-exhausted',
-        deciderPlayerId: 0,
-        resume: { kind: 'end-turn' },
-      },
-    };
-    // Ensure card conservation by putting the rest of drawPile into discardPile
-    const validExhausted: GameState = {
-      ...exhausted,
-      discardPile: [...s.discardPile, ...s.drawPile],
-    };
-    expect(validateStateInvariants(validExhausted)).toEqual([]);
-    expect(getActingPlayerIndex(validExhausted)).toBe(0);
-
-    // Branch 1: Sudden Death
-    const sd = applyAction(validExhausted, { type: 'choose-exhaustion', mode: 'sudden-death' });
-    expect(sd.ok).toBe(true);
-    if (sd.ok) {
-      expect(sd.value.suddenDeath).toBe(true);
-      expect(validateStateInvariants(sd.value)).toEqual([]);
-    }
-
-    // Branch 2: Armageddon
-    const arm = applyAction(validExhausted, { type: 'choose-exhaustion', mode: 'armageddon' });
-    expect(arm.ok).toBe(true);
-    if (arm.ok) {
-      expect(arm.value.suddenDeath).toBe(false);
-      expect(arm.value.drawPile.length).toBeGreaterThan(0);
-      expect(validateStateInvariants(arm.value)).toEqual([]);
-    }
-  });
-
-  test('supports ruleset variants (no negative scores, disabled powers, skyscraper)', () => {
+  test('supports Single-Card Sanctuary, Charm Peek & Swap, and Keep-Goal Philosophy end-to-end', () => {
     const ruleset = createRuleset({
-      allowNegativeScores: false,
-      disabledPowers: ['stealth', 'luck'],
-      boardRadiusLimit: 2,
-      connectivityMode: 'all-cards',
-    });
-    const s = runSetupWithAi(createGame({ seed: 'variant-1', playerCount: 2, ruleset }));
-    const disabledCheck: GameState = {
-      ...s,
-      phase: {
-        kind: 'resolve-power',
-        pending: {
-          power: 'stealth',
-          sourceKey: 'played:1',
-          chainSources: ['played:1'],
-          chainPowers: ['stealth'],
-          greedDepth: 0,
-        },
-        isGreedBonus: false,
+      charm: 'peek-and-swap',
+      goalSwap: 'draw1-pick-hand',
+      stealth: 'local-teleport',
+      defense: {
+        slot: 'know-how',
+        sanctuary: 'self-or-card',
+        luck: 'draw3-keep3',
+        philosophy: 'keep-goal-hand',
       },
-    };
-    expect(getLegalActions(disabledCheck)).toEqual([{ type: 'power-fizzle' }]);
-    expect(validateStateInvariants(s)).toEqual([]);
-  });
-
-  test('round-trips decoupled ricochet-walls-stop-void hazardMoveMode across TS and WASM', () => {
-    const ruleset = createRuleset({
-      hazardMoveMode: 'ricochet-walls-stop-void',
-      turnOrderMode: 'choice-per-turn',
     });
-    expect(ruleset.hazardMoveMode).toBe('ricochet-walls-stop-void');
-    let s = runSetupWithAi(createGame({ seed: 'rwsv-wasm-1', playerCount: 2, ruleset }));
-    expect(s.ruleset.hazardMoveMode).toBe('ricochet-walls-stop-void');
-    for (let step = 0; step < 12 && s.phase.kind !== 'game-over'; step++) {
-      const legal = getLegalActions(s);
-      expect(legal.length).toBeGreaterThan(0);
-      const next = applyAction(s, legal[0]!);
-      expect(next.ok).toBe(true);
-      if (next.ok) s = next.value;
-    }
-    expect(validateStateInvariants(s)).toEqual([]);
-  });
-
-  test('persists reshuffles across WASM round-trips so OverdriveMode stays active', () => {
-    const ruleset = createRuleset({ overdriveMode: 'lower-target-by-two' });
     const s = runSetupWithAi(
-      createGame({ seed: 'overdrive-wasm-1', playerCount: 2, targetPoints: 10, ruleset }),
+      createGame({ seed: 'v13-mechanics-1', playerCount: 2, targetPoints: 18, ruleset }),
     );
-    expect(s.reshuffles).toBe(0);
+    const boardKeys = Object.keys(s.board);
+    expect(boardKeys.length).toBeGreaterThanOrEqual(2);
+    const firstCardId = s.board[boardKeys[0] as keyof typeof s.board]!.cardId;
 
-    // Trigger a deck reshuffle on turn-end draw
-    const preReshuffle: GameState = {
+    // 1. Single-Card Sanctuary shields a placed board card.
+    const sancState: GameState = {
       ...s,
-      drawPile: [],
-      discardPile: [...s.discardPile, ...s.drawPile],
       phase: {
         kind: 'resolve-power',
         pending: {
-          power: 'curiosity',
+          power: 'know-how',
           sourceKey: 'played:1',
           chainSources: ['played:1'],
-          chainPowers: ['curiosity'],
+          chainPowers: ['know-how'],
           greedDepth: 0,
         },
         isGreedBonus: false,
       },
     };
-    const afterReshuffle = applyAction(preReshuffle, getLegalActions(preReshuffle)[0]!);
-    expect(afterReshuffle.ok).toBe(true);
-    if (!afterReshuffle.ok) return;
-
-    expect(afterReshuffle.value.reshuffles).toBe(1);
-    expect(afterReshuffle.value.events.some((e) => e.kind === 'reshuffle')).toBe(true);
-
-    // Take another WASM action and verify reshuffles persists and lowered target (10 - 2 = 8) wins
-    const activeIdx = afterReshuffle.value.activePlayerIndex;
-    const readyToWin: GameState = {
-      ...afterReshuffle.value,
-      players: afterReshuffle.value.players.map((p, idx) =>
-        idx === activeIdx ? { ...p, score: 8 } : p,
+    const sancActions = getLegalActions(sancState);
+    expect(
+      sancActions.some(
+        (a) =>
+          a.type === 'power-sanctuary' &&
+          a.target.kind === 'card' &&
+          a.target.cardId === firstCardId,
       ),
-    };
-    const nextAction = getLegalActions(readyToWin)[0]!;
-    const afterNext = applyAction(readyToWin, nextAction);
-    expect(afterNext.ok).toBe(true);
-    if (!afterNext.ok) return;
+    ).toBe(true);
+    const shieldAct = sancActions.find(
+      (a) =>
+        a.type === 'power-sanctuary' && a.target.kind === 'card' && a.target.cardId === firstCardId,
+    )!;
+    const afterShield = applyAction(sancState, shieldAct);
+    expect(afterShield.ok).toBe(true);
+    if (afterShield.ok) {
+      expect(afterShield.value.players[s.activePlayerIndex]?.shieldedCardId).toBe(firstCardId);
+      expect(validateStateInvariants(afterShield.value)).toEqual([]);
+    }
 
-    expect(afterNext.value.reshuffles).toBe(1);
+    // 2. Charm Peek & Swap enters `charm-swap` and marks opponent hand known.
+    const charmState: GameState = {
+      ...s,
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'charm',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['charm'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    const charmAct = getLegalActions(charmState).find((a) => a.type === 'power-charm')!;
+    const afterCharm = applyAction(charmState, charmAct);
+    expect(afterCharm.ok).toBe(true);
+    if (afterCharm.ok) {
+      expect(afterCharm.value.phase.kind).toBe('charm-swap');
+      const oppIdx = 1 - s.activePlayerIndex;
+      const oppKnown = afterCharm.value.players[oppIdx]?.handKnownBy ?? [];
+      expect(oppKnown.some((mask) => (mask & (1 << s.activePlayerIndex)) !== 0)).toBe(true);
+      const swapActs = getLegalActions(afterCharm.value);
+      expect(swapActs.some((a) => a.type === 'charm-swap-cards')).toBe(true);
+    }
+
+    // 3. Keep-Goal Philosophy moves old Goal to hand and enters `pick-goal-from-hand` with disallowCardId.
+    const philState: GameState = {
+      ...s,
+      phase: {
+        kind: 'resolve-power',
+        pending: {
+          power: 'philosophy',
+          sourceKey: 'played:1',
+          chainSources: ['played:1'],
+          chainPowers: ['philosophy'],
+          greedDepth: 0,
+        },
+        isGreedBonus: false,
+      },
+    };
+    const oldGoalId = s.players[s.activePlayerIndex]!.goalCardId!;
+    const afterPhil = applyAction(philState, { type: 'power-philosophy' });
+    expect(afterPhil.ok).toBe(true);
+    if (afterPhil.ok) {
+      expect(afterPhil.value.phase.kind).toBe('pick-goal-from-hand');
+      if (afterPhil.value.phase.kind === 'pick-goal-from-hand') {
+        expect(afterPhil.value.phase.disallowCardId).toBe(oldGoalId);
+      }
+      const pickActs = getLegalActions(afterPhil.value);
+      expect(
+        pickActs.every((a) => a.type === 'pick-goal-from-hand' && a.cardId !== oldGoalId),
+      ).toBe(true);
+    }
   });
 
-  test('serializeCanonicalReplay converts wire actions into canonical GameReplay JSON and rejects illegal rulesets', () => {
-    const ruleset = createRuleset({ marketMode: 'open2', creativityMode: 'board-or-market' });
+  test('serializeCanonicalReplay converts wire actions into canonical v4 GameReplay JSON and rejects legacy payloads', () => {
+    const ruleset = createRuleset({ board: 'pm18', command: 'canon5', charm: 'flip-and-peek' });
     let s = createGame({ seed: 'canonical-replay-1', playerCount: 2, ruleset });
     const actions: GameAction[] = [];
     const rng = createAiRng('canonical-replay-1');
@@ -451,56 +356,33 @@ describe('power resolution, loop guards, and ruleset variants', () => {
       rulesetSchemaVersion: number;
       seed: string;
       playerCount: number;
-      ruleset: { deck: { market: string }; powers: { creativity: string } };
+      ruleset: { board: string; command: string; charm: string };
       actions: Record<string, unknown>[];
     };
     expect(parsed.rulesetSchemaVersion).toBe(RULESET_SCHEMA_VERSION);
     expect(parsed.seed).toBe('canonical-replay-1');
     expect(parsed.playerCount).toBe(2);
-    expect(parsed.ruleset.deck.market).toBe('open2');
-    expect(parsed.ruleset.powers.creativity).toBe('board-or-market');
+    expect(parsed.ruleset.board).toBe('pm18');
+    expect(parsed.ruleset.command).toBe('canon5');
+    expect(parsed.ruleset.charm).toBe('flip-and-peek');
     expect(parsed.actions).toHaveLength(actions.length);
     expect(parsed.actions[0]).toHaveProperty('SetupGoal');
 
-    // Negative control: illegal Wave-B combo rejected cleanly
-    expect(() =>
-      serializeCanonicalReplay({
-        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-        seed: s.seed,
-        playerCount: 2,
-        targetPoints: s.targetPoints,
-        ruleset: { ...s.ruleset, marketMode: 'blind-deck', creativityMode: 'board-or-market' },
-        actions,
-      }),
-    ).toThrow(/OpenMarket/i);
-
-    // Unified tryCanonicalizeReplayJson produces identical ID & canonicalJson for wire and nested specs
     const fromNestedRes = tryCanonicalizeReplayJson(canonicalRaw);
-    const fromWireRes = tryCanonicalizeReplayJson(
-      JSON.stringify({
-        rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
-        seed: `  ${s.seed}  `,
-        playerCount: 2,
-        targetPoints: s.targetPoints,
-        ruleset: s.ruleset,
-        actions: parsed.actions,
-      }),
-    );
     expect(fromNestedRes.ok).toBe(true);
-    expect(fromWireRes.ok).toBe(true);
-    if (!fromNestedRes.ok || !fromWireRes.ok) return;
-    expect(fromWireRes.value).toEqual(fromNestedRes.value);
-    expect(fromWireRes.value.id).toMatch(/^rpl-[0-9a-f]{16}$/);
-    expect(fromWireRes.value.seed).toBe('canonical-replay-1');
-    expect(fromWireRes.value.actionCount).toBe(actions.length);
+    if (!fromNestedRes.ok) return;
+    expect(fromNestedRes.value.id).toMatch(/^rpl-[0-9a-f]{16}$/);
+    expect(fromNestedRes.value.seed).toBe('canonical-replay-1');
+    expect(fromNestedRes.value.actionCount).toBe(actions.length);
 
+    // Reject legacy v3 flat payload cleanly.
     const invalidReplay = tryCanonicalizeReplayJson(
       JSON.stringify({
         rulesetSchemaVersion: RULESET_SCHEMA_VERSION,
         seed: 'stub-seed',
         playerCount: 2,
         targetPoints: 10,
-        ruleset: { id: 'stub-only' },
+        ruleset: { id: 'stub-only', marketMode: 'open2' },
         actions: [],
       }),
     );
@@ -515,9 +397,9 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
   test('isolates malformed JSON and illegal actions without mutating session state, events, or replay log', () => {
     const { WasmGameSession } = ensureWasmReady();
     const ruleset = createRuleset({
-      marketMode: 'open2',
-      creativityMode: 'board-or-market',
-      turnOrderMode: 'choice-per-turn',
+      board: 'pm18',
+      stealth: 'white-or-same-card',
+      charm: 'peek-and-swap',
     });
     const reqJson = JSON.stringify({
       seed: 'wasm-session-isolation',
@@ -536,7 +418,6 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
     const session = new WasmGameSession(reqJson);
     try {
       expect(session.is_game_over()).toBe(false);
-      // Advance 8 legal actions past initial setup goals & placements
       for (let i = 0; i < 8 && !session.is_game_over(); i += 1) {
         const legal = JSON.parse(session.legal_actions_json(64)) as GameAction[];
         expect(legal.length).toBeGreaterThan(0);
@@ -549,7 +430,6 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
       const legalBefore = session.legal_actions_json(64);
       const replayBefore = session.to_replay_json();
 
-      // Malformed JSON, wrong-phase action, invalid cardId, and out-of-range rotation must all throw
       expect(() => session.apply_action_json('{not valid json')).toThrow();
       expect(() =>
         session.apply_action_json(JSON.stringify({ type: 'setup-goal', cardId: 999 })),
@@ -565,7 +445,6 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
         ),
       ).toThrow();
 
-      // Verify zero state, event, or replay-log mutation after every rejected action
       expect(session.events_json()).toBe(eventsBefore);
       expect(session.legal_actions_json(64)).toBe(legalBefore);
       expect(session.to_replay_json()).toBe(replayBefore);
@@ -576,11 +455,7 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
 
   test('round-trips to_replay_json -> from_replay_json and executes choose_ai_action_json', () => {
     const { WasmGameSession } = ensureWasmReady();
-    const ruleset = createRuleset({
-      chaptersMode: 'midlife-50',
-      midStridePlay: true,
-      optionalPower: true,
-    });
+    const ruleset = createRuleset({ chapters: 'midlife-50' });
     const reqJson = JSON.stringify({
       seed: 'wasm-session-roundtrip',
       players: [
@@ -614,7 +489,6 @@ describe('WasmGameSession lifecycle, error isolation, replay round-trip, and AI 
       expect(restored.legal_actions_json(64)).toBe(session.legal_actions_json(64));
       expect(restored.events_json()).toBe(session.events_json());
 
-      // Advancing both sessions with the same AI choice must remain bit-exact identical
       if (!session.is_game_over()) {
         const nextAct = session.choose_ai_action_json('medium', 'post-restore-step', 0);
         const restoredAct = restored.choose_ai_action_json('medium', 'post-restore-step', 0);

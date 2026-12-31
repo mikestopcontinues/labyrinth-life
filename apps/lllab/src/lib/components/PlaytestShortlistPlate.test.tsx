@@ -25,30 +25,20 @@ afterEach(() => {
 
 const BASE_AXES: ConfigAxes = {
   board: 'open',
-  turn_order: 'choice',
-  hazards: 'physical-only',
-  void_rule: 'optional-swap',
   hazard_move: 'ricochet',
-  luck: 'draw2-keep3',
-  sanctuary_slot: 'know-how',
-  sanctuary_mode: 'self-or-perim',
-  command: 'hijack3',
-  rules_weight: 5,
-  know_how_override: 'remove-only',
-  deck_exhaustion: 'reshuffle',
-  move_steps: '5',
-  power_use: 'optional',
   fresh_hex: 'once-per-turn',
   goal_swap: 'draw2-pick1',
-  market_mode: 'blind-deck',
+  sanctuary_slot: 'know-how',
+  sanctuary_mode: 'self-or-perim',
+  luck: 'draw2-keep3',
+  philosophy_mode: 'discard-blind-top',
+  command: 'hijack3',
+  stealth_mode: 'white-only',
+  charm_mode: 'flip-only',
   chapters_mode: 'midlife-50',
   side_hustle_mode: 'luck-only',
   greed_reinvention: 'on',
-  last_lap_finale: 'off',
-  mid_stride_play: 'off',
-  creativity_mode: 'board-only',
-  faith_mode: 'table-goal-fallback',
-  two_player_mode: 'twin-explorers-sum',
+  rules_weight: 5,
 };
 
 function makeRecord(key: string, joint5: number, patch: Partial<ConfigAxes> = {}): JointRecord {
@@ -131,9 +121,18 @@ describe('PlaytestShortlistPlate', () => {
   it('renders curated shortlist items with compact Playtest deep links and Inspect actions', () => {
     const records = [
       makeRecord('open-1', 91.5),
-      makeRecord('open-2', 90.0, { market_mode: 'open-3', sanctuary_slot: 'deviance' }),
+      makeRecord('open-2', 90.0, {
+        stealth_mode: 'local-teleport',
+        sanctuary_slot: 'philosophy',
+        philosophy_mode: 'sanctuary',
+        sanctuary_mode: 'self-or-card',
+      }),
       makeRecord('pm18-1', 89.2, { board: 'pm18' }),
-      makeRecord('pm9-1', 88.4, { board: 'pm9' }),
+      makeRecord('pm18-2', 88.4, {
+        board: 'pm18',
+        hazard_move: 'stop',
+        charm_mode: 'peek-and-swap',
+      }),
     ];
     const items = curatePlaytestShortlist(records, records[0]);
     const onSelect = vi.fn();
@@ -151,15 +150,15 @@ describe('PlaytestShortlistPlate', () => {
     expect(host.textContent).toContain('Open Table Pick');
     expect(host.textContent).toContain('Open Variant');
     expect(host.textContent).toContain('Mat · 18 Loops');
-    expect(host.textContent).toContain('Mat · 9 Loops');
+    expect(host.textContent).toContain('Mat Variant');
 
     const playLinks = [...host.querySelectorAll('a')].filter((a) =>
       a.getAttribute('aria-label')?.startsWith('Play '),
     );
     expect(playLinks).toHaveLength(4);
-    expect(playLinks[1]!.getAttribute('href')).toContain('mk=open-3');
+    expect(playLinks[1]!.getAttribute('href')).toContain('st=local-teleport');
     expect(playLinks[2]!.getAttribute('href')).toContain('bd=pm18');
-    expect(playLinks[3]!.getAttribute('href')).toContain('bd=pm9');
+    expect(playLinks[3]!.getAttribute('href')).toContain('ca=peek-and-swap');
 
     const inspectButtons = [...host.querySelectorAll('button')];
     expect(inspectButtons[0]!.getAttribute('aria-pressed')).toBe('true');

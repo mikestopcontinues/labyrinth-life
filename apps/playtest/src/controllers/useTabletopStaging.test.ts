@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   GameSessionClient,
   PLAYER_COLORS,
   type CoordKey,
@@ -44,7 +44,7 @@ function createRealHumanSession(seed: string): GameSessionClient {
       { name: 'Ada', control: 'human', color: PLAYER_COLORS[0]! },
       { name: 'Ben', control: 'human', color: PLAYER_COLORS[1]! },
     ],
-    ruleset: CANONICAL_ONLINE_RULESET,
+    ruleset: CANONICAL_RULESET,
   });
 }
 
@@ -251,6 +251,7 @@ describe('useTabletopStaging', () => {
     const startPos: TilePos = { cardKey: keyA, worldEdge: 0, portal: 'outer' };
 
     const dispatched: GameAction[] = [];
+    let seenStealthMode: string | undefined;
     const baseAdapter = new MpTableSessionAdapter(sess);
     const mockSession: TableSessionAdapter = {
       kind: baseAdapter.kind,
@@ -268,7 +269,10 @@ describe('useTabletopStaging', () => {
       chooseAiAction: (diff, rng, sims, slot) => baseAdapter.chooseAiAction(diff, rng, sims, slot),
       stepExplorer: (exp, override) => baseAdapter.stepExplorer(exp, override),
       getAllBoardTiles: (override) => baseAdapter.getAllBoardTiles(override),
-      getStealthShortcuts: () => [{ dest: stealthDest, enteredCardKeys: [keyB] }],
+      getStealthShortcuts: (_pos, opts) => {
+        seenStealthMode = opts?.stealthMode;
+        return [{ dest: stealthDest, enteredCardKeys: [keyB] }];
+      },
       dispose: () => baseAdapter.dispose(),
     };
 
@@ -302,20 +306,45 @@ describe('useTabletopStaging', () => {
       staging.handleSelectHandCard(handCard0);
       expect(dispatched.at(-1)).toEqual({ type: 'discard-hand-card', cardId: handCard0 });
 
-      // 2. philosophy
+      // 2. pick-goal-from-hand (respects disallowCardId for keep-goal-hand)
       setSt({
         ...baseState,
-        phase: { kind: 'resolve-power', pending: pendingPower('philosophy'), isGreedBonus: false },
+        phase: {
+          kind: 'pick-goal-from-hand',
+          playerId: 0,
+          disallowCardId: handCard0,
+          resume: { kind: 'philosophy', isGreedBonus: false },
+        },
       });
       flush();
+      staging.handleSelectHandCard(handCard0);
+      expect(dispatched).toHaveLength(1); // disallowed card ignored
       staging.handleSelectHandCard(handCard1);
-      expect(dispatched.at(-1)).toEqual({ type: 'power-philosophy', newGoalCardId: handCard1 });
+      expect(dispatched.at(-1)).toEqual({ type: 'pick-goal-from-hand', cardId: handCard1 });
 
-      // 3. know-how
+      // 3. know-how -> Single-Card Sanctuary dispatches power-sanctuary card target when legal
+      const targetCardId = baseState.board[keyA]!.cardId;
       setSt({
         ...baseState,
         phase: { kind: 'resolve-power', pending: pendingPower('know-how'), isGreedBonus: false },
       });
+      setLegal([
+        { type: 'power-sanctuary', protectSelf: true, target: { kind: 'none' } },
+        {
+          type: 'power-sanctuary',
+          protectSelf: false,
+          target: { kind: 'card', cardId: targetCardId },
+        },
+      ]);
+      flush();
+      staging.handleSelectBoardCard(keyA);
+      expect(dispatched.at(-1)).toEqual({
+        type: 'power-sanctuary',
+        protectSelf: false,
+        target: { kind: 'card', cardId: targetCardId },
+      });
+      // Fallback to power-know-how when no sanctuary card target matches
+      setLegal([{ type: 'power-know-how', cardKey: keyA }]);
       flush();
       staging.handleSelectBoardCard(keyA);
       expect(dispatched.at(-1)).toEqual({ type: 'power-know-how', cardKey: keyA });
@@ -482,6 +511,7 @@ describe('useTabletopStaging', () => {
         dest: stealthDest,
         facing: 'out',
       });
+      expect(seenStealthMode).toBe(baseState.ruleset.stealth);
     } finally {
       dispose();
       sess.dispose();

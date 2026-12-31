@@ -1,17 +1,10 @@
-import { CANONICAL_SEAT_COLORS } from '@lablife/contract';
+import { CANONICAL_RULESET_SPEC, CANONICAL_SEAT_COLORS, type RulesetSpec } from '@lablife/contract';
 import {
-  createRuleset,
   diffRulesetFromBase,
   getDefaultTargetPoints,
-  getEffectiveRulesetValue,
-  ONLINE_RULESET_POLICY,
   RULESET_PRESETS,
-  validateOnlineRuleset,
-  validateRulesetCoherence,
   type PlayerConfig,
-  type RulesetConfig,
   type SoloPresetId,
-  type TunableRulesetKey,
 } from '@lablife/engine';
 import { SeatDot } from '@lablife/ui';
 import { useNavigate, useSearchParams } from '@solidjs/router';
@@ -20,20 +13,13 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import { SoloModePicker } from '../components/SoloModePicker';
 import { isSoloPresetId } from '../controllers/soloAdapters';
 import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
-import {
-  applyLockedRulesetAxes,
-  applySanctuarySlot,
-  EXPOSED_TUNABLE_RULESET_KEYS,
-  isLockedRulesetKey,
-  PLAYTEST_CANONICAL_RULESET,
-  type SanctuarySlot,
-} from '../lockedRulesetAxes';
-import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
 import {
   buildPlayersFromSearch,
   defaultNameForSeat,
+  MAX_TARGET_POINTS,
   parsePlayerControl,
+  resolvePresetById,
   resolveRulesetFromSearch,
   serializePlaySearch,
 } from '../search';
@@ -42,71 +28,18 @@ import { SettingsRulesetSection } from './SettingsRulesetSection';
 
 const rollSeed = (): string => `game-${Math.floor(100_000 + Math.random() * 900_000)}`;
 
-const CURATED_PRESETS: readonly {
-  readonly id: string;
-  readonly title: string;
-  readonly summary: string;
-}[] = [
-  {
-    id: 'v8-kit1-double-crown',
-    title: 'Canonical',
-    summary:
-      'Optional powers, +3 Goal matches, Optional Void Swap, Sanctuary ring + explorer shields, and Luck Draw 3 Keep 3.',
-  },
-  {
-    id: 'v8-kit1-playmat-pm9',
-    title: '37-Hex Play Mat (PM9)',
-    summary:
-      'Canonical rules on the bounded 37-hex table with 9 alternating rim U-turn loops and card replacement.',
-  },
-  {
-    id: 'v8-kit2-simpler-ring',
-    title: 'Simpler Sanctuary Ring',
-    summary:
-      'Canonical rules with ring-only Sanctuary protection (simpler bookkeeping without explorer shielding).',
-  },
-  {
-    id: 'v8-kit3-max-bgg-open',
-    title: 'Open Table · Swap Deviance',
-    summary:
-      'Keeps printed Deviance card-swapping while Know-How becomes Sanctuary. Ideal for expansive open tables.',
-  },
-  {
-    id: 'v8-kit4-purist-1edit',
-    title: 'Minimal Edit · Printed Luck',
-    summary:
-      'Canonical rules keeping printed Luck (discard and replace hand) for zero hand-sifting downtime.',
-  },
-  {
-    id: 'mp-frontier-open',
-    title: 'Frontier · Open Table (n=17)',
-    summary:
-      'Exploratory #1 measured Open candidate (Joint5 92.10, T* 26/21/20/18): KH→Sanctuary, Hijack-3, 3-Act Chapters, Greed+, Faith table fallback.',
-  },
-  {
-    id: 'mp-frontier-pm18',
-    title: 'Frontier · PM18 Play Mat (n=14)',
-    summary:
-      'Exploratory #1 measured PM18 candidate (Joint5 92.27, T* 29/22/21/18): Ricochet walls/stop voids, KH→Sanctuary, Late-Twist Chapters, KH Side Hustle, Last Lap.',
-  },
-  {
-    id: 'mp-frontier-pm9',
-    title: 'Frontier · PM9 Play Mat (n=11)',
-    summary:
-      'Exploratory #1 measured PM9 candidate (Joint5 91.98, T* 27/21/20/18): Draw2-Keep3 Luck, Fresh Hex, 3-Act Chapters, Greed Side Hustle, Greed+.',
-  },
-];
-
 function SettingsPage() {
   const [search] = useSearchParams(paths.settings);
   const navigate = useNavigate();
 
   const initial = untrack(() => {
     const resolved = resolveRulesetFromSearch(search);
+    const preset = resolvePresetById(resolved.basePresetId);
     const players = buildPlayersFromSearch(search);
-    const target = search.target ?? getDefaultTargetPoints(players.length, resolved.ruleset);
+    const target =
+      search.target ?? getDefaultTargetPoints(players.length, preset.targetPointsByPlayerCount);
     return {
-      basePreset: resolved.basePreset,
+      basePresetId: resolved.basePresetId,
       ruleset: resolved.ruleset,
       players,
       target,
@@ -115,8 +48,8 @@ function SettingsPage() {
     };
   });
 
-  const [basePreset, setBasePreset] = createSignal<RulesetConfig>(initial.basePreset);
-  const [ruleset, setRuleset] = createSignal<RulesetConfig>(initial.ruleset);
+  const [basePresetId, setBasePresetId] = createSignal(initial.basePresetId);
+  const [ruleset, setRuleset] = createSignal<RulesetSpec>(initial.ruleset);
   const [playerCount, setPlayerCount] = createSignal(initial.players.length);
   const [targetPoints, setTargetPoints] = createSignal(initial.target);
   const [soloPreset, setSoloPreset] = createSignal<SoloPresetId>(initial.soloPreset);
@@ -147,74 +80,25 @@ function SettingsPage() {
     }),
   );
 
-  const presets = createMemo(() =>
-    CURATED_PRESETS.map((meta) => {
-      const config = RULESET_PRESETS.find((r) => r.id === meta.id);
-      return config ? { ...meta, config: applyLockedRulesetAxes(config) } : null;
-    }).filter((entry): entry is (typeof CURATED_PRESETS)[number] & { config: RulesetConfig } =>
-      Boolean(entry),
-    ),
-  );
-
   const diffsFromCanonical = createMemo(() =>
-    diffRulesetFromBase(ruleset(), PLAYTEST_CANONICAL_RULESET),
+    diffRulesetFromBase(ruleset(), CANONICAL_RULESET_SPEC),
   );
-  const diffKeySet = createMemo(() => new Set(diffsFromCanonical().map((d) => d.key)));
-  const policyCheck = createMemo(() =>
-    validateOnlineRuleset(ruleset(), ONLINE_RULESET_POLICY, PLAYTEST_CANONICAL_RULESET),
-  );
-  const coherenceCheck = createMemo(() => validateRulesetCoherence(ruleset()));
-  const policyViolations = createMemo(() => {
-    const check = policyCheck();
-    return check.ok ? [] : check.violations;
-  });
-  const coherenceViolations = createMemo(() => {
-    const check = coherenceCheck();
-    return check.ok ? [] : check.violations;
-  });
-  const canStartGame = createMemo(() => policyCheck().ok && coherenceCheck().ok);
 
-  const updateRuleKey = (key: TunableRulesetKey, value: unknown) => {
-    if (isLockedRulesetKey(key)) return;
-    const curr = ruleset();
-    const patch = resolveCoherentRulePatch(curr, key, value);
-
-    setRuleset(
-      applyLockedRulesetAxes(
-        createRuleset({
-          ...curr,
-          ...patch,
-          id: curr.id,
-          name: curr.name,
-          description: curr.description,
-          targetPointsByPlayerCount: curr.targetPointsByPlayerCount,
-        }),
-      ),
-    );
-  };
-
-  const resetRuleKey = (key: TunableRulesetKey) => {
-    updateRuleKey(key, getEffectiveRulesetValue(PLAYTEST_CANONICAL_RULESET, key));
-  };
-
-  const selectSanctuarySlot = (slot: SanctuarySlot) => {
-    setRuleset(applySanctuarySlot(ruleset(), slot));
-  };
-
-  const applyPreset = (preset: RulesetConfig) => {
-    const locked = applyLockedRulesetAxes(preset);
-    setBasePreset(locked);
-    setRuleset(locked);
-    setTargetPoints(getDefaultTargetPoints(playerCount(), locked));
+  const applyPreset = (presetId: string) => {
+    const preset = resolvePresetById(presetId);
+    setBasePresetId(preset.id);
+    setRuleset(preset.spec);
+    setTargetPoints(getDefaultTargetPoints(playerCount(), preset.targetPointsByPlayerCount));
   };
 
   const resetAllToCanonical = () => {
-    applyPreset(PLAYTEST_CANONICAL_RULESET);
+    applyPreset(RULESET_PRESETS[0]!.id);
   };
 
   const handleCountChange = (count: number) => {
+    const preset = resolvePresetById(basePresetId());
     setPlayerCount(count);
-    setTargetPoints(getDefaultTargetPoints(count, ruleset()));
+    setTargetPoints(getDefaultTargetPoints(count, preset.targetPointsByPlayerCount));
   };
 
   const updateSlot = (idx: number, patch: Partial<PlayerConfig>) => {
@@ -223,16 +107,17 @@ function SettingsPage() {
 
   const playHref = createMemo(() => {
     const activePlayers = slots().slice(0, playerCount());
+    const preset = resolvePresetById(basePresetId());
     const parsedTarget = targetPoints();
     const safeTarget = Number.isFinite(parsedTarget)
-      ? Math.max(3, Math.min(100, Math.round(parsedTarget)))
-      : getDefaultTargetPoints(playerCount(), ruleset());
+      ? Math.max(3, Math.min(MAX_TARGET_POINTS, Math.round(parsedTarget)))
+      : getDefaultTargetPoints(playerCount(), preset.targetPointsByPlayerCount);
 
     return paths.play(
       serializePlaySearch({
         seed: seed().trim() || rollSeed(),
         ruleset: ruleset(),
-        basePreset: basePreset(),
+        basePresetId: basePresetId(),
         players: activePlayers,
         targetPoints: safeTarget,
       }),
@@ -240,7 +125,6 @@ function SettingsPage() {
   });
 
   const handleStartGame = () => {
-    if (!canStartGame()) return;
     navigate(playHref());
   };
 
@@ -284,45 +168,16 @@ function SettingsPage() {
             <span>Labyrinth Life</span>
           </a>
           <div>
-            <h1>Advanced Settings &amp; Rules Variations</h1>
+            <h1>Advanced Settings &amp; v13 Rules</h1>
             <p>
-              Synced 1:1 with the game engine ({EXPOSED_TUNABLE_RULESET_KEYS.length} active ruleset
-              variations). Any configuration produces a shareable game link.
+              Algebraic 14-axis ruleset synced 1:1 with the Rust engine — illegal combinations are
+              impossible and every configuration shares cleanly via URL.
             </p>
           </div>
         </div>
       </header>
 
       <main class={styles.content}>
-        {/* Policy or coherence violation notice if opened via an invalid shared link */}
-        <Show when={policyViolations().length > 0 || coherenceViolations().length > 0}>
-          <div class={styles.policyBanner} role="alert">
-            <div>
-              <Show when={policyViolations().length > 0}>
-                <strong>Some variations in this link are disabled online:</strong>
-                <ul>
-                  <For each={policyViolations()}>
-                    {(v) => (
-                      <li>
-                        <strong>{v.label}:</strong> {v.reason}
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-              <Show when={coherenceViolations().length > 0}>
-                <strong>Conflicting ruleset options selected:</strong>
-                <ul>
-                  <For each={coherenceViolations()}>{(v) => <li>{v.message}</li>}</For>
-                </ul>
-              </Show>
-            </div>
-            <button type="button" class={styles.secondaryBtn} onClick={resetAllToCanonical}>
-              Reset to Canonical
-            </button>
-          </div>
-        </Show>
-
         {/* 1P Solo Mode quick-launch */}
         <section class={styles.section}>
           <div class={styles.sectionHead}>
@@ -348,28 +203,28 @@ function SettingsPage() {
         <section class={styles.section}>
           <div class={styles.sectionHead}>
             <h2>Presets</h2>
-            <span>Start from Canonical rules or load a curated variant kit.</span>
+            <span>Start from Canonical v13 rules or explore a featured variant.</span>
           </div>
           <div class={styles.presetGrid}>
-            <For each={presets()}>
-              {(entry) => {
+            <For each={RULESET_PRESETS}>
+              {(preset) => {
                 const isActive = () =>
-                  basePreset().id === entry.config.id &&
-                  diffRulesetFromBase(ruleset(), entry.config).length === 0;
-                const isCanonical = entry.config.id === PLAYTEST_CANONICAL_RULESET.id;
+                  basePresetId() === preset.id &&
+                  diffRulesetFromBase(ruleset(), preset.spec).length === 0;
+                const isCanonical = preset.id === RULESET_PRESETS[0]!.id;
                 return (
                   <button
                     type="button"
                     class={`${styles.presetCard}${isActive() ? ` ${styles.isActive}` : ''}`}
-                    onClick={() => applyPreset(entry.config)}
+                    onClick={() => applyPreset(preset.id)}
                   >
                     <div class={styles.presetTitleRow}>
-                      <strong>{entry.title}</strong>
+                      <strong>{preset.name}</strong>
                       <Show when={isCanonical}>
                         <span class={styles.defaultBadge}>Default</span>
                       </Show>
                     </div>
-                    <p>{entry.summary}</p>
+                    <p>{preset.description}</p>
                   </button>
                 );
               }}
@@ -377,11 +232,13 @@ function SettingsPage() {
           </div>
         </section>
 
-        {/* Table Setup: Players, Seats, Target & Seed */}
+        {/* Table Setup */}
         <section class={styles.section}>
           <div class={styles.sectionHead}>
             <h2>Players &amp; Table</h2>
-            <span>Configure seats, AI strength, target score, and deck seed.</span>
+            <span>
+              Configure seats, AI strength, target score (3–{MAX_TARGET_POINTS}), and seed.
+            </span>
           </div>
 
           <div class={styles.setupTopGrid}>
@@ -408,7 +265,7 @@ function SettingsPage() {
                 id="adv-target-points"
                 type="number"
                 min="3"
-                max="100"
+                max={String(MAX_TARGET_POINTS)}
                 value={targetPoints()}
                 onInput={(e) => setTargetPoints(Number(e.currentTarget.value))}
               />
@@ -481,22 +338,15 @@ function SettingsPage() {
           </div>
         </section>
 
-        <SettingsRulesetSection
-          ruleset={ruleset()}
-          diffKeySet={diffKeySet()}
-          onUpdateRuleKey={updateRuleKey}
-          onResetRuleKey={resetRuleKey}
-          onSelectSanctuarySlot={selectSanctuarySlot}
-        />
+        <SettingsRulesetSection ruleset={ruleset()} onUpdateRuleset={setRuleset} />
       </main>
 
-      {/* Sticky Footer Action Bar */}
       <footer class={styles.stickyFooter}>
         <div class={styles.footerInner}>
           <div class={styles.diffSummary}>
             <strong>
               {diffsFromCanonical().length === 0
-                ? 'Canonical rules'
+                ? 'Canonical v13 rules'
                 : `${diffsFromCanonical().length} ${diffsFromCanonical().length === 1 ? 'change' : 'changes'} from Canonical`}
             </strong>
             <Show when={diffsFromCanonical().length > 0}>
@@ -514,12 +364,7 @@ function SettingsPage() {
               <span>{copied() ? 'Link Copied' : 'Copy Link'}</span>
             </button>
 
-            <button
-              type="button"
-              class={styles.primaryBtn}
-              disabled={!canStartGame()}
-              onClick={handleStartGame}
-            >
+            <button type="button" class={styles.primaryBtn} onClick={handleStartGame}>
               <Play size={15} />
               <span>Start Game</span>
             </button>

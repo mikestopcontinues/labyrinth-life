@@ -40,10 +40,7 @@ fn bgg_proxy_score(arr: &[RulesLabRow], a: &RulesLabAxes) -> f32 {
         .find(|r| r.players == 2)
         .map_or(0.0, |r| (13.0 - r.rounds_per_player).max(0.0) * 0.15);
 
-    let mut score = 93.8f32;
-    if a.turn_order != "choice" {
-        score -= 1.8;
-    }
+    let mut score = 92.0f32;
     if a.luck == "draw2-keep3" || a.luck == "draw3-keep3" {
         score += 1.0;
     }
@@ -53,14 +50,11 @@ fn bgg_proxy_score(arr: &[RulesLabRow], a: &RulesLabAxes) -> f32 {
     if a.sanctuary_slot == "know-how" {
         score += 0.35;
     }
-    if a.know_how_override == "remove-only" {
-        score += 0.35;
-    }
     if a.hazard_move == "ricochet" {
-        score -= 0.55;
+        score -= 0.45;
     }
-    if a.command == "pos3" {
-        score += 0.45;
+    if a.command == "hijack3" {
+        score += 0.35;
     } else if a.command == "canon5" {
         score -= 0.30;
     }

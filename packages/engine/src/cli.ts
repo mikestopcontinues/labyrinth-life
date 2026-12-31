@@ -24,7 +24,7 @@ const report = runSimulation({
   games,
   playerCount,
   difficulties: Array.from({ length: playerCount }, () => difficulty),
-  ruleset: preset,
+  ruleset: preset.spec,
 });
 const elapsedMs = performance.now() - started;
 

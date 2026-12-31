@@ -3,7 +3,7 @@ use super::{RulesLabAxes, RulesLabRow};
 use crate::eval::{ArenaMatchResult, SeatAgent, run_arena_match};
 use anyhow::Result;
 use lablife_ai::fast_net::FastNet;
-use lablife_rules::types::RulesetConfig;
+use lablife_rules::types::RulesetSpec;
 
 /// Fits a 16-power Bradley-Terry log-strength vector from exact `(chosen, unchosen)` pair counts
 /// and returns `(max - min)` log-strength spread (lower = healthier 16-power parity).
@@ -320,7 +320,7 @@ pub(super) fn evaluate_rules_lab_cell(
     id: &str,
     label: &str,
     axes: &RulesLabAxes,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     players: usize,
     target: i16,
     games: usize,

@@ -16,15 +16,13 @@ use lablife_ai::mcts::{
 };
 use lablife_core::{hash_seed, next_rng};
 use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
-use lablife_rules::types::{ConnectivityMode, GamePhase, GameState, PlayerId};
+use lablife_rules::types::{GameOverReason, GamePhase, GameState, PlayerId};
 use rayon::prelude::*;
 use std::sync::Arc;
 
 pub(super) fn compute_margin_targets(state: &GameState) -> [f32; MAX_PLAYERS] {
     let target = (state.effective_target_points().max(1)) as f32;
-    let eff: Vec<i16> = (0..state.players.len())
-        .map(|i| lablife_rules::engine::effective_team_score(state, i as u8))
-        .collect();
+    let eff: Vec<i16> = state.players.iter().map(|p| p.score).collect();
     let best = eff.iter().copied().max().unwrap_or(0);
     let mut margins = [0.0f32; MAX_PLAYERS];
     for (i, &sc) in eff.iter().enumerate() {
@@ -44,9 +42,7 @@ pub(super) fn compute_rank_targets(
     if n <= 1 {
         return ranks;
     }
-    let eff: Vec<i16> = (0..n)
-        .map(|i| lablife_rules::engine::effective_team_score(state, i as u8))
-        .collect();
+    let eff: Vec<i16> = state.players.iter().map(|p| p.score).collect();
     let denom = (n - 1) as f32;
     for i in 0..n {
         let mut better = 0.0f32;
@@ -94,17 +90,8 @@ pub fn run_self_play_batch(
         .collect();
     // Schedule heaviest 5P/6P + high-target games first so short 2P games pack the tail evenly!
     specs.sort_by(|a, b| {
-        let cm = |c: ConnectivityMode| match c {
-            ConnectivityMode::SingleComponent => 4,
-            ConnectivityMode::AllCards => 2,
-            ConnectivityMode::TouchedOnly => 1,
-        };
-        let sa = cm(a.1.ruleset.connectivity_mode)
-            * (a.1.player_count as i32)
-            * (a.1.target_points as i32);
-        let sb = cm(b.1.ruleset.connectivity_mode)
-            * (b.1.player_count as i32)
-            * (b.1.target_points as i32);
+        let sa = (a.1.player_count as i32) * (a.1.target_points as i32);
+        let sb = (b.1.player_count as i32) * (b.1.target_points as i32);
         sb.cmp(&sa)
     });
 
@@ -225,7 +212,7 @@ async fn play_one_self_play_game_gpu(
         &spec.seed,
         spec.player_count,
         spec.target_points,
-        spec.ruleset.clone(),
+        spec.ruleset,
         prebuilt,
     )
     .map_err(|e| anyhow!("create self-play game `{}`: {e}", spec.seed))?;
@@ -257,8 +244,7 @@ async fn play_one_self_play_game_gpu(
     while !matches!(state.phase, GamePhase::GameOver { .. }) && steps < cfg.max_steps_per_game {
         let actor = get_acting_player_index(&state)
             .ok_or_else(|| anyhow!("missing acting player in active self-play phase"))?;
-        let is_current_actor =
-            opp_eval.is_none() || lablife_rules::engine::is_teammate(&state, actor, current_seat);
+        let is_current_actor = opp_eval.is_none() || actor == current_seat;
 
         // KataGo Playout Cap Randomization:
         // Only record policy targets on full-search moves from the current model!
@@ -331,10 +317,7 @@ async fn play_one_self_play_game_gpu(
                 policy_weight: pw,
                 actor: sr.root_actor,
                 turn: state.turn,
-                is_move_or_market: matches!(
-                    state.phase,
-                    GamePhase::Move(_) | GamePhase::DraftMarket { .. }
-                ),
+                is_move_or_market: matches!(state.phase, GamePhase::Move(_)),
             });
         }
 
@@ -348,15 +331,16 @@ async fn play_one_self_play_game_gpu(
     let n = state.players.len();
     let final_turn = state.turn;
     let abs_margins = compute_margin_targets(&state);
+    let is_draw_exhausted = matches!(
+        state.phase,
+        GamePhase::GameOver {
+            reason: GameOverReason::DrawExhausted,
+            ..
+        }
+    );
     let Some(abs_outcome) = terminal_outcome(&state) else {
         // Drop unfinished/stalled trajectories rather than polluting replay.bin with fake tie labels!
-        return Ok((
-            Vec::new(),
-            0,
-            false,
-            final_turn,
-            state.telemetry.sudden_death_triggered,
-        ));
+        return Ok((Vec::new(), 0, false, final_turn, is_draw_exhausted));
     };
     let finished = true;
     let abs_ranks = compute_rank_targets(&state, &abs_outcome);
@@ -458,7 +442,7 @@ async fn play_one_self_play_game_gpu(
         kept_full_policy,
         finished,
         final_turn,
-        state.telemetry.sudden_death_triggered,
+        is_draw_exhausted,
     ))
 }
 
@@ -523,7 +507,7 @@ fn play_one_expert_game(spec: &GameSpec) -> Result<(Vec<TrainingSample>, bool, u
         &spec.seed,
         spec.player_count,
         spec.target_points,
-        spec.ruleset.clone(),
+        spec.ruleset,
         prebuilt,
     )
     .map_err(|e| anyhow!("create warmstart game `{}`: {e}", spec.seed))?;
@@ -610,10 +594,12 @@ fn play_one_expert_game(spec: &GameSpec) -> Result<(Vec<TrainingSample>, bool, u
         })
         .collect();
 
-    Ok((
-        samples,
-        finished,
-        final_turn,
-        state.telemetry.sudden_death_triggered,
-    ))
+    let is_draw_exhausted = matches!(
+        state.phase,
+        GamePhase::GameOver {
+            reason: GameOverReason::DrawExhausted,
+            ..
+        }
+    );
+    Ok((samples, finished, final_turn, is_draw_exhausted))
 }

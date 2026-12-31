@@ -2,7 +2,7 @@ use super::action_ext::has_imminent_turn_end_hook;
 use crate::heuristic::OutlookMemo;
 use lablife_rules::engine::{board_has_k_disjoint_open_frontier_pairs, has_any_placement_for_hand};
 use lablife_rules::graph::{StealthDestination, card_outer_portal_mask};
-use lablife_rules::types::{BoardModifyScope, DeadlockMode, GameState, HexCoord, TurnOrderMode};
+use lablife_rules::types::{GameState, HexCoord};
 
 pub(super) struct EncodeScratch {
     pub(super) outlook_memo: OutlookMemo,
@@ -36,9 +36,6 @@ fn next_player_has_any_placement(state: &GameState) -> bool {
 }
 
 fn next_player_has_open_frontier_pairs(state: &GameState, k: usize) -> bool {
-    if state.ruleset.placement_scope != BoardModifyScope::AnyBoard {
-        return false;
-    }
     let next_idx = (state.active_player_index as usize + 1) % state.players.len();
     let next_hand = &state.players[next_idx].hand;
     next_hand.is_empty()
@@ -48,8 +45,7 @@ fn next_player_has_open_frontier_pairs(state: &GameState, k: usize) -> bool {
             && board_has_k_disjoint_open_frontier_pairs(state, k))
 }
 
-/// Per-leaf hoisted invariants and lazy O(1) deadlock / Stealth BFS caches shared across all
-/// actions encoded for one `GameState` leaf.
+/// Per-leaf hoisted invariants and lazy O(1) deadlock / Stealth caches.
 pub(super) struct LeafOverlayState {
     end_turn_overlay_blocked: bool,
     turn_end_deadlock_impossible: bool,
@@ -64,18 +60,9 @@ pub(super) struct LeafOverlayState {
 
 impl LeafOverlayState {
     pub(super) fn new(state: &GameState) -> Self {
-        let rs = &state.ruleset;
-        let any_ward_expiring = state
-            .players
-            .iter()
-            .any(|p| p.ward_until_turn == state.turn + 1);
-        let end_turn_overlay_blocked = has_imminent_turn_end_hook(state)
-            || state.sudden_death
-            || state.draw_pile.len() < 2
-            || any_ward_expiring;
-        let turn_end_deadlock_impossible = rs.deadlock_mode != DeadlockMode::DrawTie
-            || (rs.turn_order_mode == TurnOrderMode::MoveThenPlay && !rs.mid_stride_play)
-            || !state.turn_moved;
+        let end_turn_overlay_blocked =
+            has_imminent_turn_end_hook(state) || state.draw_pile.len() < 2;
+        let turn_end_deadlock_impossible = !state.turn_moved;
 
         let (mut inh_coords, mut inh_len) = ([HexCoord::ORIGIN; 6], 0usize);
         for p in &state.players {

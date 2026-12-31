@@ -1,30 +1,23 @@
 import {
+  CANONICAL_RULESET_SPEC,
   CANONICAL_SEAT_COLORS,
   COMPACT_AXIS_SHORT_KEYS,
   decodeRulesetUrlDiff,
   encodeRulesetUrlDiff,
   type CompactAxisShortKey,
+  type RulesetSpec,
 } from '@lablife/contract';
 import {
   createRuleset,
   getDefaultTargetPoints,
-  ONLINE_RULESET_POLICY,
   RULESET_PRESETS,
   SOLO_PRESET_IDS,
-  validateOnlineRuleset,
-  validateRulesetCoherence,
   type AiDifficulty,
   type EdgeIdx,
-  type OnlinePolicyViolation,
-  type OnlineRulesetPolicy,
-  type OnlineRulesetValidation,
   type PlayerConfig,
   type PlayerControl,
-  type RulesetCoherenceResult,
-  type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
-import { applyLockedRulesetAxes, PLAYTEST_CANONICAL_RULESET } from './lockedRulesetAxes';
 
 const AI_TIERS = [
   'easy',
@@ -148,40 +141,32 @@ const optionalTrimmedString = (maxLength: number) =>
 
 const PLAY_MODES = ['mp', 'solo'] as const;
 
+export const MAX_TARGET_POINTS = 34;
+
 export const playSearchSchema = v.object({
   mode: v.fallback(v.optional(v.picklist(PLAY_MODES)), undefined),
   solo: v.fallback(v.optional(v.picklist(SOLO_PRESET_IDS)), undefined),
   seed: optionalTrimmedString(128),
   kit: optionalTrimmedString(64),
   bd: optionalTrimmedString(48),
-  to: optionalTrimmedString(48),
-  pu: optionalTrimmedString(48),
-  fh: optionalTrimmedString(48),
-  hz: optionalTrimmedString(48),
   hm: optionalTrimmedString(48),
-  vr: optionalTrimmedString(48),
+  fh: optionalTrimmedString(48),
   gs: optionalTrimmedString(48),
-  de: optionalTrimmedString(48),
-  lk: optionalTrimmedString(48),
-  cm: optionalTrimmedString(48),
   ss: optionalTrimmedString(48),
   sm: optionalTrimmedString(48),
-  kh: optionalTrimmedString(48),
-  ms: optionalTrimmedString(48),
-  tp: optionalTrimmedString(48),
-  mk: optionalTrimmedString(48),
+  lk: optionalTrimmedString(48),
+  ph: optionalTrimmedString(48),
+  cm: optionalTrimmedString(48),
+  st: optionalTrimmedString(48),
+  ca: optionalTrimmedString(48),
+  ch: optionalTrimmedString(48),
   sh: optionalTrimmedString(48),
   gr: optionalTrimmedString(48),
-  cr: optionalTrimmedString(48),
-  fa: optionalTrimmedString(48),
-  ch: optionalTrimmedString(48),
-  ll: optionalTrimmedString(48),
-  rx: optionalTrimmedString(1024),
   players: optionalIntInRange(2, 6),
   ai: v.fallback(v.optional(aiTierSchema), undefined),
   seats: optionalTrimmedString(256),
   names: optionalTrimmedString(384),
-  target: optionalIntInRange(3, 100),
+  target: optionalIntInRange(3, MAX_TARGET_POINTS),
   speed: v.fallback(v.optional(aiSpeedSchema), undefined),
   goals: optionalBool,
 });
@@ -189,7 +174,7 @@ export const playSearchSchema = v.object({
 export type PlaySearchInput = v.InferInput<typeof playSearchSchema>;
 export type PlaySearch = v.InferOutput<typeof playSearchSchema>;
 
-export const DEFAULT_RULESET: RulesetConfig = PLAYTEST_CANONICAL_RULESET;
+export const DEFAULT_RULESET: RulesetSpec = CANONICAL_RULESET_SPEC;
 
 const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
   easy: 'Easy',
@@ -205,106 +190,34 @@ const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
 
 const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
 
-const KIT_ALIAS_TO_PRESET_ID: Readonly<Record<string, string>> = {
-  kit1: 'v8-kit1-double-crown',
-  kit2: 'v8-kit2-simpler-ring',
-  kit3: 'v8-kit3-max-bgg-open',
-  kit4: 'v8-kit4-purist-1edit',
-  pm9: 'v8-kit1-playmat-pm9',
+export const resolvePresetById = (kitId?: string) => {
+  if (!kitId) return RULESET_PRESETS[0]!;
+  return RULESET_PRESETS.find((r) => r.id === kitId) ?? RULESET_PRESETS[0]!;
 };
 
-const PRESET_ID_TO_KIT_ALIAS: Readonly<Record<string, string>> = {
-  'v8-kit1-double-crown': 'kit1',
-  'v8-kit2-simpler-ring': 'kit2',
-  'v8-kit3-max-bgg-open': 'kit3',
-  'v8-kit4-purist-1edit': 'kit4',
-  'v8-kit1-playmat-pm9': 'pm9',
-};
-
-const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
-  if (!kitId) return DEFAULT_RULESET;
-  const resolvedId = Object.hasOwn(KIT_ALIAS_TO_PRESET_ID, kitId)
-    ? KIT_ALIAS_TO_PRESET_ID[kitId]!
-    : kitId;
-  const preset = RULESET_PRESETS.find((r) => r.id === resolvedId);
-  return preset ? applyLockedRulesetAxes(preset) : DEFAULT_RULESET;
+export const findMatchingPresetId = (spec: RulesetSpec): string | undefined => {
+  const key = JSON.stringify(spec);
+  return RULESET_PRESETS.find((p) => JSON.stringify(p.spec) === key)?.id;
 };
 
 export type ResolvedSearchRuleset = {
-  readonly basePreset: RulesetConfig;
-  readonly ruleset: RulesetConfig;
+  readonly basePresetId: string;
+  readonly baseSpec: RulesetSpec;
+  readonly ruleset: RulesetSpec;
   readonly invalidTokens: readonly string[];
-  readonly policyValidation: OnlineRulesetValidation;
-  readonly coherenceValidation: RulesetCoherenceResult;
 };
 
-export const collectResolvedViolations = (
-  resolved: Pick<ResolvedSearchRuleset, 'ruleset' | 'policyValidation' | 'coherenceValidation'>,
-): readonly OnlinePolicyViolation[] => {
-  const coherence: OnlinePolicyViolation[] = resolved.coherenceValidation.ok
-    ? []
-    : resolved.coherenceValidation.violations.map((violation) => {
-        switch (violation.code) {
-          case 'MULTIPLE_SANCTUARY_SLOTS':
-            return {
-              key: 'sanctuaryMode',
-              label: 'Ruleset Coherence',
-              value: `${resolved.ruleset.devianceMode}/${resolved.ruleset.knowHowMode}/${resolved.ruleset.luckMode}`,
-              reason: violation.message,
-            };
-          case 'CREATIVITY_REQUIRES_OPEN_MARKET':
-            return {
-              key: 'creativityMode',
-              label: 'Ruleset Coherence',
-              value: `${resolved.ruleset.marketMode}/${resolved.ruleset.creativityMode}`,
-              reason: violation.message,
-            };
-          case 'MARKET_AND_CROSSROADS_CONFLICT':
-            return {
-              key: 'marketMode',
-              label: 'Ruleset Coherence',
-              value: `${resolved.ruleset.marketMode}/${resolved.ruleset.goalSwapMode}`,
-              reason: violation.message,
-            };
-          default: {
-            const exhaustive: never = violation.code;
-            return exhaustive;
-          }
-        }
-      });
-  const policy = resolved.policyValidation.ok ? [] : resolved.policyValidation.violations;
-  return [...coherence, ...policy];
-};
+export type RulesetSearchSlice = Pick<PlaySearch, 'kit' | CompactAxisShortKey>;
 
-export type RulesetSearchSlice = Pick<PlaySearch, 'kit' | 'rx' | CompactAxisShortKey>;
-
-export const resolveRulesetFromSearch = (
-  search: RulesetSearchSlice,
-  policy: OnlineRulesetPolicy = ONLINE_RULESET_POLICY,
-): ResolvedSearchRuleset => {
-  const basePreset = resolveRulesetPreset(search.kit);
-  const decoded = decodeRulesetUrlDiff({ axisParams: search, extraParam: search.rx }, basePreset);
-  const hasPatch = Object.keys(decoded.patch).length > 0;
-  const merged = hasPatch
-    ? createRuleset({
-        ...basePreset,
-        ...decoded.patch,
-        id: basePreset.id,
-        name: basePreset.name,
-        description: basePreset.description,
-        targetPointsByPlayerCount: basePreset.targetPointsByPlayerCount,
-      })
-    : basePreset;
-  const ruleset = applyLockedRulesetAxes(merged);
-  const policyValidation = validateOnlineRuleset(ruleset, policy, DEFAULT_RULESET);
-  const coherenceValidation = validateRulesetCoherence(ruleset);
-
+export const resolveRulesetFromSearch = (search: RulesetSearchSlice): ResolvedSearchRuleset => {
+  const preset = resolvePresetById(search.kit);
+  const decoded = decodeRulesetUrlDiff({ axisParams: search }, preset.spec);
+  const ruleset = createRuleset(decoded.spec);
   return {
-    basePreset,
+    basePresetId: preset.id,
+    baseSpec: preset.spec,
     ruleset,
     invalidTokens: decoded.invalidTokens,
-    policyValidation,
-    coherenceValidation,
   };
 };
 
@@ -418,39 +331,36 @@ export const inferUniformAiTier = (players: readonly PlayerConfig[]): AiDifficul
 
 export const serializePlaySearch = (params: {
   readonly seed?: string;
-  readonly ruleset: RulesetConfig;
-  readonly basePreset?: RulesetConfig;
+  readonly ruleset: RulesetSpec;
+  readonly basePresetId?: string;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
   readonly speed?: AiSpeed;
   readonly goals?: boolean;
 }): PlaySearchInput => {
-  const basePreset = params.basePreset ?? resolveRulesetPreset(params.ruleset.id);
+  const preset = resolvePresetById(params.basePresetId);
   const uniformAi = inferUniformAiTier(params.players);
   const isStandardHumanPlusUniformAi =
     uniformAi !== undefined &&
     params.players[0]?.control === 'human' &&
     params.players.slice(1).every((p) => p.control === uniformAi);
-  const defaultTarget = getDefaultTargetPoints(params.players.length, params.ruleset);
+  const defaultTarget = getDefaultTargetPoints(
+    params.players.length,
+    preset.targetPointsByPlayerCount,
+  );
 
-  const encoded = encodeRulesetUrlDiff(params.ruleset, basePreset);
+  const encoded = encodeRulesetUrlDiff(params.ruleset, preset.spec);
   const axisFields: Partial<Record<CompactAxisShortKey, string | undefined>> = {};
   for (const shortKey of COMPACT_AXIS_SHORT_KEYS) {
     axisFields[shortKey] = encoded.axisParams[shortKey];
   }
 
-  const kitValue =
-    basePreset.id !== DEFAULT_RULESET.id
-      ? Object.hasOwn(PRESET_ID_TO_KIT_ALIAS, basePreset.id)
-        ? PRESET_ID_TO_KIT_ALIAS[basePreset.id]
-        : basePreset.id
-      : undefined;
+  const kitValue = preset.id !== RULESET_PRESETS[0]!.id ? preset.id : undefined;
 
   return {
     seed: params.seed,
     kit: kitValue,
     ...axisFields,
-    rx: encoded.extraParam,
     players:
       params.players.length !== 3 || !isStandardHumanPlusUniformAi
         ? params.players.length
@@ -472,29 +382,19 @@ export const snapshotPlaySearch = (search: PlaySearch): PlaySearch => ({
   seed: search.seed,
   kit: search.kit,
   bd: search.bd,
-  to: search.to,
-  pu: search.pu,
-  fh: search.fh,
-  hz: search.hz,
   hm: search.hm,
-  vr: search.vr,
+  fh: search.fh,
   gs: search.gs,
-  de: search.de,
-  lk: search.lk,
-  cm: search.cm,
   ss: search.ss,
   sm: search.sm,
-  kh: search.kh,
-  ms: search.ms,
-  tp: search.tp,
-  mk: search.mk,
+  lk: search.lk,
+  ph: search.ph,
+  cm: search.cm,
+  st: search.st,
+  ca: search.ca,
+  ch: search.ch,
   sh: search.sh,
   gr: search.gr,
-  cr: search.cr,
-  fa: search.fa,
-  ch: search.ch,
-  ll: search.ll,
-  rx: search.rx,
   players: search.players,
   ai: search.ai,
   seats: search.seats,
@@ -506,7 +406,7 @@ export const snapshotPlaySearch = (search: PlaySearch): PlaySearch => ({
 
 export const getPlayConfigKey = (params: {
   readonly seed: string;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
 }): string => {
@@ -516,9 +416,7 @@ export const getPlayConfigKey = (params: {
   );
   return JSON.stringify([
     params.seed,
-    params.ruleset.id,
     diffEntries,
-    diff.extraParam ?? '',
     params.targetPoints,
     params.players.map((p) => p.control),
     encodeNamesParam(params.players) ?? '',

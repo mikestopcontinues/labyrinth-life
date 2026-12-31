@@ -155,35 +155,24 @@ export async function runCoreApiChecks(args: {
   });
   assert.equal(unseededWildcardRes.status, 404);
 
-  // 8. Replays: Playtest WireRulesetConfig normalization + 304 + duplicate INSERT OR IGNORE + Wave-B rejection + 413 cap
-  const baseWireRuleset = {
-    id: 'v8-kit1-double-crown',
-    name: 'Kit #1',
-    description: 'Playtest wire test',
-    commandSteps: 5,
-    matchPoints: 2,
-    mismatchPoints: -1,
-    deadEndPenalty: -1,
-    allowNegativeScores: false,
-    initialHandSize: 5,
-    targetPointsByPlayerCount: { '2': 20, '3': 18 },
-    connectivityMode: 'touched-only',
-    reorientMustFlip: true,
-    powerChainMode: 'no-repeat-power',
-    maxChainDepth: null,
-    commandCanWinOnOtherTurn: true,
-    stealthScoring: 'all-entered',
-    stealthAllowRevisitCard: true,
-    deckExhaustionMode: 'reshuffle-then-sudden-death',
-    voidOnEmptyDeck: 'keep-goal',
-    greedChainLimit: null,
-    deadlockMode: 'draw-tie',
-    placementOverflowMode: 'replace-to-discard',
-    infinitePlaymat: false,
-    boardRadiusLimit: null,
-    disabledPowers: [],
-    marketMode: 'open2',
-    creativityMode: 'board-or-market',
+  // 8. Replays: Canonical RulesetSpec v4 + 304 + duplicate INSERT OR IGNORE + legacy/invalid rejection + 413 cap
+  const baseV4Ruleset = {
+    board: 'pm18',
+    hazardMove: 'stop',
+    freshHex: 'off',
+    goalSwap: 'draw2-pick1',
+    defense: {
+      slot: 'know-how',
+      sanctuary: 'self-or-card',
+      luck: 'draw3-keep3',
+      philosophy: 'discard-blind-top',
+    },
+    command: 'hijack3',
+    stealth: 'white-only',
+    charm: 'peek-and-swap',
+    chapters: 'off',
+    sideHustle: 'off',
+    greedReinvention: true,
   };
 
   const replayPayloadBody = JSON.stringify({
@@ -191,8 +180,14 @@ export async function runCoreApiChecks(args: {
     seed: 'workerd-seed-42',
     playerCount: 3,
     targetPoints: 18,
-    ruleset: baseWireRuleset,
-    actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+    ruleset: baseV4Ruleset,
+    actions: [
+      {
+        type: 'power-sanctuary',
+        protectSelf: true,
+        target: { kind: 'card', cardId: 4 },
+      },
+    ],
   });
 
   const replayPost = await fetch(`${baseUrl}/api/replays`, {
@@ -213,8 +208,9 @@ export async function runCoreApiChecks(args: {
   assert.equal(replayGet.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   const replayRecord = v.parse(replayRecordSchema, await replayGet.json());
   assert.equal(replayRecord.id, replayMeta.id);
-  assert.equal(replayRecord.replay.ruleset.deck.market, 'open2');
-  assert.equal(replayRecord.replay.ruleset.powers.creativity, 'board-or-market');
+  assert.equal(replayRecord.replay.ruleset.board, 'pm18');
+  assert.equal(replayRecord.replay.ruleset.command, 'hijack3');
+  assert.equal(replayRecord.replay.ruleset.charm, 'peek-and-swap');
   const originalCreatedAt = replayRecord.createdAt;
 
   const replay304Res = await fetch(`${baseUrl}/api/replays/${replayMeta.id}`, {
@@ -269,8 +265,8 @@ export async function runCoreApiChecks(args: {
           seed: 'workerd-seed-42',
           playerCount: 3,
           targetPoints: 18,
-          ruleset: baseWireRuleset,
-          actions: [{ type: 'draft-market-card', marketIdx: 0 }],
+          ruleset: baseV4Ruleset,
+          actions: [{ type: 'step-move' }],
         }),
       });
       return { badVersion, status: res.status, body: await res.json() };
@@ -294,7 +290,15 @@ export async function runCoreApiChecks(args: {
       seed: 'workerd-seed-42',
       playerCount: 3,
       targetPoints: 18,
-      ruleset: { ...baseWireRuleset, marketMode: 'blind-deck' },
+      ruleset: {
+        ...baseV4Ruleset,
+        defense: {
+          slot: 'know-how',
+          sanctuary: 'none',
+          luck: 'draw3-keep3',
+          philosophy: 'discard-blind-top',
+        },
+      },
       actions: [],
     }),
   });
@@ -334,8 +338,8 @@ export async function runCoreApiChecks(args: {
       tensionRating: 4,
       clarityRating: 4,
       notes: 'Super tight endgame loop.',
-      rulesetSummary: 'Kit 1 · open2',
-      urlSearch: '?mk=open-2',
+      rulesetSummary: 'v13 · pm18',
+      urlSearch: '?bd=pm18&ca=peek-and-swap',
     }),
   });
   assert.equal(fbPut.status, 200);
@@ -366,8 +370,8 @@ export async function runCoreApiChecks(args: {
       tensionRating: 5,
       clarityRating: 5,
       notes: 'Updated after second look.',
-      rulesetSummary: 'Kit 1 · open2',
-      urlSearch: '?mk=open-2',
+      rulesetSummary: 'v13 · pm18',
+      urlSearch: '?bd=pm18&ca=peek-and-swap',
     }),
   });
   assert.equal(fbUpsert.status, 200);

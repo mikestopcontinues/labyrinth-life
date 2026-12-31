@@ -1,16 +1,10 @@
-use super::{
-    InhabitedCoords, get_acting_player_index, get_inhabited_coords, is_coord_in_scope,
-    is_coord_in_scope_slice, is_coord_perimeter_shielded,
-};
+use super::{InhabitedCoords, get_acting_player_index, get_inhabited_coords, is_coord_shielded};
 use crate::graph::{
-    BoardOverlay2, card_outer_portal_mask, compute_neighbor_portal_mask,
-    get_candidate_placement_coords_unsorted, get_world_tile_type, has_any_path_connection_at,
-    is_board_connectivity_valid_with_overlay2, rotate_portal_mask,
+    card_outer_portal_mask, compute_neighbor_portal_mask, get_candidate_placement_coords_unsorted,
+    get_world_tile_type, has_any_path_connection_at, rotate_portal_mask,
 };
 use crate::hex::{ALL_EDGES, hex_distance, neighbor_coord};
-use crate::types::{
-    BoardModifyScope, ConnectivityMode, DeadlockMode, GamePhase, GameState, HexCoord,
-};
+use crate::types::{GameState, HexCoord};
 use lablife_core::{CardId, EdgeIdx};
 
 #[derive(Debug, Clone, Copy)]
@@ -26,36 +20,20 @@ fn is_placement_valid_at(
     card_id: CardId,
     coord: HexCoord,
     rotation: EdgeIdx,
-    stack_mode: bool,
 ) -> bool {
     if state.board.is_empty() {
         return coord == HexCoord::ORIGIN;
     }
-    let playmat_radius = state.ruleset.effective_playmat_spec();
-    // Adding a new card to an EMPTY hex (`!stack_mode`) on a valid board can never isolate
-    // or disconnect any existing card — so TouchedOnly, AllCards, and SingleComponent are
-    // mathematically identical to O(1) `has_any_path_connection_at`!
-    if !stack_mode || state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
-        has_any_path_connection_at(
-            &state.board,
-            &state.cards,
-            card_id,
-            coord,
-            rotation,
-            None,
-            None,
-            playmat_radius,
-        )
-    } else {
-        is_board_connectivity_valid_with_overlay2(
-            &state.board,
-            &state.cards,
-            &[coord],
-            state.ruleset.connectivity_mode,
-            playmat_radius,
-            BoardOverlay2::single_placed(coord, card_id, rotation),
-        )
-    }
+    has_any_path_connection_at(
+        &state.board,
+        &state.cards,
+        card_id,
+        coord,
+        rotation,
+        None,
+        None,
+        state.effective_playmat_spec(),
+    )
 }
 
 /// Fast O(1) single-slot placement validator matching `get_legal_placements_for_card` exactly.
@@ -64,64 +42,41 @@ pub(super) fn validate_single_placement(
     card_id: CardId,
     coord: HexCoord,
     rotation: EdgeIdx,
-    is_setup: bool,
 ) -> Option<PlacementSlot> {
     if rotation >= 6 {
         return None;
     }
     if state.board.is_empty() {
-        return if coord == HexCoord::ORIGIN {
-            Some(PlacementSlot {
+        return (coord == HexCoord::ORIGIN).then_some(PlacementSlot {
+            coord,
+            rotation,
+            is_skyscraper: false,
+        });
+    }
+
+    let effective_radius = state.ruleset.effective_board_radius();
+
+    if !state.board.contains_key(&coord) {
+        let in_radius = effective_radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, coord) <= r);
+        if in_radius
+            && ALL_EDGES
+                .iter()
+                .any(|&e| state.board.contains_key(&neighbor_coord(coord, e)))
+            && is_placement_valid_at(state, card_id, coord, rotation)
+        {
+            return Some(PlacementSlot {
                 coord,
                 rotation,
                 is_skyscraper: false,
-            })
-        } else {
-            None
-        };
-    }
-
-    let scope = if is_setup {
-        BoardModifyScope::AnyBoard
-    } else {
-        state.ruleset.placement_scope
-    };
-    let effective_radius = state.ruleset.effective_board_radius();
-
-    // Fast path: empty frontier hex within radius & scope!
-    if !state.board.contains_key(&coord) {
-        let in_radius = effective_radius.is_none_or(|r| hex_distance(HexCoord::ORIGIN, coord) <= r);
-        if in_radius {
-            let touches_board = ALL_EDGES
-                .iter()
-                .any(|&e| state.board.contains_key(&neighbor_coord(coord, e)));
-            if touches_board {
-                let in_scope = if scope == BoardModifyScope::AnyBoard {
-                    true
-                } else {
-                    let inhabited = get_inhabited_coords(state);
-                    is_coord_in_scope(state, coord, scope, &inhabited)
-                };
-                if in_scope && is_placement_valid_at(state, card_id, coord, rotation, false) {
-                    return Some(PlacementSlot {
-                        coord,
-                        rotation,
-                        is_skyscraper: false,
-                    });
-                }
-            }
+            });
         }
     }
 
-    if state.board.contains_key(&coord) && is_coord_perimeter_shielded(state, coord) {
+    if state.board.contains_key(&coord) && is_coord_shielded(state, coord) {
         return None;
     }
 
-    // Fast path 2: full bounded Playmat skyscraper (all hexes within radius R are occupied ->
-    // 0 empty hexes exist, so no empty-frontier scan is needed!)
-    if !is_setup
-        && scope == BoardModifyScope::AnyBoard
-        && let Some(rad) = effective_radius
+    if let Some(rad) = effective_radius
         && let Ok(rad_u) = usize::try_from(rad)
     {
         let max_hexes = 1usize.saturating_add(
@@ -132,8 +87,8 @@ pub(super) fn validate_single_placement(
         if state.board.len() >= max_hexes && state.board.contains_key(&coord) {
             let inhabited = get_inhabited_coords(state);
             if !inhabited.contains(coord)
-                && !is_coord_perimeter_shielded(state, coord)
-                && is_placement_valid_at(state, card_id, coord, rotation, true)
+                && !is_coord_shielded(state, coord)
+                && is_placement_valid_at(state, card_id, coord, rotation)
             {
                 return Some(PlacementSlot {
                     coord,
@@ -144,7 +99,6 @@ pub(super) fn validate_single_placement(
         }
     }
 
-    // Slow path (skyscraper overflow, scoped fallback, or deadlock fallback): exact check
     get_legal_placements_for_card(state, card_id, usize::MAX)
         .into_iter()
         .find(|s| s.coord == coord && s.rotation == rotation)
@@ -173,9 +127,6 @@ pub(super) fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut 
         coords.sort_unstable();
         return;
     }
-    // Precompute `best_dist` ONCE per coord (O(N) instead of O(N log N)) and `sort_unstable`
-    // on the strict total order `(best_dist, q, r)` — bit-exact identical to `sort_by_key` with
-    // zero driftsort buffer allocation!
     if coords.len() <= 128 {
         let mut keyed = [(0i16, HexCoord::ORIGIN); 128];
         let n = coords.len();
@@ -217,12 +168,9 @@ pub(super) fn sort_coords_by_explorer_proximity(state: &GameState, coords: &mut 
 pub(super) struct PlacementFrontier {
     inhabited: InhabitedCoords,
     coords: Vec<HexCoord>,
-    /// Precomputed 6-bit neighbor outer-portal mask for each coord in `coords` (18x fewer lookups!).
     neighbor_masks: Vec<u8>,
     is_skyscraper: bool,
-    scoped_coords: Option<Vec<(HexCoord, u8)>>,
     effective_radius: Option<i16>,
-    scope: BoardModifyScope,
 }
 
 impl PlacementFrontier {
@@ -235,10 +183,10 @@ impl PlacementFrontier {
             effective_radius,
         );
         if is_skyscraper {
-            coords.retain(|&c| !is_coord_perimeter_shielded(state, c));
+            coords.retain(|&c| !is_coord_shielded(state, c));
         }
         sort_coords_by_explorer_proximity(state, &mut coords);
-        let playmat_spec = state.ruleset.effective_playmat_spec();
+        let playmat_spec = state.effective_playmat_spec();
         let neighbor_masks: Vec<u8> = if state.board.is_empty() {
             vec![0x3F; coords.len()]
         } else {
@@ -247,34 +195,12 @@ impl PlacementFrontier {
                 .map(|&c| compute_neighbor_portal_mask(&state.board, &state.cards, c, playmat_spec))
                 .collect()
         };
-        let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
-        let scope = if is_setup {
-            BoardModifyScope::AnyBoard
-        } else {
-            state.ruleset.placement_scope
-        };
-        let scoped_coords = if scope != BoardModifyScope::AnyBoard && !state.board.is_empty() {
-            Some(
-                coords
-                    .iter()
-                    .copied()
-                    .zip(neighbor_masks.iter().copied())
-                    .filter(|&(c, _)| {
-                        is_coord_in_scope_slice(state, c, scope, inhabited.as_slice())
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
         Self {
             inhabited,
             coords,
             neighbor_masks,
             is_skyscraper,
-            scoped_coords,
             effective_radius,
-            scope,
         }
     }
 }
@@ -287,48 +213,45 @@ pub(super) fn get_legal_placements_for_card_with_frontier(
 ) -> Vec<PlacementSlot> {
     let card_mask = card_outer_portal_mask(&state.cards, card_id);
     let board_empty = state.board.is_empty();
-    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
 
-    let evaluate_masked =
-        |coords: &[HexCoord], masks: &[u8], stack_mode: bool| -> Vec<PlacementSlot> {
-            let mut found = Vec::with_capacity(limit.min(coords.len() * 6));
-            let fast_bitmask = !stack_mode || touched_only;
-            for (&coord, &nmask) in coords.iter().zip(masks.iter()) {
-                if !board_empty && fast_bitmask && nmask == 0 {
-                    continue;
-                }
-                for rotation in ALL_EDGES {
-                    let ok = if board_empty {
-                        coord == HexCoord::ORIGIN
-                    } else if fast_bitmask {
-                        (rotate_portal_mask(card_mask, rotation) & nmask) != 0
-                    } else {
-                        is_placement_valid_at(state, card_id, coord, rotation, stack_mode)
-                    };
-                    if ok {
-                        found.push(PlacementSlot {
-                            coord,
-                            rotation,
-                            is_skyscraper: stack_mode,
-                        });
-                        if found.len() >= limit {
-                            return found;
-                        }
-                    }
+    let mut found = Vec::with_capacity(limit.min(frontier.coords.len() * 6));
+    for (&coord, &nmask) in frontier.coords.iter().zip(frontier.neighbor_masks.iter()) {
+        if !board_empty && nmask == 0 {
+            continue;
+        }
+        for rotation in ALL_EDGES {
+            let ok = if board_empty {
+                coord == HexCoord::ORIGIN
+            } else {
+                (rotate_portal_mask(card_mask, rotation) & nmask) != 0
+            };
+            if ok {
+                found.push(PlacementSlot {
+                    coord,
+                    rotation,
+                    is_skyscraper: frontier.is_skyscraper,
+                });
+                if found.len() >= limit {
+                    return found;
                 }
             }
-            found
-        };
+        }
+    }
+    if !found.is_empty() || frontier.is_skyscraper {
+        return found;
+    }
 
-    let evaluate_coords = |candidate_coords: &[HexCoord], stack_mode: bool| -> Vec<PlacementSlot> {
-        let mut found = Vec::with_capacity(limit.min(candidate_coords.len() * 6));
-        for &coord in candidate_coords {
+    if frontier.effective_radius.is_some() {
+        for &coord in state.board.keys() {
+            if frontier.inhabited.contains(coord) || is_coord_shielded(state, coord) {
+                continue;
+            }
             for rotation in ALL_EDGES {
-                if is_placement_valid_at(state, card_id, coord, rotation, stack_mode) {
+                if is_placement_valid_at(state, card_id, coord, rotation) {
                     found.push(PlacementSlot {
                         coord,
                         rotation,
-                        is_skyscraper: stack_mode,
+                        is_skyscraper: true,
                     });
                     if found.len() >= limit {
                         return found;
@@ -336,81 +259,9 @@ pub(super) fn get_legal_placements_for_card_with_frontier(
                 }
             }
         }
-        found
-    };
-
-    if let Some(scoped_pairs) = &frontier.scoped_coords {
-        if !scoped_pairs.is_empty() {
-            let sc_coords: Vec<HexCoord> = scoped_pairs.iter().map(|&(c, _)| c).collect();
-            let sc_masks: Vec<u8> = scoped_pairs.iter().map(|&(_, m)| m).collect();
-            let scoped_primary = evaluate_masked(&sc_coords, &sc_masks, frontier.is_skyscraper);
-            if !scoped_primary.is_empty() {
-                return scoped_primary;
-            }
-        }
-        let scoped_stackable: Vec<HexCoord> = state
-            .board
-            .keys()
-            .copied()
-            .filter(|&c| {
-                !frontier.inhabited.contains(c)
-                    && !is_coord_perimeter_shielded(state, c)
-                    && is_coord_in_scope_slice(
-                        state,
-                        c,
-                        frontier.scope,
-                        frontier.inhabited.as_slice(),
-                    )
-            })
-            .collect();
-        if !scoped_stackable.is_empty() {
-            let scoped_stacked = evaluate_coords(&scoped_stackable, true);
-            if !scoped_stacked.is_empty() {
-                return scoped_stacked;
-            }
-        }
     }
 
-    let primary = evaluate_masked(
-        &frontier.coords,
-        &frontier.neighbor_masks,
-        frontier.is_skyscraper,
-    );
-    if !primary.is_empty() || frontier.is_skyscraper {
-        return primary;
-    }
-
-    if frontier.effective_radius.is_some() {
-        let stackable: Vec<HexCoord> = state
-            .board
-            .keys()
-            .copied()
-            .filter(|&c| !frontier.inhabited.contains(c) && !is_coord_perimeter_shielded(state, c))
-            .collect();
-        let stacked = evaluate_coords(&stackable, true);
-        if !stacked.is_empty() {
-            return stacked;
-        }
-    }
-
-    if state.ruleset.deadlock_mode == DeadlockMode::FallbackPlace && !frontier.coords.is_empty() {
-        let mut reopen = Vec::new();
-        for &coord in &frontier.coords {
-            for rotation in ALL_EDGES {
-                reopen.push(PlacementSlot {
-                    coord,
-                    rotation,
-                    is_skyscraper: false,
-                });
-                if reopen.len() >= limit {
-                    return reopen;
-                }
-            }
-        }
-        return reopen;
-    }
-
-    Vec::new()
+    found
 }
 
 pub(super) fn get_legal_placements_for_card(
@@ -423,14 +274,7 @@ pub(super) fn get_legal_placements_for_card(
 }
 
 /// Sound sufficient O(1) lower bound returning `true` only when the board has at least `need`
-/// (`<= 4`) pairwise-disjoint `(board_card, empty_hex)` frontier pairs where `board_card` is
-/// in-radius and has an outer portal facing an in-radius `empty_hex`.
-///
-/// Greedy assignment has zero false positives (can conservatively return `false` when an earlier
-/// card claims a shared empty neighbor), so callers must only rely on `true` as a sufficient proof.
-/// Used by action-encoding overlay fast paths: when `need == 3`, any board mutation touching `<= 2`
-/// coordinates leaves at least one `(board_card, empty_hex)` open-portal pair untouched, proving
-/// `has_any_placement_for_hand(next, next_hand) == true` (and `DeadlockTie` impossible) in O(1)!
+/// (`<= 4`) pairwise-disjoint `(board_card, empty_hex)` frontier pairs.
 #[must_use]
 pub fn board_has_k_disjoint_open_frontier_pairs(state: &GameState, need: usize) -> bool {
     debug_assert!(
@@ -467,14 +311,13 @@ pub fn board_has_k_disjoint_open_frontier_pairs(state: &GameState, need: usize) 
             if found >= target {
                 return true;
             }
-            // Each `placed.coord` is visited at most once, so breaking ensures all `board_card`s
-            // are distinct AND `used_empty` ensures all `empty_hex`s are distinct!
             break;
         }
     }
     false
 }
 
+#[must_use]
 pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
     if hand.is_empty() {
         return false;
@@ -482,21 +325,9 @@ pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
     if state.board.is_empty() {
         return true;
     }
-    // Zero-allocation O(1) fast path (~15ns vs ~20,000ns full frontier + sort):
-    // If any hand card has an outer portal (`card_mask != 0`) and ANY in-radius board card has an
-    // outer portal facing an empty in-bounds hex `n`, there ALWAYS exists a rotation `r in 0..6`
-    // connecting them (since `n` is an empty hex on a valid board, `!stack_mode` makes all
-    // connectivity modes equivalent to `has_any_path_connection_at`).
-    let is_setup = matches!(state.phase, GamePhase::SetupPlace { .. });
-    let scope = if is_setup {
-        BoardModifyScope::AnyBoard
-    } else {
-        state.ruleset.placement_scope
-    };
-    if scope == BoardModifyScope::AnyBoard
-        && hand
-            .iter()
-            .any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
+    if hand
+        .iter()
+        .any(|&cid| card_outer_portal_mask(&state.cards, cid) != 0)
     {
         let effective_radius = state.ruleset.effective_board_radius();
         for placed in state.board.values() {
@@ -516,7 +347,6 @@ pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
             }
         }
     }
-    // Rare slow path (full Playmat skyscraper, scoped placement, or sealed maze): exact check
     let frontier = PlacementFrontier::compute(state);
     hand.iter().any(|&cid| {
         !get_legal_placements_for_card_with_frontier(state, &frontier, cid, 1).is_empty()
@@ -524,9 +354,6 @@ pub fn has_any_placement_for_hand(state: &GameState, hand: &[CardId]) -> bool {
 }
 
 pub(super) fn is_maze_sealed_deadlock(state: &GameState) -> bool {
-    if state.ruleset.deadlock_mode != DeadlockMode::DrawTie {
-        return false;
-    }
     let mut any_with_cards = false;
     for p in &state.players {
         if !p.hand.is_empty() {

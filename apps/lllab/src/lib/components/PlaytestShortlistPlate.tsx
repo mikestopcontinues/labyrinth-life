@@ -43,7 +43,7 @@ export function PlaytestShortlistPlate(props: PlaytestShortlistPlateProps) {
               const ai = createMemo(() => aiMetricValue(item().record));
               const headline = createMemo(
                 () =>
-                  `${formatAxisValue('board', item().record.axes.board)} · ${formatAxisValue('turn_order', item().record.axes.turn_order)}`,
+                  `${formatAxisValue('board', item().record.axes.board)} · ${formatAxisValue('hazard_move', item().record.axes.hazard_move)}`,
               );
 
               return (

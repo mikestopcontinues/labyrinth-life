@@ -27,7 +27,7 @@ import { toHandPlayerView, toHistoryViewState } from '../controllers/tableSessio
 import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler';
 import { usePlaySession } from '../controllers/usePlaySession';
 import { useTabletopStaging } from '../controllers/useTabletopStaging';
-import { shouldIgnoreGlobalShortcut } from '../playHelpers';
+import { isCardKnownToPlayer, shouldIgnoreGlobalShortcut } from '../playHelpers';
 import { paths } from '../router';
 import styles from './PlayPage.module.css';
 
@@ -214,10 +214,26 @@ function PlayTabletop() {
     const phase = session.state().phase;
     return (
       phase.kind === 'setup-goal' ||
+      phase.kind === 'pick-goal-from-hand' ||
       phase.kind === 'trim-hand' ||
-      (phase.kind === 'resolve-power' &&
-        (phase.pending.power === 'philosophy' || phase.pending.power === 'lust'))
+      (phase.kind === 'resolve-power' && phase.pending.power === 'lust')
     );
+  });
+
+  const disabledHandCardIds = createMemo<ReadonlySet<number>>(() => {
+    const phase = session.state().phase;
+    if (phase.kind === 'pick-goal-from-hand' && phase.disallowCardId !== undefined) {
+      return new Set([phase.disallowCardId]);
+    }
+    return new Set();
+  });
+
+  const viewerPlayerId = createMemo<number | null>(() => {
+    if (isLiveHuman() && session.actingPlayer()) {
+      return session.actingPlayer()!.id;
+    }
+    const firstHuman = session.displayedState().players.find((p) => p.control === 'human');
+    return firstHuman?.id ?? null;
   });
 
   return (
@@ -253,6 +269,7 @@ function PlayTabletop() {
       {/* Top-left floating Score Strip with always-visible per-player goal power pills */}
       <FloatingScoreStrip
         state={session.displayedState()}
+        viewerPlayerId={viewerPlayerId()}
         aiThinking={ai.aiThinking()}
         isReplayMode={session.isReplayMode()}
         activeGoalPlayerId={goalOverlayPlayerId()}
@@ -299,6 +316,7 @@ function PlayTabletop() {
           elevated={isHandElevated()}
           isReplayMode={session.isReplayMode()}
           showGoalCard={false}
+          disabledCardIds={disabledHandCardIds()}
           titleOverrides={session.cardFaceOverrides().titleOverrides}
           blurbOverrides={session.cardFaceOverrides().blurbOverrides}
           onSelectHandCard={staging.handleSelectHandCard}
@@ -337,7 +355,6 @@ function PlayTabletop() {
           onCancelAndPauseAi={ai.handleCancelAndPauseAi}
           onExitReplay={() => session.setReplayIndex(null)}
           onBranchFromReplay={session.handleBranchFromReplay}
-          onResetToCanonical={session.handleResetToCanonical}
         />
       </div>
 
@@ -358,6 +375,7 @@ function PlayTabletop() {
         targetPoints={session.displayedState().targetPoints}
         playerCount={session.playerCount()}
         ruleset={session.ruleset()}
+        presetName={session.presetName()}
         activeRulesSummary={session.activeRulesSummary()}
         settingsHref={session.settingsHref()}
         onClose={() => setRulesOpen(false)}
@@ -387,17 +405,30 @@ function PlayTabletop() {
           return card ? { player, card } : null;
         })()}
       >
-        {(entry) => (
-          <GoalCardOverlay
-            player={entry().player}
-            card={entry().card}
-            targetPoints={session.displayedState().targetPoints}
-            ruleset={session.displayedState().ruleset}
-            titleOverrides={session.cardFaceOverrides().titleOverrides}
-            blurbOverrides={session.cardFaceOverrides().blurbOverrides}
-            onClose={() => setGoalOverlayPlayerId(null)}
-          />
-        )}
+        {(entry) => {
+          const knownHandCards = () => {
+            const viewer = viewerPlayerId();
+            const pl = entry().player;
+            if (viewer === null || viewer === pl.id) return [];
+            const s = session.displayedState();
+            return pl.hand
+              .filter((_, idx) => isCardKnownToPlayer(pl.handKnownBy, idx, viewer))
+              .map((cid) => s.cardsById[cid])
+              .filter((c): c is NonNullable<typeof c> => Boolean(c));
+          };
+          return (
+            <GoalCardOverlay
+              player={entry().player}
+              card={entry().card}
+              knownHandCards={knownHandCards()}
+              targetPoints={session.displayedState().targetPoints}
+              ruleset={session.displayedState().ruleset}
+              titleOverrides={session.cardFaceOverrides().titleOverrides}
+              blurbOverrides={session.cardFaceOverrides().blurbOverrides}
+              onClose={() => setGoalOverlayPlayerId(null)}
+            />
+          );
+        }}
       </Show>
 
       {/* Card Inspect Lightbox */}

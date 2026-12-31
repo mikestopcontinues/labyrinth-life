@@ -1,6 +1,6 @@
 import { ensureWasmReady } from '#wasm-runtime';
 import { buildCreateGameRequestJson, type CreateGameOptions } from './createGameRequest';
-import type { StealthDestination, StealthShortcutOptions, StepOutcome } from './graph';
+import type { StealthDestination, StepOutcome } from './graph';
 import type { Result } from './result';
 import type {
   AiDifficulty,
@@ -12,7 +12,7 @@ import type {
   GameState,
   PlacedCard,
   PlayerConfig,
-  RulesetConfig,
+  StealthMode,
   TilePos,
 } from './types';
 import { parseWasmJson } from './wasmJson';
@@ -49,8 +49,6 @@ export class GameSessionClient {
 
   /**
    * Reconstructs a `GameSessionClient` from canonical `GameReplay` JSON.
-   * Note: bare `fromReplay(replayJson)` regenerates the canonical 16-power default deck from the
-   * replay's `seed`; callers restoring a custom deck or non-default `deckConfig` must pass `deck`.
    */
   static fromReplay(
     replayJson: string,
@@ -179,13 +177,14 @@ export class GameSessionClient {
 
   getStealthShortcuts(
     startPos: TilePos,
-    options?: StealthShortcutOptions & {
+    options?: {
+      readonly stealthMode?: StealthMode;
       readonly boardOverride?: Readonly<Record<CoordKey, PlacedCard>>;
     },
   ): StealthDestination[] {
     const raw = this.requireSession().stealth_shortcuts_json(
       JSON.stringify(startPos),
-      options?.allowRevisitCard,
+      options?.stealthMode !== undefined ? JSON.stringify(options.stealthMode) : undefined,
       serializeBoardOverride(options?.boardOverride),
     );
     return parseWasmJson<StealthDestination[]>(raw);
@@ -214,12 +213,10 @@ export class GameSessionClient {
 
   isBoardConnectivityValid(
     touchedKeys: readonly CoordKey[],
-    mode?: RulesetConfig['connectivityMode'],
     boardOverride?: Readonly<Record<CoordKey, PlacedCard>>,
   ): boolean {
     return this.requireSession().is_board_connectivity_valid(
       JSON.stringify(touchedKeys),
-      mode !== undefined ? JSON.stringify(mode) : undefined,
       serializeBoardOverride(boardOverride),
     );
   }

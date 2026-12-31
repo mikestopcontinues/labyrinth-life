@@ -1,15 +1,18 @@
 use lablife_core::{
-    AxisAssignment, AxisId, CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R,
-    CARD_OUTER_R, CreativityMode, DeckGenerationConfig, DeckSpec, DevianceMode, GameReplay,
-    KnowHowMode, LuckMode, MAX_REPLAY_BYTES, MAX_SEED_LEN, ManifestError, MarketMode,
-    ModelManifest, Power, RULESET_SCHEMA_VERSION, ReplayError, ReplayValidationError,
-    RoleCandidate, RulesetConfig, RulesetError, RulesetFieldControl, RulesetSpec,
-    RulesetTunableDefaults, Seed, WireRulesetConfig, allowed_tile_loops,
-    build_static_card_geometry, canonical_axis_catalog, canonical_ruleset_field_catalog,
-    canonical_theme_catalog, canonicalize_replay_json, compute_spec_hash, fnv1a_64_bytes,
+    ALLOW_NEGATIVE_SCORES, AxisApplyError, AxisAssignment, AxisId, BoardTopology,
+    CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R, CARD_OUTER_R, ChaptersMode,
+    CharmMode, CommandMode, ConfigKey, DEAD_END_PENALTY, DeckGenerationConfig, DeckPairError,
+    DeckSpec, DefenseSlot, EncoderHash, FreshHexMode, GameReplay, GoalSwapMode, HazardMoveMode,
+    INITIAL_HAND_SIZE, LuckMode, MATCH_POINTS, MAX_REPLAY_BYTES, MAX_SEED_LEN, MISMATCH_POINTS,
+    ManifestError, ModelId, ModelManifest, PhilosophyMode, Power, RULESET_SCHEMA_VERSION,
+    ReplayError, ReplayValidationError, RoleCandidate, RulesetError, RulesetFieldControl,
+    RulesetSpec, STEPS_PER_MOVE, SanctuaryScope, Seed, SideHustleMode, SpecHash, StealthMode,
+    VOID_PENALTY, allowed_tile_loops, apply_axis_value, build_static_card_geometry,
+    canonical_axis_catalog, canonical_ruleset_field_catalog, canonical_theme_catalog,
+    canonicalize_replay_json, compute_deck_spec_hash, compute_spec_hash, fnv1a_64_bytes,
     generate_deck, generate_tokens_css, power_theme_meta,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 fn synthetic_roles(powers: &[&str], per_pair: usize, prefix: &str) -> Vec<RoleCandidate> {
     let mut out = Vec::new();
@@ -128,88 +131,272 @@ fn split_rng_streams_preserve_identical_tile_loops_across_role_pool_changes() {
 }
 
 #[test]
-fn ruleset_spec_roundtrips_and_rejects_illegal_dual_sanctuary() {
-    let canon = RulesetConfig::canonical();
-    let spec = RulesetSpec::try_from_config(&canon).expect("canonical lifts cleanly");
-    assert_eq!(spec.to_config(), canon);
+fn ruleset_spec_v4_constants_defaults_and_defense_slot_roundtrip_bijectively() {
+    assert_eq!(RULESET_SCHEMA_VERSION, 4);
+    assert_eq!(STEPS_PER_MOVE, 5);
+    assert_eq!(INITIAL_HAND_SIZE, 5);
+    assert_eq!(MATCH_POINTS, 3);
+    assert_eq!(MISMATCH_POINTS, 0);
+    assert_eq!(DEAD_END_PENALTY, -1);
+    assert_eq!(VOID_PENALTY, -1);
+    const {
+        assert!(!ALLOW_NEGATIVE_SCORES);
+    }
 
-    let pm = RulesetConfig::infinite_playmat();
-    let pm_spec = RulesetSpec::try_from_config(&pm).expect("playmat lifts cleanly");
-    assert_eq!(pm_spec.to_config(), pm);
+    let canon = RulesetSpec::canonical();
+    assert_eq!(canon.board, BoardTopology::Open);
+    assert_eq!(canon.board.playmat_radius(), None);
+    assert_eq!(canon.hazard_move, HazardMoveMode::Stop);
+    assert_eq!(canon.fresh_hex, FreshHexMode::Off);
+    assert_eq!(canon.goal_swap, GoalSwapMode::Draw2Pick1);
+    assert_eq!(canon.command, CommandMode::Hijack3);
+    assert_eq!(canon.command_steps(), 3);
+    assert_eq!(CommandMode::Canon5.steps(), 5);
+    assert_eq!(CommandMode::Canon3.steps(), 3);
+    assert_eq!(canon.stealth, StealthMode::WhiteOnly);
+    assert_eq!(canon.charm, CharmMode::FlipOnly);
+    assert_eq!(canon.chapters, ChaptersMode::Off);
+    assert_eq!(canon.side_hustle, SideHustleMode::Off);
+    assert!(canon.greed_reinvention);
 
-    // Dual-Sanctuary MUST fail loudly instead of representing an illegal state.
-    let mut bad = RulesetConfig::canonical();
-    bad.deviance_mode = DevianceMode::Sanctuary;
-    bad.know_how_mode = KnowHowMode::Sanctuary;
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad),
-        Err(RulesetError::MultipleSanctuarySlots(_))
-    ));
+    let pm18 = RulesetSpec::playmat18();
+    assert_eq!(pm18.board, BoardTopology::Playmat18);
+    assert_eq!(pm18.effective_board_radius(), Some(3));
+    assert_eq!(pm18.effective_playmat_radius(), Some(3));
 
-    // Luck=Sanctuary is valid when Deviance & Know-How are not Sanctuary.
-    let mut luck_sanc = RulesetConfig::canonical();
-    luck_sanc.luck_mode = LuckMode::Sanctuary;
-    let ls_spec = RulesetSpec::try_from_config(&luck_sanc).expect("luck sanctuary valid");
-    assert_eq!(ls_spec.to_config().luck_mode, LuckMode::Sanctuary);
+    assert!(canon.spec_hash().as_str().starts_with("rs4-"));
+    assert_eq!(canon.spec_hash(), canon.spec_hash());
+    assert_ne!(canon.spec_hash(), pm18.spec_hash());
 
-    // CreativityMode::BoardOrMarket requires an active OpenMarket.
-    let mut bad_creat = RulesetConfig::canonical();
-    bad_creat.market_mode = MarketMode::BlindDeck;
-    bad_creat.creativity_mode = CreativityMode::BoardOrMarket;
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_creat),
-        Err(RulesetError::CreativityMarketRequiresOpenMarket)
-    ));
-    bad_creat.market_mode = MarketMode::Open2;
-    let ok_creat = RulesetSpec::try_from_config(&bad_creat).expect("open2 + board-or-market valid");
+    // Enumerate every valid DefenseSlot state: 12 + 60 + 20 + 15 = 107 states.
+    let scopes = [
+        SanctuaryScope::SelfOrPerimeter,
+        SanctuaryScope::SelfAndPerimeter,
+        SanctuaryScope::CardOnly,
+        SanctuaryScope::SelfOrCard,
+        SanctuaryScope::SelfAndCard,
+    ];
+    let lucks = [
+        LuckMode::Draw3Keep3,
+        LuckMode::Draw2Keep3,
+        LuckMode::ReplaceHand,
+    ];
+    let phils = [
+        PhilosophyMode::DiscardBlindTop,
+        PhilosophyMode::DiscardDraw2Pick1,
+        PhilosophyMode::DiscardDraw1Hand,
+        PhilosophyMode::KeepGoalHand,
+    ];
+
+    let mut defenses = Vec::new();
+    for &luck in &lucks {
+        for &philosophy in &phils {
+            defenses.push(DefenseSlot::None { luck, philosophy });
+        }
+    }
+    for &sanctuary in &scopes {
+        for &luck in &lucks {
+            for &philosophy in &phils {
+                defenses.push(DefenseSlot::KnowHow {
+                    sanctuary,
+                    luck,
+                    philosophy,
+                });
+            }
+        }
+    }
+    for &sanctuary in &scopes {
+        for &philosophy in &phils {
+            defenses.push(DefenseSlot::Luck {
+                sanctuary,
+                philosophy,
+            });
+        }
+    }
+    for &sanctuary in &scopes {
+        for &luck in &lucks {
+            defenses.push(DefenseSlot::Philosophy { sanctuary, luck });
+        }
+    }
+    assert_eq!(defenses.len(), 107);
+
+    for defense in defenses {
+        let spec = RulesetSpec { defense, ..canon };
+        let assign = spec.to_axis_assignment();
+        let lifted =
+            RulesetSpec::try_from_axis_assignment(&assign).expect("bijective DefenseSlot lift");
+        assert_eq!(lifted, spec);
+        let json = serde_json::to_string(&spec).expect("serialize RulesetSpec");
+        let parsed: RulesetSpec = serde_json::from_str(&json).expect("deserialize RulesetSpec");
+        assert_eq!(parsed, spec);
+    }
+
+    // All non-defense enum variants round-trip through AxisAssignment too.
+    let custom = RulesetSpec {
+        board: BoardTopology::Playmat18,
+        hazard_move: HazardMoveMode::Ricochet,
+        fresh_hex: FreshHexMode::OncePerTurn,
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        defense: DefenseSlot::Philosophy {
+            sanctuary: SanctuaryScope::SelfAndCard,
+            luck: LuckMode::ReplaceHand,
+        },
+        command: CommandMode::Canon5,
+        stealth: StealthMode::LocalTeleport,
+        charm: CharmMode::PeekAndSwap,
+        chapters: ChaptersMode::ThreeAct3366,
+        side_hustle: SideHustleMode::KnowHowOnly,
+        greed_reinvention: false,
+    };
+    let custom_assign = custom.to_axis_assignment();
     assert_eq!(
-        ok_creat.to_config().creativity_mode,
-        CreativityMode::BoardOrMarket
+        RulesetSpec::try_from_axis_assignment(&custom_assign).expect("custom roundtrip"),
+        custom
     );
+    assert_eq!(ChaptersMode::ThreeAct3366.thresholds(18), ([6, 12], 2));
+    assert_eq!(ChaptersMode::Midlife50.thresholds(18), ([9, 0], 1));
+    assert_eq!(ChaptersMode::LateTwist66.thresholds(18), ([12, 0], 1));
+    assert_eq!(ChaptersMode::Off.thresholds(18), ([0, 0], 0));
 }
 
 #[test]
-fn axis_assignment_semantic_key_is_order_independent_and_roundtrips() {
+fn ruleset_spec_rejects_illegal_defense_assignments_and_retired_v3_values() {
+    let mut a = AxisAssignment::new();
+    a.set(AxisId::SanctuarySlot, "none")
+        .set(AxisId::SanctuaryMode, "card-only");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&a),
+        Err(RulesetError::UnexpectedSanctuaryScope(s)) if s == "card-only"
+    ));
+
+    let mut b = AxisAssignment::new();
+    b.set(AxisId::SanctuarySlot, "know-how")
+        .set(AxisId::SanctuaryMode, "none");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&b),
+        Err(RulesetError::MissingSanctuaryScope("know-how"))
+    ));
+
+    let mut c = AxisAssignment::new();
+    c.set(AxisId::SanctuarySlot, "luck")
+        .set(AxisId::Luck, "replace-hand");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&c),
+        Err(RulesetError::LuckSanctuaryConflict { slot: "luck", .. })
+    ));
+
+    let mut d = AxisAssignment::new();
+    d.set(AxisId::SanctuarySlot, "philosophy")
+        .set(AxisId::Philosophy, "keep-goal-hand");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&d),
+        Err(RulesetError::PhilosophySanctuaryConflict {
+            slot: "philosophy",
+            ..
+        })
+    ));
+
+    let mut e = AxisAssignment::new();
+    e.set(AxisId::SanctuarySlot, "know-how")
+        .set(AxisId::Luck, "sanctuary");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&e),
+        Err(RulesetError::LuckSanctuaryConflict {
+            slot: "know-how",
+            ..
+        })
+    ));
+
+    let mut f = AxisAssignment::new();
+    f.set(AxisId::SanctuarySlot, "know-how")
+        .set(AxisId::Philosophy, "sanctuary");
+    assert!(matches!(
+        RulesetSpec::try_from_axis_assignment(&f),
+        Err(RulesetError::PhilosophySanctuaryConflict {
+            slot: "know-how",
+            ..
+        })
+    ));
+
+    // Retired v3 enum strings MUST fail serde deserialization strictly.
+    let base = serde_json::to_value(RulesetSpec::canonical()).expect("serialize canonical");
+    for (field, retired_values) in [
+        ("board", vec!["pm9"]),
+        ("command", vec!["pos5", "pos3"]),
+        ("goalSwap", vec!["crossroads3"]),
+        ("hazardMove", vec!["ricochet-walls-stop-void"]),
+    ] {
+        for retired in retired_values {
+            let mut patched = base.clone();
+            patched[field] = serde_json::json!(retired);
+            assert!(
+                serde_json::from_value::<RulesetSpec>(patched).is_err(),
+                "retired value {field}={retired} must be rejected"
+            );
+        }
+    }
+
+    let mut retired_slot = base.clone();
+    retired_slot["defense"]["slot"] = serde_json::json!("deviance");
+    assert!(serde_json::from_value::<RulesetSpec>(retired_slot).is_err());
+    for retired_scope in ["self-only", "perim-only", "perim-inhab"] {
+        let mut patched = base.clone();
+        patched["defense"]["sanctuary"] = serde_json::json!(retired_scope);
+        assert!(serde_json::from_value::<RulesetSpec>(patched).is_err());
+    }
+    let mut retired_luck = base.clone();
+    retired_luck["defense"]["luck"] = serde_json::json!("top-deck-power");
+    assert!(serde_json::from_value::<RulesetSpec>(retired_luck).is_err());
+    let mut retired_fh = base;
+    retired_fh["freshHex"] = serde_json::json!("exclude-turn-start");
+    assert!(serde_json::from_value::<RulesetSpec>(retired_fh).is_err());
+}
+
+#[test]
+fn axis_assignment_semantic_key_is_order_independent_and_updates_defense_safely() {
     let cat = canonical_axis_catalog();
+    assert_eq!(cat.axes.len(), 14);
     assert_eq!(cat.axes.len(), AxisId::ALL.len());
 
     let mut a = AxisAssignment::new();
     a.set(AxisId::Chapters, "midlife-50")
-        .set(AxisId::Board, "pm9")
-        .set(AxisId::TurnOrder, "choice");
+        .set(AxisId::Board, "pm18")
+        .set(AxisId::Charm, "peek-and-swap");
 
     let mut b = AxisAssignment::new();
-    b.set(AxisId::TurnOrder, "choice")
-        .set(AxisId::Board, "pm9")
+    b.set(AxisId::Charm, "peek-and-swap")
+        .set(AxisId::Board, "pm18")
         .set(AxisId::Chapters, "midlife-50");
 
     assert_eq!(a.semantic_key(), b.semantic_key());
     let parsed = AxisAssignment::parse_semantic_key(a.semantic_key().as_str()).expect("parse key");
     assert_eq!(parsed, a);
 
-    let mut cfg = RulesetConfig::canonical();
-    parsed.apply_to_config(&mut cfg).expect("apply axes");
-    assert!(cfg.infinite_playmat);
-    assert_eq!(cfg.chapters_mode, lablife_core::ChaptersMode::Midlife50);
+    let mut spec = RulesetSpec::canonical();
+    parsed.apply_to_spec(&mut spec).expect("apply axes");
+    assert_eq!(spec.board, BoardTopology::Playmat18);
+    assert_eq!(spec.chapters, ChaptersMode::Midlife50);
+    assert_eq!(spec.charm, CharmMode::PeekAndSwap);
 
-    // Regression: AxisId::Luck => "sanctuary" must clear competing Sanctuary slots.
-    for (dev, kh) in [
-        (DevianceMode::Sanctuary, KnowHowMode::RemoveOnly),
-        (DevianceMode::SwapCards, KnowHowMode::Sanctuary),
-    ] {
-        let mut cfg = RulesetConfig::canonical();
-        cfg.deviance_mode = dev;
-        cfg.know_how_mode = kh;
-        lablife_core::apply_axis_value(&mut cfg, AxisId::Luck, "sanctuary")
-            .expect("apply luck=sanctuary");
-        assert_eq!(cfg.luck_mode, LuckMode::Sanctuary);
-        assert_eq!(cfg.deviance_mode, DevianceMode::SwapCards);
-        assert_eq!(cfg.know_how_mode, KnowHowMode::RemoveOnly);
-        assert!(
-            RulesetSpec::try_from_config(&cfg).is_ok(),
-            "luck=sanctuary must always yield a valid single-Sanctuary RulesetSpec"
-        );
-    }
+    // Switching Sanctuary slot via apply_axis_value keeps DefenseSlot valid by construction.
+    apply_axis_value(&mut spec, AxisId::Luck, "sanctuary").expect("luck sanctuary");
+    assert!(matches!(spec.defense, DefenseSlot::Luck { .. }));
+    apply_axis_value(&mut spec, AxisId::Philosophy, "sanctuary").expect("phil sanctuary");
+    assert!(matches!(spec.defense, DefenseSlot::Philosophy { .. }));
+    apply_axis_value(&mut spec, AxisId::SanctuaryMode, "none").expect("clear sanctuary");
+    assert!(matches!(spec.defense, DefenseSlot::None { .. }));
+    apply_axis_value(&mut spec, AxisId::SanctuarySlot, "know-how").expect("kh sanctuary");
+    assert!(matches!(spec.defense, DefenseSlot::KnowHow { .. }));
+    apply_axis_value(&mut spec, AxisId::Luck, "draw2-keep3").expect("luck override");
+    apply_axis_value(&mut spec, AxisId::Philosophy, "discard-draw2-pick1").expect("phil override");
+    assert_eq!(
+        spec.defense,
+        DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrPerimeter,
+            luck: LuckMode::Draw2Keep3,
+            philosophy: PhilosophyMode::DiscardDraw2Pick1,
+        }
+    );
 }
 
 #[test]
@@ -234,7 +421,6 @@ fn card_geometry_and_theme_catalog_match_canonical_invariants() {
     let theme = canonical_theme_catalog();
     assert_eq!(theme.powers.len(), 16);
     assert_eq!(theme.seat_colors.len(), 6);
-    // Verify the 3 previously drifted OKLCH hues match data/themes/canonical.json exactly.
     assert!((power_theme_meta(Power::Wit).hue_deg - 97.2).abs() < 1e-9);
     assert!((power_theme_meta(Power::Gusto).hue_deg - 203.1).abs() < 1e-9);
     assert!((power_theme_meta(Power::KnowHow).hue_deg - 203.1).abs() < 1e-9);
@@ -247,7 +433,7 @@ fn card_geometry_and_theme_catalog_match_canonical_invariants() {
 
 #[test]
 fn replay_validates_schema_version_and_manifest_parses_live_toml() {
-    let spec = RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("spec");
+    let spec = RulesetSpec::canonical();
     let mut replay: GameReplay<String> =
         GameReplay::new(Seed::new("seed-1").expect("seed"), 4, 18, spec, vec![]);
     assert!(replay.validate().is_ok());
@@ -310,9 +496,9 @@ fn manifest_from_json_str_validates_schema_and_sha256() {
 }
 
 #[test]
-fn axis_catalog_and_50_field_ruleset_catalog_maintain_1_to_1_parity() {
-    // 1. Axis catalog parity against AxisId methods, aliases, in_sweep flags, and apply_axis_value
+fn axis_catalog_and_11_field_ruleset_catalog_maintain_1_to_1_parity() {
     let axis_cat = canonical_axis_catalog();
+    assert_eq!(axis_cat.groups.len(), 4);
     assert_eq!(axis_cat.axes.len(), AxisId::ALL.len());
     let seen_ids: HashSet<AxisId> = axis_cat.axes.iter().map(|a| a.id).collect();
     assert_eq!(seen_ids.len(), AxisId::ALL.len());
@@ -328,123 +514,63 @@ fn axis_catalog_and_50_field_ruleset_catalog_maintain_1_to_1_parity() {
         assert_eq!(AxisId::from_id(spec.sweep_key), Some(spec.id));
         assert_eq!(
             spec.id.normalize_option(spec.default_value),
-            Some(spec.default_value),
-            "default_value must be canonical for {:?}",
-            spec.id
+            Some(spec.default_value)
         );
         assert_eq!(
             spec.id.normalize_option(spec.rules_default),
-            Some(spec.rules_default),
-            "rules_default must be canonical for {:?}",
+            Some(spec.rules_default)
+        );
+        assert!(
+            !spec.id.owned_spec_keys().is_empty(),
+            "axis {:?} must own at least one RulesetSpec key",
             spec.id
         );
-        for opt in &spec.options {
-            assert_eq!(
-                spec.id.normalize_option(opt.value),
-                Some(opt.value),
-                "option value must normalize to itself: {:?}::{}",
-                spec.id,
-                opt.value
-            );
-            assert_eq!(
-                spec.id.is_sweep_option(opt.value),
-                opt.in_sweep,
-                "is_sweep_option mismatch for {:?}::{}",
-                spec.id,
-                opt.value
-            );
-            for &alias in &opt.aliases {
-                assert_eq!(
-                    spec.id.normalize_option(alias),
-                    Some(opt.value),
-                    "alias mismatch for {:?}::{} -> {}",
-                    spec.id,
-                    alias,
-                    opt.value
-                );
-                let mut cfg = RulesetConfig::canonical();
-                lablife_core::apply_axis_value(&mut cfg, spec.id, alias).expect("apply alias");
-            }
-            let mut cfg = RulesetConfig::canonical();
-            lablife_core::apply_axis_value(&mut cfg, spec.id, opt.value).expect("apply option");
 
-            // Regression guard: CommandMode::PositionalOnly only waives negative deltas, not matches.
-            if spec.id == AxisId::Command && (opt.value == "pos3" || opt.value == "pos5") {
-                assert!(!opt.description.to_lowercase().contains("zero score"));
-                assert!(!opt.hint.to_lowercase().contains("zero score"));
-                assert!(opt.description.to_lowercase().contains("scores"));
+        for opt in &spec.options {
+            assert_eq!(spec.id.normalize_option(opt.value), Some(opt.value));
+            assert_eq!(spec.id.is_sweep_option(opt.value), opt.in_sweep);
+            for &alias in &opt.aliases {
+                assert_eq!(spec.id.normalize_option(alias), Some(opt.value));
+                let mut rs = RulesetSpec::canonical();
+                apply_axis_value(&mut rs, spec.id, alias).expect("apply alias");
             }
+            let mut rs = RulesetSpec::canonical();
+            apply_axis_value(&mut rs, spec.id, opt.value).expect("apply option");
         }
     }
 
-    // 2. 50-field RulesetFieldCatalog parity against WireRulesetConfig & RulesetConfig::canonical()
     let field_cat = canonical_ruleset_field_catalog();
-    assert_eq!(field_cat.fields.len(), 50);
-    assert_eq!(
-        field_cat.canonical_defaults,
-        RulesetTunableDefaults::canonical()
-    );
+    assert_eq!(field_cat.fields.len(), 11);
+    assert_eq!(field_cat.canonical_defaults, RulesetSpec::canonical());
 
-    let wire = WireRulesetConfig::from_core(
-        &RulesetConfig::canonical(),
-        "canonical",
-        "Canonical",
-        "desc",
-        BTreeMap::new(),
-    );
-    assert_eq!(wire.to_core(), RulesetConfig::canonical());
-
-    let wire_obj = serde_json::to_value(&wire)
-        .expect("serialize WireRulesetConfig")
+    let canon_obj = serde_json::to_value(RulesetSpec::canonical())
+        .expect("serialize RulesetSpec")
         .as_object()
-        .expect("wire object")
+        .expect("object")
         .clone();
-    let non_tunable: HashSet<&str> = ["id", "name", "description", "targetPointsByPlayerCount"]
-        .into_iter()
-        .collect();
-    let wire_tunable_keys: HashSet<String> = wire_obj
-        .keys()
-        .filter(|k| !non_tunable.contains(k.as_str()))
-        .cloned()
-        .collect();
+    let spec_keys: HashSet<String> = canon_obj.keys().cloned().collect();
     let catalog_keys: HashSet<String> = field_cat
         .fields
         .iter()
         .map(|f| f.wire_key.to_owned())
         .collect();
-    assert_eq!(catalog_keys, wire_tunable_keys);
+    assert_eq!(catalog_keys, spec_keys);
 
-    let defaults_obj = serde_json::to_value(&field_cat.canonical_defaults)
-        .expect("serialize defaults")
-        .as_object()
-        .expect("defaults object")
-        .clone();
-    let default_keys: HashSet<String> = defaults_obj.keys().cloned().collect();
-    assert_eq!(default_keys, wire_tunable_keys);
-
-    // Every Select option value must deserialize cleanly into WireRulesetConfig.
     for field in &field_cat.fields {
         if let RulesetFieldControl::Select { options } = &field.control {
             for opt in options {
-                let mut patched = wire_obj.clone();
+                let mut patched = canon_obj.clone();
                 patched.insert(
                     field.wire_key.to_owned(),
                     serde_json::Value::String(opt.value.to_owned()),
                 );
-                let parsed: WireRulesetConfig = serde_json::from_value(serde_json::Value::Object(
-                    patched,
-                ))
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "failed to deserialize {}={} into WireRulesetConfig: {e}",
-                        field.wire_key, opt.value
-                    )
-                });
-                let _ = parsed.to_core();
-                if field.wire_key == "commandMode" && opt.value == "positional-only" {
-                    assert!(!opt.description.to_lowercase().contains("zero score"));
-                    assert!(opt.description.to_lowercase().contains("scores matches"));
-                }
+                let _: RulesetSpec = serde_json::from_value(serde_json::Value::Object(patched))
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "failed to deserialize {}={} into RulesetSpec: {e}",
+                            field.wire_key, opt.value
+                        )
+                    });
             }
         }
     }
@@ -471,13 +597,9 @@ fn seed_enforces_non_empty_trimming_and_max_seed_len() {
 }
 
 #[test]
-fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs() {
-    let mut cfg = RulesetConfig::canonical();
-    cfg.market_mode = MarketMode::Open2;
-    cfg.creativity_mode = CreativityMode::BoardOrMarket;
-    let spec = RulesetSpec::try_from_config(&cfg).expect("spec");
-
-    let nested_raw = serde_json::json!({
+fn canonicalize_replay_json_requires_ruleset_spec_v4_and_rejects_flat_v3() {
+    let spec = RulesetSpec::playmat18();
+    let raw = serde_json::json!({
         "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
         "seed": "  parity-seed-42  ",
         "playerCount": 3,
@@ -487,73 +609,59 @@ fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs()
     })
     .to_string();
 
-    let wire_raw = serde_json::json!({
+    let out = canonicalize_replay_json(&raw).expect("v4 replay canonicalizes");
+    assert_eq!(out.seed, "parity-seed-42");
+    assert_eq!(out.ruleset_schema_version, 4);
+    assert_eq!(out.player_count, 3);
+    assert_eq!(out.target_points, 18);
+    assert_eq!(out.action_count, 1);
+    let expected_id = format!("rpl-{:016x}", fnv1a_64_bytes(out.canonical_json.as_bytes()));
+    assert_eq!(out.id, expected_id);
+
+    // Flat v3 WireRulesetConfig payloads MUST be rejected (zero backward-compat fallback).
+    let flat_v3_raw = serde_json::json!({
         "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
-        "seed": "parity-seed-42",
+        "seed": "legacy-seed",
         "playerCount": 3,
         "targetPoints": 18,
         "ruleset": {
             "id": "v8-kit1-double-crown",
-            "name": "Kit #1",
-            "description": "Parity fixture",
             "commandSteps": 5,
-            "matchPoints": 2,
-            "mismatchPoints": -1,
+            "matchPoints": 3,
+            "mismatchPoints": 0,
             "deadEndPenalty": -1,
-            "allowNegativeScores": false,
-            "initialHandSize": 5,
-            "targetPointsByPlayerCount": { "2": 20, "3": 18 },
-            "connectivityMode": "touched-only",
-            "reorientMustFlip": true,
-            "powerChainMode": "no-repeat-power",
-            "maxChainDepth": null,
-            "commandCanWinOnOtherTurn": true,
-            "stealthScoring": "all-entered",
-            "stealthAllowRevisitCard": true,
-            "deckExhaustionMode": "reshuffle-then-sudden-death",
-            "voidOnEmptyDeck": "keep-goal",
-            "greedChainLimit": null,
-            "deadlockMode": "draw-tie",
-            "placementOverflowMode": "replace-to-discard",
-            "infinitePlaymat": false,
-            "boardRadiusLimit": null,
-            "disabledPowers": [],
-            "marketMode": "open2",
-            "creativityMode": "board-or-market"
+            "allowNegativeScores": true,
+            "infinitePlaymat": false
         },
-        "actions": [{ "type": "step-move" }]
-    })
-    .to_string();
-
-    let nested_out = canonicalize_replay_json(&nested_raw).expect("nested canonicalizes");
-    let wire_out = canonicalize_replay_json(&wire_raw).expect("wire canonicalizes");
-    assert_eq!(nested_out, wire_out);
-    assert_eq!(nested_out.seed, "parity-seed-42");
-    assert_eq!(nested_out.player_count, 3);
-    assert_eq!(nested_out.target_points, 18);
-    assert_eq!(nested_out.action_count, 1);
-    let expected_id = format!(
-        "rpl-{:016x}",
-        fnv1a_64_bytes(nested_out.canonical_json.as_bytes())
-    );
-    assert_eq!(nested_out.id, expected_id);
-
-    // Reject stub ruleset
-    let stub_raw = serde_json::json!({
-        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
-        "seed": "stub-seed",
-        "playerCount": 2,
-        "targetPoints": 10,
-        "ruleset": { "id": "v8-kit1-double-crown" },
         "actions": []
     })
     .to_string();
     assert!(matches!(
-        canonicalize_replay_json(&stub_raw),
+        canonicalize_replay_json(&flat_v3_raw),
         Err(ReplayValidationError::InvalidJson(_))
     ));
 
-    // Reject out-of-range targetPoints
+    // Wrong schema version rejected.
+    let old_schema_raw = serde_json::json!({
+        "rulesetSchemaVersion": 3,
+        "seed": "old-schema",
+        "playerCount": 2,
+        "targetPoints": 10,
+        "ruleset": spec,
+        "actions": []
+    })
+    .to_string();
+    assert!(matches!(
+        canonicalize_replay_json(&old_schema_raw),
+        Err(ReplayValidationError::InvalidReplay(
+            ReplayError::SchemaVersionMismatch {
+                found: 3,
+                expected: 4
+            }
+        ))
+    ));
+
+    // Out-of-range targetPoints rejected.
     for bad_target in [2_i16, 201_i16] {
         let bad_target_raw = serde_json::json!({
             "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
@@ -572,7 +680,7 @@ fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs()
         ));
     }
 
-    // Reject oversized seed
+    // Oversized seed rejected.
     let long_seed_raw = serde_json::json!({
         "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
         "seed": "s".repeat(MAX_SEED_LEN + 1),
@@ -587,7 +695,7 @@ fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs()
         Err(ReplayValidationError::InvalidSeed(_))
     ));
 
-    // Reject oversized payload (> 256 KiB)
+    // Oversized payload (> 256 KiB) rejected.
     let huge = " ".repeat(MAX_REPLAY_BYTES + 1);
     assert!(matches!(
         canonicalize_replay_json(&huge),
@@ -596,13 +704,7 @@ fn canonicalize_replay_json_unifies_wire_and_nested_and_rejects_invalid_inputs()
 }
 
 #[test]
-fn branded_ids_ruleset_spec_replay_and_manifest_enforce_parse_dont_validate_on_deserialize() {
-    use lablife_core::{
-        BoardTopology, ConfigKey, DeckExhaustionMode, ModelId, PlaymatRimMode, SpecHash,
-        apply_axis_value,
-    };
-
-    // 1. Branded string IDs validate on Deserialize and TryFrom
+fn branded_ids_typed_errors_and_deck_spec_hash_hold() {
     assert!(serde_json::from_str::<Seed>(r#""""#).is_err());
     assert!(serde_json::from_str::<Seed>(r#""   \t ""#).is_err());
     assert!(
@@ -614,164 +716,7 @@ fn branded_ids_ruleset_spec_replay_and_manifest_enforce_parse_dont_validate_on_d
     assert!(ConfigKey::try_from("").is_err());
     assert!(SpecHash::try_from("   ").is_err());
     assert!(ModelId::try_from("").is_err());
-    assert!(serde_json::from_str::<ConfigKey>(r#""  ""#).is_err());
-    assert!(serde_json::from_str::<SpecHash>(r#""""#).is_err());
-    assert!(serde_json::from_str::<ModelId>(r#""\n""#).is_err());
 
-    // 2. RulesetSpec enforces all numeric and structural bounds in try_from_config AND Deserialize
-    let base_spec = RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("canon spec");
-
-    let mut bad_pm_zero = RulesetConfig::infinite_playmat();
-    bad_pm_zero.board_radius_limit = Some(0);
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_pm_zero),
-        Err(RulesetError::InvalidPlaymatRadius(0))
-    ));
-
-    let mut bad_pm_big = RulesetConfig::infinite_playmat();
-    bad_pm_big.board_radius_limit = Some(13);
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_pm_big),
-        Err(RulesetError::InvalidPlaymatRadius(13))
-    ));
-
-    let mut bad_six_even = RulesetConfig::infinite_playmat();
-    bad_six_even.board_radius_limit = Some(2);
-    bad_six_even.playmat_rim_mode = PlaymatRimMode::SixLoops;
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_six_even),
-        Err(RulesetError::EvenRadiusSixLoops(2))
-    ));
-    bad_six_even.board_radius_limit = Some(3);
-    assert!(RulesetSpec::try_from_config(&bad_six_even).is_ok());
-
-    for bad_open_r in [-1i16, 0, 25, 105] {
-        let mut bad_open = RulesetConfig::canonical();
-        bad_open.board_radius_limit = Some(bad_open_r);
-        assert!(matches!(
-            RulesetSpec::try_from_config(&bad_open),
-            Err(RulesetError::InvalidBoardRadiusLimit(r)) if r == bad_open_r
-        ));
-    }
-
-    for bad_steps in [0u8, 13] {
-        let mut bad = RulesetConfig::canonical();
-        bad.command_steps = bad_steps;
-        assert!(matches!(
-            RulesetSpec::try_from_config(&bad),
-            Err(RulesetError::InvalidCommandSteps(s)) if s == bad_steps
-        ));
-    }
-
-    for bad_pts in [-51i16, 51] {
-        let mut bad = RulesetConfig::canonical();
-        bad.match_points = bad_pts;
-        assert!(matches!(
-            RulesetSpec::try_from_config(&bad),
-            Err(RulesetError::InvalidScoringDelta {
-                field: "match_points",
-                value,
-            }) if value == bad_pts
-        ));
-    }
-
-    let mut bad_cd = RulesetConfig::canonical();
-    bad_cd.sabotage_cooldown_turns = 11;
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_cd),
-        Err(RulesetError::InvalidSabotageCooldown(11))
-    ));
-
-    let mut bad_chain = RulesetConfig::canonical();
-    bad_chain.max_chain_depth = Some(0);
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_chain),
-        Err(RulesetError::ZeroChainLimit("max_chain_depth"))
-    ));
-
-    let mut bad_greed = RulesetConfig::canonical();
-    bad_greed.greed_chain_limit = Some(0);
-    assert!(matches!(
-        RulesetSpec::try_from_config(&bad_greed),
-        Err(RulesetError::ZeroChainLimit("greed_chain_limit"))
-    ));
-
-    // Direct serde_json::from_value into RulesetSpec rejects illegal specs
-    let mut bad_spec_json = serde_json::to_value(&base_spec).expect("serialize spec");
-    bad_spec_json["topology"] = serde_json::to_value(BoardTopology::Playmat {
-        radius: 4,
-        rim_mode: PlaymatRimMode::SixLoops,
-        overflow: lablife_core::PlacementOverflowMode::ReplaceToDiscard,
-    })
-    .expect("topology");
-    assert!(serde_json::from_value::<RulesetSpec>(bad_spec_json).is_err());
-
-    let mut bad_steps_json = serde_json::to_value(&base_spec).expect("serialize spec");
-    bad_steps_json["powers"]["commandSteps"] = serde_json::json!(0);
-    assert!(serde_json::from_value::<RulesetSpec>(bad_steps_json).is_err());
-
-    // 3. GameReplay direct Deserialize enforces validate(), Seed, and RulesetSpec
-    let bad_replay_version = serde_json::json!({
-        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION + 1,
-        "seed": "valid-seed",
-        "playerCount": 2,
-        "targetPoints": 10,
-        "ruleset": base_spec,
-        "actions": []
-    });
-    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_version).is_err());
-
-    let bad_replay_players = serde_json::json!({
-        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
-        "seed": "valid-seed",
-        "playerCount": 1,
-        "targetPoints": 10,
-        "ruleset": base_spec,
-        "actions": []
-    });
-    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_players).is_err());
-
-    let bad_replay_seed = serde_json::json!({
-        "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
-        "seed": "   ",
-        "playerCount": 2,
-        "targetPoints": 10,
-        "ruleset": base_spec,
-        "actions": []
-    });
-    assert!(serde_json::from_value::<GameReplay<String>>(bad_replay_seed).is_err());
-
-    // 4. ModelManifest direct Deserialize enforces validate() without calling from_json_str
-    let bad_manifest_json = r#"{"schema_version":1,"models":{"mp.test":{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"short"}}}"#;
-    assert!(serde_json::from_str::<ModelManifest>(bad_manifest_json).is_err());
-    let bad_manifest_ver = format!(
-        r#"{{"schema_version":99,"models":{{"mp.test":{{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"{}"}}}}}}"#,
-        "a".repeat(64)
-    );
-    assert!(serde_json::from_str::<ModelManifest>(&bad_manifest_ver).is_err());
-
-    // 5. AxisId::DeckExhaustion registers "reshuffle-discard" cleanly as non-sweep option
-    assert_eq!(
-        AxisId::DeckExhaustion.normalize_option("reshuffle-discard"),
-        Some("reshuffle-discard")
-    );
-    assert!(!AxisId::DeckExhaustion.is_sweep_option("reshuffle-discard"));
-    let mut cfg = RulesetConfig::canonical();
-    apply_axis_value(&mut cfg, AxisId::DeckExhaustion, "reshuffle-discard")
-        .expect("apply reshuffle-discard");
-    assert_eq!(
-        cfg.deck_exhaustion_mode,
-        DeckExhaustionMode::ReshuffleDiscard
-    );
-}
-
-#[test]
-fn wave2b_branded_ids_typed_errors_and_axis_owned_wire_keys_hold() {
-    use lablife_core::{
-        AxisApplyError, DeckPairError, EncoderHash, ModelId, compute_deck_spec_hash,
-    };
-
-    // 1. ModelManifest uses Branded ModelId keys and rejects empty/whitespace keys on deserialize
     let valid_sha = "b".repeat(64);
     let blank_key_json = format!(
         r#"{{"schema_version":1,"models":{{"   ":{{"pillar":"player","family":"mp","format":"LLNN","status":"active","path":"a.llnn","sha256":"{valid_sha}"}}}}}}"#
@@ -787,20 +732,20 @@ fn wave2b_branded_ids_typed_errors_and_axis_owned_wire_keys_hold() {
     assert_eq!(manifest.get_id(&mid), manifest.get("mp.test.v2"));
     assert!(manifest.models.contains_key(&mid));
 
-    // 2. EncoderHash new/as_u64/Display round-trip
     let eh = EncoderHash::new(0xdadb_4720_b656_310e);
     assert_eq!(eh.as_u64(), 0xdadb_4720_b656_310e);
     assert_eq!(u64::from(eh), 0xdadb_4720_b656_310e);
     assert_eq!(eh.to_string(), "dadb4720b656310e");
 
-    // 3. AxisAssignment::parse_config_key & AxisApplyError variants
     let mut assign = AxisAssignment::new();
     assign
-        .set(AxisId::Board, "pm9")
-        .set(AxisId::Market, "open-3");
+        .set(AxisId::Board, "pm18")
+        .set(AxisId::Stealth, "local-teleport");
     let ckey = assign.semantic_key();
-    let parsed = AxisAssignment::parse_config_key(&ckey).expect("parse typed ConfigKey");
-    assert_eq!(parsed, assign);
+    assert_eq!(
+        AxisAssignment::parse_config_key(&ckey).expect("parse typed ConfigKey"),
+        assign
+    );
     assert!(matches!(
         AxisAssignment::parse_semantic_key("badsegment"),
         Err(AxisApplyError::InvalidSemanticSegment { .. })
@@ -809,13 +754,12 @@ fn wave2b_branded_ids_typed_errors_and_axis_owned_wire_keys_hold() {
         AxisAssignment::parse_semantic_key("nope=val"),
         Err(AxisApplyError::UnknownAxisKey { .. })
     ));
-    let mut cfg = RulesetConfig::canonical();
+    let mut rs = RulesetSpec::canonical();
     assert!(matches!(
-        lablife_core::apply_axis_value(&mut cfg, AxisId::Board, "bogus"),
+        apply_axis_value(&mut rs, AxisId::Board, "bogus"),
         Err(AxisApplyError::UnknownAxisValue { axis: "board", .. })
     ));
 
-    // 4. DeckPairError typed variants & SpecHash parity
     assert!(matches!(
         generate_deck(&DeckSpec {
             seed: "s".into(),
@@ -849,24 +793,4 @@ fn wave2b_branded_ids_typed_errors_and_axis_owned_wire_keys_hold() {
     assert_eq!(typed_hash.as_str(), compute_spec_hash(&tiny_spec));
     let deck = generate_deck(&tiny_spec).expect("2-power deck");
     assert_eq!(deck.typed_spec_hash().expect("typed hash"), typed_hash);
-
-    // 5. AxisId::owned_wire_keys covers every axis option cleanly
-    for spec in &canonical_axis_catalog().axes {
-        for opt in &spec.options {
-            let owned = spec.id.owned_wire_keys(opt.value);
-            if matches!(
-                (spec.id, opt.value),
-                (AxisId::SanctuaryMode, "none") | (AxisId::KnowHowOverride, "default")
-            ) {
-                assert_eq!(owned, &[] as &[&str]);
-            } else {
-                assert!(
-                    !owned.is_empty(),
-                    "axis {:?} option {} must own at least one wire key",
-                    spec.id,
-                    opt.value
-                );
-            }
-        }
-    }
 }

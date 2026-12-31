@@ -1,4 +1,4 @@
-import { AXIS_OPTION_VALUES, SWEEP_AXIS_OPTION_VALUES } from '@lablife/contract';
+import { AXIS_OPTION_VALUES } from '@lablife/contract';
 import * as v from 'valibot';
 import { SweepConfigSchema } from './sweepSchemas';
 import { ScreenFingerprintsSchema } from './syncRouting';
@@ -11,31 +11,21 @@ const optionalOrEmpty = <T extends readonly [string, ...string[]]>(values: T) =>
 
 const AxesSchema = v.object({
   board: v.picklist(AXIS_OPTION_VALUES.board),
-  turn_order: v.picklist(AXIS_OPTION_VALUES.turn_order),
-  hazards: v.picklist(AXIS_OPTION_VALUES.hazards),
-  void_rule: v.picklist(SWEEP_AXIS_OPTION_VALUES.void_rule),
   hazard_move: v.picklist(AXIS_OPTION_VALUES.hazard_move),
-  luck: v.picklist(AXIS_OPTION_VALUES.luck),
+  fresh_hex: optionalOrEmpty(AXIS_OPTION_VALUES.fresh_hex),
+  goal_swap: optionalOrEmpty(AXIS_OPTION_VALUES.goal_swap),
   sanctuary_slot: v.picklist(AXIS_OPTION_VALUES.sanctuary_slot),
   sanctuary_mode: v.picklist(AXIS_OPTION_VALUES.sanctuary_mode),
+  luck: v.picklist(AXIS_OPTION_VALUES.luck),
+  philosophy_mode: optionalOrEmpty(AXIS_OPTION_VALUES.philosophy_mode),
   command: v.picklist(AXIS_OPTION_VALUES.command),
-  rules_weight: v.number(),
-  know_how_override: optionalOrEmpty(AXIS_OPTION_VALUES.know_how_override),
-  target_offset: v.nullish(v.number()),
-  deck_exhaustion: optionalOrEmpty(AXIS_OPTION_VALUES.deck_exhaustion),
-  move_steps: v.optional(v.picklist(['5'] as const)),
-  power_use: v.optional(v.picklist(AXIS_OPTION_VALUES.power_use)),
-  fresh_hex: v.optional(v.picklist(AXIS_OPTION_VALUES.fresh_hex)),
-  goal_swap: v.optional(v.picklist(AXIS_OPTION_VALUES.goal_swap)),
-  market_mode: optionalOrEmpty(AXIS_OPTION_VALUES.market_mode),
+  stealth_mode: optionalOrEmpty(AXIS_OPTION_VALUES.stealth_mode),
+  charm_mode: optionalOrEmpty(AXIS_OPTION_VALUES.charm_mode),
   chapters_mode: optionalOrEmpty(AXIS_OPTION_VALUES.chapters_mode),
   side_hustle_mode: optionalOrEmpty(AXIS_OPTION_VALUES.side_hustle_mode),
   greed_reinvention: optionalOrEmpty(AXIS_OPTION_VALUES.greed_reinvention),
-  last_lap_finale: optionalOrEmpty(AXIS_OPTION_VALUES.last_lap_finale),
-  mid_stride_play: optionalOrEmpty(AXIS_OPTION_VALUES.mid_stride_play),
-  creativity_mode: optionalOrEmpty(AXIS_OPTION_VALUES.creativity_mode),
-  faith_mode: optionalOrEmpty(AXIS_OPTION_VALUES.faith_mode),
-  two_player_mode: optionalOrEmpty(AXIS_OPTION_VALUES.two_player_mode),
+  rules_weight: v.number(),
+  target_offset: v.nullish(v.number()),
 });
 
 export type ConfigAxes = v.InferOutput<typeof AxesSchema>;

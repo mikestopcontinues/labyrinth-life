@@ -1,28 +1,21 @@
-use super::twin::{effective_chapter_target_points, effective_team_score};
-use super::{scoring, shares_power_with_goal, turn_flow};
-use crate::types::{
-    ActiveMoveContext, AfterMove, CardId, ChaptersMode, DeckExhaustionMode, GamePhase, GameState,
-    GoalSwapSource, PlayerId,
-};
+use super::{shares_power_with_goal, turn_flow};
+use crate::types::{CardId, ChaptersMode, GamePhase, GameState, GoalSwapResume, PlayerId};
 use lablife_core::shuffle_with_rng;
 
 /// Records a pending one-way Chapter milestone pivot for `player_id` whenever their score crosses
 /// the next proportional threshold (including on opponent-turn `Command` moves!).
 #[inline]
 pub(super) fn mark_pending_chapter_pivot(state: &mut GameState, player_id: PlayerId) {
-    if state.ruleset.chapters_mode == ChaptersMode::Off || state.final_round_triggered {
+    if state.ruleset.chapters == ChaptersMode::Off {
         return;
     }
-    let target_pts = effective_chapter_target_points(state);
-    let (thresholds, n_thresh) = state.ruleset.chapters_mode.thresholds(target_pts);
+    let target_pts = state.effective_target_points();
+    let (thresholds, n_thresh) = state.ruleset.chapters.thresholds(target_pts);
     if n_thresh == 0 {
         return;
     }
     let p = &state.players[player_id as usize];
-    let game_target = state.effective_target_points();
-    let team_score = effective_team_score(state, player_id);
-    if team_score < game_target
-        && p.score < game_target
+    if p.score < target_pts
         && p.chapters_completed < n_thresh
         && p.score >= thresholds[p.chapters_completed as usize]
     {
@@ -51,22 +44,21 @@ fn record_chapter_pivot_match_telemetry(
 }
 
 /// Drains pending Chapter pivots (checking the active player first, then all other seats so
-/// opponent-turn `Command` score crossings never bypass a Crisis!). Returns `true` if an
+/// opponent-turn `Command` score crossings never bypass a pivot!). Returns `true` if an
 /// interactive `SelectSwappedGoal` phase was entered.
 pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
-    if state.ruleset.chapters_mode == ChaptersMode::Off || state.final_round_triggered {
+    if state.ruleset.chapters == ChaptersMode::Off {
         state.pending_chapter_pivots = 0;
         return false;
     }
     let n = state.players.len();
-    let target_pts = effective_chapter_target_points(state);
-    let (thresholds, n_thresh) = state.ruleset.chapters_mode.thresholds(target_pts);
+    let target_pts = state.effective_target_points();
+    let (thresholds, n_thresh) = state.ruleset.chapters.thresholds(target_pts);
     if n_thresh == 0 {
         state.pending_chapter_pivots = 0;
         return false;
     }
 
-    // Ensure active player is also scanned even if score was modified outside `mark_pending_chapter_pivot`.
     mark_pending_chapter_pivot(state, state.active_player_index);
     if state.pending_chapter_pivots == 0 {
         return false;
@@ -84,13 +76,7 @@ pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
         let p_idx = pid as usize;
         let score = state.players[p_idx].score;
         let completed = state.players[p_idx].chapters_completed;
-        let game_target = state.effective_target_points();
-        let team_score = effective_team_score(state, pid);
-        if team_score >= game_target
-            || score >= game_target
-            || completed >= n_thresh
-            || score < thresholds[completed as usize]
-        {
+        if score >= target_pts || completed >= n_thresh || score < thresholds[completed as usize] {
             continue;
         }
 
@@ -99,39 +85,23 @@ pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
             new_completed += 1;
         }
 
-        if state.draw_pile.len() < 2
-            && !state.sudden_death
-            && !state.discard_pile.is_empty()
-            && matches!(
-                state.ruleset.deck_exhaustion_mode,
-                DeckExhaustionMode::ReshuffleDiscard | DeckExhaustionMode::ReshuffleThenSuddenDeath
-            )
-        {
+        if state.draw_pile.len() < 2 && !state.discard_pile.is_empty() {
             let (shuffled, next_rng) = shuffle_with_rng(&state.discard_pile, state.rng_state);
             state.rng_state = next_rng;
             state.draw_pile.extend(shuffled);
             state.discard_pile.clear();
             state.telemetry.reshuffles += 1;
-            if scoring::check_overdrive_victory(state) {
-                return true;
-            }
         }
 
         if state.draw_pile.len() >= 2 {
-            // Only advance the one-way ratchet when a pivot actually resolves!
             state.players[p_idx].chapters_completed = new_completed;
             state.telemetry.chapter_pivots += 1;
             let c1 = state.draw_pile.remove(0);
             let c2 = state.draw_pile.remove(0);
             state.phase = GamePhase::SelectSwappedGoal {
                 player_id: pid,
-                source: GoalSwapSource::Drawn(vec![c1, c2]),
-                mv: ActiveMoveContext {
-                    target_player_id: pid,
-                    controller_player_id: pid,
-                    steps_remaining: 0,
-                    after_move: AfterMove::ChapterPivotEndTurn,
-                },
+                candidates: vec![c1, c2],
+                resume: GoalSwapResume::ChapterPivot,
             };
             return true;
         } else if let Some(c1) = state.draw_pile.first().copied() {
@@ -145,17 +115,14 @@ pub(super) fn try_start_next_chapter_pivot(state: &mut GameState) -> bool {
             state.players[p_idx].goal_card_id = Some(c1);
             record_chapter_pivot_match_telemetry(state, p_idx, old_matches);
         }
-        // If draw_pile is empty even after optional reshuffle, leave `chapters_completed`
-        // untouched so a milestone isn't silently wasted with zero card swap.
     }
 
     false
 }
 
-/// Resolves a player's `SelectSwappedGoal` choice during `AfterMove::ChapterPivotEndTurn`:
-/// returns the unchosen card to the **bottom of `draw_pile`** (halving `no-reshuffle-sd` deck
-/// burn while preserving exact 120-card conservation), records anti-Goodhart match-spread
-/// telemetry, and chains into any remaining queued pivots before ending the turn.
+/// Resolves a player's `SelectSwappedGoal` choice during `GoalSwapResume::ChapterPivot`:
+/// discards both the old Goal and the unchosen candidate (`1A`: unchosen -> discard pile),
+/// records anti-Goodhart match-spread telemetry, and chains into any remaining queued pivots.
 pub(super) fn resolve_chapter_pivot_choice(
     state: &mut GameState,
     player_id: PlayerId,
@@ -167,7 +134,7 @@ pub(super) fn resolve_chapter_pivot_choice(
     if let Some(old) = state.players[m_idx].goal_card_id {
         state.discard_pile.push(old);
     }
-    state.draw_pile.extend(unchosen_cards);
+    state.discard_pile.extend(unchosen_cards);
     state.players[m_idx].goal_card_id = Some(chosen_card);
     record_chapter_pivot_match_telemetry(state, m_idx, old_matches);
 

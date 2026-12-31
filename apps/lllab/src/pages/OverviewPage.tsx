@@ -220,7 +220,7 @@ export default function OverviewPage() {
                 selectedConfigKey={data().convergenceConfigKey ?? null}
                 selectedConfigSummary={
                   heroRecord()
-                    ? `${formatAxisValue('board', heroRecord()!.axes.board)} · ${formatAxisValue('turn_order', heroRecord()!.axes.turn_order)}`
+                    ? `${formatAxisValue('board', heroRecord()!.axes.board)} · ${formatAxisValue('hazard_move', heroRecord()!.axes.hazard_move)}`
                     : null
                 }
                 requestedConfigKey={savedRulesetKey()}
@@ -295,7 +295,7 @@ export default function OverviewPage() {
                     <div class={styles.rulesetTitleRow}>
                       <h3 class={styles.rulesetHeadline}>
                         {formatAxisValue('board', rec().axes.board)} ·{' '}
-                        {formatAxisValue('turn_order', rec().axes.turn_order)}
+                        {formatAxisValue('hazard_move', rec().axes.hazard_move)}
                       </h3>
                       <Show when={rec().jointParetoStd}>
                         <Badge tone="accent">Frontier</Badge>

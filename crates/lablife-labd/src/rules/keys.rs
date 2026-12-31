@@ -41,7 +41,7 @@ pub(crate) fn compute_pareto_frontier_keys_typed<'a>(
     let mut pts: Vec<(&str, f64, f64)> = records
         .into_iter()
         .filter_map(|r| {
-            if !r.coherent || !r.ok_all || r.axes.hazards == "none" {
+            if !r.coherent || !r.ok_all {
                 return None;
             }
             let x = r.ai.pareto_x()?;

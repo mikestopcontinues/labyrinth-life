@@ -1,27 +1,28 @@
-import { getPowerThemeMeta } from '@lablife/contract';
-import type { GameState, PowerName, RulesetConfig } from '@lablife/engine';
+import { getPowerThemeMeta, type RulesetSpec } from '@lablife/contract';
+import type { GameState, PowerName } from '@lablife/engine';
 import { SeatDot } from '@lablife/ui';
 import { Shield } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
-import { getEffectiveTargetPoints, getTwinTeamSummaries } from '../playHelpers';
+import { isCardKnownToPlayer } from '../playHelpers';
 import { getActivePowerCopy, isSanctuarySlot } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import styles from './FloatingScoreStrip.module.css';
 
 export type FloatingScoreStripProps = {
   readonly state: GameState;
+  readonly viewerPlayerId?: number | null;
   readonly aiThinking: boolean;
   readonly isReplayMode: boolean;
   readonly activeGoalPlayerId?: number | null;
   readonly onSelectPlayerGoal: (playerId: number) => void;
 };
 
-const getGoalPowerCode = (power: PowerName, ruleset: RulesetConfig): string => {
+const getGoalPowerCode = (power: PowerName, ruleset: RulesetSpec): string => {
   if (isSanctuarySlot(power, ruleset)) return 'SAN';
   return power.slice(0, 3).toUpperCase();
 };
 
-function GoalPowerChip(props: { readonly power: PowerName; readonly ruleset: RulesetConfig }) {
+function GoalPowerChip(props: { readonly power: PowerName; readonly ruleset: RulesetSpec }) {
   const meta = createMemo(() => getPowerThemeMeta(props.power));
   const code = createMemo(() => getGoalPowerCode(props.power, props.ruleset));
   const copy = createMemo(() => getActivePowerCopy(props.power, props.ruleset));
@@ -47,9 +48,6 @@ function GoalPowerChip(props: { readonly power: PowerName; readonly ruleset: Rul
 
 export function FloatingScoreStrip(props: FloatingScoreStripProps) {
   const shieldVisuals = createMemo(() => computeShieldVisuals(props.state));
-  const effectiveTarget = createMemo(() => getEffectiveTargetPoints(props.state));
-  const isOverdriveTargetLowered = createMemo(() => effectiveTarget() !== props.state.targetPoints);
-  const twinTeams = createMemo(() => getTwinTeamSummaries(props.state));
 
   return (
     <div
@@ -66,6 +64,16 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
               const isThinkingHere = () =>
                 !props.isReplayMode && props.aiThinking && isActive() && p().control !== 'human';
               const shield = () => shieldVisuals().playerBadges.get(playerId) ?? null;
+              const knownCount = () => {
+                const viewer = props.viewerPlayerId;
+                if (viewer === null || viewer === undefined || viewer === playerId) return 0;
+                const known = p().handKnownBy;
+                let n = 0;
+                for (let i = 0; i < p().hand.length; i++) {
+                  if (isCardKnownToPlayer(known, i, viewer)) n += 1;
+                }
+                return n;
+              };
               const goalCard = () =>
                 p().goalCardId !== null ? (props.state.cardsById[p().goalCardId!] ?? null) : null;
               const isGoalOpen = () => props.activeGoalPlayerId === playerId;
@@ -74,7 +82,8 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
                 const goalPart = g
                   ? `, goal ${getGoalPowerCode(g.powers[0], props.state.ruleset)} and ${getGoalPowerCode(g.powers[1], props.state.ruleset)}`
                   : ', no goal yet';
-                return `${p().name}: ${String(p().score)} points${goalPart}${g ? '. Tap to view goal card.' : ''}`;
+                const knownPart = knownCount() > 0 ? `, ${knownCount()} peeked card(s)` : '';
+                return `${p().name}: ${String(p().score)} points${goalPart}${knownPart}${g ? '. Tap to view goal card.' : ''}`;
               };
 
               return (
@@ -115,37 +124,15 @@ export function FloatingScoreStrip(props: FloatingScoreStripProps) {
           </For>
         </div>
 
-        <Show when={twinTeams()}>
-          {(teams) => (
-            <span
-              class={styles.twinSummaryChip}
-              title={`Twin Explorers (${teams()[0].mode}) team scores`}
-              data-twin-team-summary={teams()[0].mode}
-            >
-              T1 {teams()[0].aggregateScore} · T2 {teams()[1].aggregateScore}
-            </span>
-          )}
-        </Show>
-
         <span
           class={styles.targetChip}
-          title={
-            isOverdriveTargetLowered()
-              ? `Overdrive active: winning target lowered from ${props.state.targetPoints} to ${effectiveTarget()}`
-              : 'Winning target score'
-          }
-          data-effective-target={effectiveTarget()}
+          title="Winning target score"
+          data-effective-target={props.state.targetPoints}
         >
-          /{effectiveTarget()}
+          /{props.state.targetPoints}
         </span>
       </div>
 
-      <Show when={isOverdriveTargetLowered()}>
-        <span class={styles.statusTag}>Overdrive</span>
-      </Show>
-      <Show when={props.state.suddenDeath}>
-        <span class={styles.statusTag}>Sudden Death</span>
-      </Show>
       <Show when={props.isReplayMode}>
         <span class={styles.statusTag}>Replay</span>
       </Show>

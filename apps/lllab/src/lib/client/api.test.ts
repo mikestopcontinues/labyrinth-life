@@ -41,14 +41,19 @@ interface RecordedCall {
 
 const BASE_AXES = {
   board: 'open',
-  turn_order: 'choice',
-  hazards: 'physical-only',
-  void_rule: 'optional-swap',
   hazard_move: 'stop',
-  luck: 'draw3-keep3',
+  fresh_hex: 'off',
+  goal_swap: 'draw2-pick1',
   sanctuary_slot: 'none',
   sanctuary_mode: 'none',
+  luck: 'draw3-keep3',
+  philosophy_mode: 'discard-blind-top',
   command: 'canon3',
+  stealth_mode: 'white-only',
+  charm_mode: 'flip-only',
+  chapters_mode: 'off',
+  side_hustle_mode: 'off',
+  greed_reinvention: 'on',
   rules_weight: 4,
 } as const;
 
@@ -550,7 +555,7 @@ describe('lllab client API boundary with Valibot runtime validation', () => {
     await evaluateTargetOverrides(SAMPLE_RECORD.key, { '2': 22 });
     await submitPriorityTargetRequest({ axes: BASE_AXES, players: 3, target: 24 });
     await submitPriorityTargetRequests([
-      { axes: { ...BASE_AXES, board: 'pm9' }, players: 2, target: 20 },
+      { axes: { ...BASE_AXES, board: 'pm18' }, players: 2, target: 20 },
     ]);
     await evaluateRoleDeckHealth({
       chosenOption: { 'base-001': 2 },

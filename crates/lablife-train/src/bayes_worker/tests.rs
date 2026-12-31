@@ -201,24 +201,25 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
     };
 
     let base_cfg = SweepConfig {
-        schema_version: 1,
-        updated_at: "2026-12-22T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: None,
         axes: SweepAxesConfig {
             board: vec!["open".to_owned()],
-            turn_order: vec!["choice".to_owned()],
-            hazards: vec!["physical-only".to_owned()],
-            void_rule: vec!["optional-swap".to_owned()],
             hazard_move: vec!["ricochet".to_owned()],
+            fresh_hex: vec!["off".to_owned()],
+            goal_swap: vec!["blind-top".to_owned()],
+            sanctuary_slot: vec!["know-how".to_owned()],
+            sanctuary_mode: vec!["card-only".to_owned()],
             luck: vec!["draw2-keep3".to_owned()],
-            sanctuary_slot: vec!["deviance".to_owned()],
-            sanctuary_mode: vec!["perim-inhab".to_owned()],
-            know_how_override: vec!["remove-only".to_owned()],
+            philosophy_mode: vec!["discard-blind-top".to_owned()],
             command: vec!["canon5".to_owned()],
-            deck_exhaustion: vec!["reshuffle-sd".to_owned()],
-            ..Default::default()
+            stealth_mode: vec!["white-only".to_owned()],
+            charm_mode: vec!["flip-only".to_owned()],
+            chapters_mode: vec!["off".to_owned()],
+            side_hustle_mode: vec!["off".to_owned()],
+            greed_reinvention: vec!["off".to_owned()],
         },
-        target_ladders: Vec::new(),
         target_range: TargetRangeConfig::default(),
         constraints: SweepConstraints {
             require_coherent: true,
@@ -256,20 +257,9 @@ fn sweep_config_validation_and_neyman_sym_games_denominator() {
     // Verify cell_to_metrics uses `sym_games` (72) rather than `games_per_match` (120)
     // when subtracting null binomial seat SE under Phase 3 Neyman tapering!
     let mut axes = RulesLabAxes {
-        board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
-        hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "deviance".to_owned(),
-        sanctuary_mode: "perim-inhab".to_owned(),
-        command: "canon5".to_owned(),
-        know_how_override: "remove-only".to_owned(),
-        deck_exhaustion: "reshuffle-sd".to_owned(),
-        target_offset: 0,
-        rules_weight: 0,
-        ..Default::default()
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "card-only".to_owned(),
+        ..RulesLabAxes::canonical_baseline()
     };
     axes.rules_weight = count_rules_weight(&axes);
     assert!(try_build_ruleset_from_axes(&axes).is_ok());
@@ -299,22 +289,9 @@ fn wal_recovery_truncates_torn_trailing_line_and_merges_canonical_duplicates() {
     let sidecar = dir.path().join("bayes-state.json");
     let wal = dir.path().join("bayes-wal.jsonl");
 
-    let axes_a = RulesLabAxes {
-        board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
-        hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "none".to_owned(),
-        sanctuary_mode: "none".to_owned(),
-        command: "canon5".to_owned(),
-        know_how_override: "remove-only".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
-        ..Default::default()
-    };
+    let axes_a = RulesLabAxes::canonical_baseline();
     let mut axes_b = axes_a.clone();
-    axes_b.deck_exhaustion = String::new(); // canonically identical to "reshuffle"!
+    axes_b.fresh_hex = String::new(); // canonically identical to "off"
 
     let mut cell_a = BayesCellState {
         id: "legacy-a".to_owned(),

@@ -108,6 +108,7 @@ impl PublisherHandle {
                                     last_games_per_sec,
                                     last_batch_summary,
                                     last_config_warning,
+                                    mechanic_totals,
                                 } = *req;
                                 let grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
                                 if grad_key != last_grad_key {
@@ -148,6 +149,7 @@ impl PublisherHandle {
                                     last_games_per_sec,
                                     last_batch_summary: &last_batch_summary,
                                     last_config_warning: last_config_warning.as_deref(),
+                                    mechanic_totals: mechanic_totals.as_ref(),
                                 };
                                 let res = compute_and_publish(
                                     &prep_pool,

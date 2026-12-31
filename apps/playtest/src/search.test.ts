@@ -1,7 +1,6 @@
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createRuleset,
-  INFINITE_PLAYMAT_RADIUS,
   RULESET_PRESETS,
   SOLO_PRESET_IDS,
 } from '@lablife/engine';
@@ -11,11 +10,12 @@ import { readResumeSummary, writeResumeSummary } from './prefs';
 import {
   buildPlayersForOpponentMode,
   buildPlayersFromSearch,
-  collectResolvedViolations,
   DEFAULT_RULESET,
   encodeNamesParam,
+  findMatchingPresetId,
   getPlayConfigKey,
   inferUniformAiTier,
+  MAX_TARGET_POINTS,
   parseAiDifficulty,
   parseAiSpeed,
   parseNamesParam,
@@ -27,33 +27,54 @@ import {
 } from './search';
 
 describe('playtest URL search schemas & helpers', () => {
-  test('parses valid compact /play URL params and falls back gracefully on invalid ones', () => {
+  test('parses valid compact /play URL params across all 14 v13 axes and falls back cleanly on invalid ones', () => {
     const valid = v.parse(playSearchSchema, {
       seed: '  deck-42  ',
-      kit: 'kit3',
-      bd: 'pm9',
-      pu: 'optional',
-      cm: 'canon3',
+      kit: 'v13-pm18-canonical',
+      bd: 'pm18',
+      hm: 'ricochet',
+      fh: 'bonus',
+      gs: 'draw1-pick-hand',
+      ss: 'know-how',
+      sm: 'self-or-card',
+      lk: 'draw2-keep3',
+      ph: 'keep-goal-hand',
+      cm: 'canon5',
+      st: 'local-teleport',
+      ca: 'peek-and-swap',
+      ch: 'three-act-33-66',
+      sh: 'enabled',
+      gr: 'false',
       players: '4',
       ai: 'az-club',
-      target: '18',
+      target: String(MAX_TARGET_POINTS),
       speed: 'fast',
       goals: '0',
     });
 
     expect(valid).toEqual({
       seed: 'deck-42',
-      kit: 'kit3',
-      bd: 'pm9',
-      pu: 'optional',
-      cm: 'canon3',
+      kit: 'v13-pm18-canonical',
+      bd: 'pm18',
+      hm: 'ricochet',
+      fh: 'bonus',
+      gs: 'draw1-pick-hand',
+      ss: 'know-how',
+      sm: 'self-or-card',
+      lk: 'draw2-keep3',
+      ph: 'keep-goal-hand',
+      cm: 'canon5',
+      st: 'local-teleport',
+      ca: 'peek-and-swap',
+      ch: 'three-act-33-66',
+      sh: 'enabled',
+      gr: 'false',
       players: 4,
       ai: 'az-club',
-      target: 18,
+      target: MAX_TARGET_POINTS,
       speed: 'fast',
       goals: false,
     });
-    expect(valid.rx).toBeUndefined();
     expect(valid.seats).toBeUndefined();
     expect(valid.names).toBeUndefined();
 
@@ -61,7 +82,7 @@ describe('playtest URL search schemas & helpers', () => {
       seed: '   ',
       players: '99',
       ai: 'nonexistent',
-      target: '1',
+      target: String(MAX_TARGET_POINTS + 1),
       speed: 'ludicrous',
       goals: 'maybe',
     });
@@ -76,11 +97,11 @@ describe('playtest URL search schemas & helpers', () => {
     });
     expect(invalid.kit).toBeUndefined();
     expect(invalid.bd).toBeUndefined();
-    expect(invalid.rx).toBeUndefined();
   });
 
-  test('defaults to CANONICAL_ONLINE_RULESET and encodes compact Play Mat & kit alias URLs', () => {
-    expect(DEFAULT_RULESET.id).toBe(CANONICAL_ONLINE_RULESET.id);
+  test('defaults to CANONICAL_RULESET and round-trips compact v13 presets and axis diffs', () => {
+    expect(DEFAULT_RULESET).toEqual(CANONICAL_RULESET);
+    expect(MAX_TARGET_POINTS).toBe(34);
 
     const players = buildPlayersForOpponentMode(3, 'standard');
     expect(players.map((p) => p.control)).toEqual(['human', 'az-casual', 'az-casual']);
@@ -96,118 +117,82 @@ describe('playtest URL search schemas & helpers', () => {
     expect(canonicalQuery.seed).toBe('seed-1');
     expect(canonicalQuery.kit).toBeUndefined();
     expect(canonicalQuery.bd).toBeUndefined();
-    expect(canonicalQuery.rx).toBeUndefined();
     expect(canonicalQuery.players).toBeUndefined();
     expect(canonicalQuery.ai).toBeUndefined();
 
-    const pmRuleset = createRuleset({
-      ...DEFAULT_RULESET,
-      infinitePlaymat: true,
-      playmatRimMode: 'half9-loops',
-      boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
-      placementOverflowMode: 'replace-to-discard',
-    });
+    const pmPreset = RULESET_PRESETS.find((r) => r.id === 'v13-pm18-canonical')!;
     const pmQuery = serializePlaySearch({
       seed: 'seed-pm',
-      ruleset: pmRuleset,
-      basePreset: DEFAULT_RULESET,
+      ruleset: pmPreset.spec,
+      basePresetId: RULESET_PRESETS[0]!.id,
       players,
       targetPoints: 20,
     });
-    expect(pmQuery.bd).toBe('pm9');
+    expect(pmQuery.bd).toBe('pm18');
     expect(pmQuery.kit).toBeUndefined();
-    expect(pmQuery.rx).toBeUndefined();
 
     const resolvedPm = resolveRulesetFromSearch(v.parse(playSearchSchema, pmQuery));
-    expect(resolvedPm.ruleset.infinitePlaymat).toBe(true);
-    expect(resolvedPm.ruleset.playmatRimMode).toBe('half9-loops');
-    expect(resolvedPm.policyValidation.ok).toBe(true);
+    expect(resolvedPm.ruleset.board).toBe('pm18');
+    expect(resolvedPm.invalidTokens).toEqual([]);
 
-    // Compact kit alias (`kit3`) resolves identically to full preset ID (`v8-kit3-max-bgg-open`)
-    const kit3 = RULESET_PRESETS.find((r) => r.id === 'v8-kit3-max-bgg-open')!;
-    const kit3Query = serializePlaySearch({
-      seed: 'seed-k3',
-      ruleset: kit3,
-      basePreset: kit3,
+    const singleCard = RULESET_PRESETS.find((r) => r.id === 'v13-single-card-sanctuary')!;
+    const singleCardQuery = serializePlaySearch({
+      seed: 'seed-sc',
+      ruleset: singleCard.spec,
+      basePresetId: singleCard.id,
       players,
       targetPoints: 20,
     });
-    expect(kit3Query.kit).toBe('kit3');
-    const resolvedShort = resolveRulesetFromSearch(v.parse(playSearchSchema, { kit: 'kit3' }));
-    const resolvedFull = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { kit: 'v8-kit3-max-bgg-open' }),
-    );
-    expect(resolvedShort.ruleset).toEqual(resolvedFull.ruleset);
-    expect(resolvedShort.ruleset.knowHowMode).toBe('sanctuary');
-    expect(resolvedShort.ruleset.optionalPower).toBe(true);
+    expect(singleCardQuery.kit).toBe('v13-single-card-sanctuary');
+    expect(singleCardQuery.sm).toBeUndefined();
+    expect(findMatchingPresetId(singleCard.spec)).toBe('v13-single-card-sanctuary');
 
-    // Older URLs overriding any of the 5 locked MP axes are locked back to canonical values
-    const legacy = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, {
-        seed: 'legacy-locked',
-        de: 'sudden-death-only',
-        kh: 'remove-and-draw',
-        hz: 'canonical',
-        pu: 'mandatory',
-        to: 'move-first',
-      }),
+    const resolvedSc = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, { kit: 'v13-single-card-sanctuary' }),
     );
-    expect(legacy.ruleset).toMatchObject({
-      deckExhaustionMode: 'reshuffle-then-sudden-death',
-      knowHowMode: 'remove-only',
-      mismatchPoints: 0,
-      deadEndPenalty: -1,
-      voidPoints: -1,
-      optionalPower: true,
-      turnOrderMode: 'choice-per-turn',
+    expect(resolvedSc.ruleset).toEqual(singleCard.spec);
+    expect(resolvedSc.ruleset.defense).toEqual({
+      slot: 'know-how',
+      sanctuary: 'self-or-card',
+      luck: 'draw3-keep3',
+      philosophy: 'discard-blind-top',
     });
 
-    // Clamped basePreset prevents phantom diffs and leaked locked params across kit round-trips
-    for (const kit of [undefined, 'kit1', 'kit2', 'kit3'] as const) {
-      const resolved = resolveRulesetFromSearch(v.parse(playSearchSchema, { kit }));
-      expect(resolved.ruleset).toEqual(resolved.basePreset);
+    // Every preset round-trips with zero phantom axis diffs
+    for (const preset of RULESET_PRESETS) {
+      const resolved = resolveRulesetFromSearch(v.parse(playSearchSchema, { kit: preset.id }));
+      expect(resolved.ruleset).toEqual(preset.spec);
+      expect(resolved.baseSpec).toEqual(preset.spec);
+      expect(resolved.invalidTokens).toEqual([]);
       const reserialized = serializePlaySearch({
         seed: 'rt-seed',
         ruleset: resolved.ruleset,
-        basePreset: resolved.basePreset,
+        basePresetId: resolved.basePresetId,
         players,
-        targetPoints: 20,
+        targetPoints: preset.targetPointsByPlayerCount[3] ?? 20,
       });
-      expect(reserialized.pu).toBeUndefined();
-      expect(reserialized.to).toBeUndefined();
-      expect(reserialized.hz).toBeUndefined();
-      expect(reserialized.de).toBeUndefined();
-      expect(reserialized.kh).toBeUndefined();
-      expect(reserialized.rx).toBeUndefined();
+      expect(reserialized.bd).toBeUndefined();
+      expect(reserialized.sm).toBeUndefined();
+      expect(reserialized.ss).toBeUndefined();
+      expect(reserialized.cm).toBeUndefined();
+      expect(reserialized.ca).toBeUndefined();
     }
-
-    // `ss=know-how&kh=remove-and-draw` keeps Know-How as Sanctuary while clamping rx=optionalPower:false
-    const khSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, {
-        seed: 'kh-sanc-rt',
-        ss: 'know-how',
-        kh: 'remove-and-draw',
-        rx: 'optionalPower:false',
-      }),
-    );
-    expect(khSanctuary.ruleset.knowHowMode).toBe('sanctuary');
-    expect(khSanctuary.ruleset.optionalPower).toBe(true);
-    expect(khSanctuary.coherenceValidation.ok).toBe(true);
   });
 
-  test('flags gated-off online variations explicitly when decoded from a shared URL', () => {
-    const parsed = v.parse(playSearchSchema, {
-      seed: 'gated-url',
-      rx: 'sabotageCooldownTurns:2,placementOverflowMode:stack',
-    });
-    const resolved = resolveRulesetFromSearch(parsed);
-    expect(resolved.policyValidation.ok).toBe(false);
-    if (!resolved.policyValidation.ok) {
-      expect(resolved.policyValidation.violations.map((x) => x.key).toSorted()).toEqual([
-        'placementOverflowMode',
-        'sabotageCooldownTurns',
-      ]);
-    }
+  test('reports invalid axis tokens cleanly while preserving canonical fallback values', () => {
+    const resolved = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'bad-url-tokens',
+        bd: 'pm9',
+        st: 'invalid-stealth',
+        cm: 'canon5',
+      }),
+    );
+    expect(resolved.ruleset.board).toBe('open');
+    expect(resolved.ruleset.stealth).toBe('white-only');
+    expect(resolved.ruleset.command).toBe('canon5');
+    expect(resolved.invalidTokens).toContain('bd=pm9');
+    expect(resolved.invalidTokens).toContain('st=invalid-stealth');
   });
 
   test('round-trips mixed seat configurations and generates distinct config keys', () => {
@@ -219,7 +204,7 @@ describe('playtest URL search schemas & helpers', () => {
     const players = buildPlayersFromSearch(parsed);
     expect(players.map((p) => p.control)).toEqual(['human', 'az-club', 'human']);
 
-    const kit3 = RULESET_PRESETS.find((r) => r.id === 'v8-kit3-max-bgg-open')!;
+    const sc = RULESET_PRESETS.find((r) => r.id === 'v13-single-card-sanctuary')!;
     const key1 = getPlayConfigKey({
       seed: 'mix-1',
       ruleset: DEFAULT_RULESET,
@@ -228,7 +213,7 @@ describe('playtest URL search schemas & helpers', () => {
     });
     const key2 = getPlayConfigKey({
       seed: 'mix-1',
-      ruleset: kit3,
+      ruleset: sc.spec,
       players,
       targetPoints: 20,
     });
@@ -266,7 +251,7 @@ describe('playtest URL search schemas & helpers', () => {
 
     const customPlayers = [
       { ...basePlayers[0]!, name: 'Mike, Sr.' },
-      basePlayers[1]!, // stays default -> omitted slot
+      basePlayers[1]!,
       { ...basePlayers[2]!, name: 'Captain %100' },
     ];
     const encoded = serializePlaySearch({
@@ -285,7 +270,6 @@ describe('playtest URL search schemas & helpers', () => {
       'Captain %100',
     ]);
 
-    // Malformed percent encoding and overlong names are bounded cleanly without throwing
     expect(parseNamesParam('%E0%A4%A,' + 'x'.repeat(60))).toEqual(['%E0%A4%A', 'x'.repeat(32)]);
 
     const keyDefault = getPlayConfigKey({
@@ -303,71 +287,17 @@ describe('playtest URL search schemas & helpers', () => {
     expect(keyNamed).not.toBe(keyDefault);
   });
 
-  test('flags incoherent shared URL rulesets via coherenceValidation and collectResolvedViolations', () => {
-    const dualSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-1', rx: 'knowHowMode:sanctuary' }),
-    );
-    expect(dualSanctuary.coherenceValidation.ok).toBe(false);
-    expect(collectResolvedViolations(dualSanctuary).length).toBeGreaterThan(0);
-
-    const luckSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-luck', rx: 'luckMode:sanctuary' }),
-    );
-    expect(luckSanctuary.coherenceValidation.ok).toBe(false);
-    expect(collectResolvedViolations(luckSanctuary)[0]?.key).toBe('sanctuaryMode');
-
-    const luckAndKnowHowSanctuary = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, {
-        seed: 'bad-url-luck-kh',
-        rx: 'luckMode:sanctuary,knowHowMode:sanctuary',
-      }),
-    );
-    expect(luckAndKnowHowSanctuary.coherenceValidation.ok).toBe(false);
-    expect(collectResolvedViolations(luckAndKnowHowSanctuary)[0]?.key).toBe('sanctuaryMode');
-
-    const badCreativity = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, { seed: 'bad-url-2', cr: 'board-or-market' }),
-    );
-    expect(badCreativity.coherenceValidation.ok).toBe(false);
-    expect(collectResolvedViolations(badCreativity)[0]?.key).toBe('creativityMode');
-
-    const marketCrossroads = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, {
-        seed: 'bad-url-3',
-        mk: 'open-2',
-        gs: 'crossroads3',
-      }),
-    );
-    expect(marketCrossroads.coherenceValidation.ok).toBe(false);
-    expect(collectResolvedViolations(marketCrossroads)[0]?.key).toBe('marketMode');
-
-    const invalidOnly = resolveRulesetFromSearch(
-      v.parse(playSearchSchema, {
-        seed: 'bad-url-4',
-        bd: 'bogus-board',
-        rx: 'malformed-token,unknownKey:abc,optionalPower:maybe',
-      }),
-    );
-    expect(invalidOnly.ruleset).toEqual(DEFAULT_RULESET);
-    expect(invalidOnly.invalidTokens).toEqual([
-      'bd=bogus-board',
-      'malformed-token',
-      'unknownKey:abc',
-      'optionalPower:maybe',
-    ]);
-  });
-
   test('prevents pipe-delimited seed collisions in getPlayConfigKey and rejects non-decimal ints in search params', () => {
     const players = buildPlayersForOpponentMode(2, 'standard');
     const keyPipeSeed = getPlayConfigKey({
-      seed: `a|${DEFAULT_RULESET.id}`,
+      seed: 'a|v13-open-canonical',
       ruleset: DEFAULT_RULESET,
       players,
       targetPoints: 20,
     });
     const keyPlainSeed = getPlayConfigKey({
       seed: 'a',
-      ruleset: createRuleset({ ...DEFAULT_RULESET, id: `${DEFAULT_RULESET.id}|canonical` }),
+      ruleset: createRuleset({ command: 'canon5' }),
       players,
       targetPoints: 20,
     });

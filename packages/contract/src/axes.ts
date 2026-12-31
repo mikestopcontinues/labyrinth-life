@@ -4,7 +4,6 @@ import {
   AXIS_CATALOG,
   AXIS_OPTION_ALIASES,
   AXIS_OPTION_VALUES,
-  AXIS_OPTION_WIRE_PATCHES,
   SWEEP_AXIS_OPTION_VALUES,
   type SweepAxisKey,
 } from './generated/axisCatalog';
@@ -15,35 +14,25 @@ export {
   AXIS_CATALOG,
   AXIS_OPTION_ALIASES,
   AXIS_OPTION_VALUES,
-  AXIS_OPTION_WIRE_PATCHES,
   SWEEP_AXIS_OPTION_VALUES,
   type SweepAxisKey,
 };
 
 export const COMPACT_AXIS_SHORT_KEYS = [
   'bd',
-  'to',
-  'pu',
-  'fh',
-  'hz',
   'hm',
-  'vr',
+  'fh',
   'gs',
-  'de',
-  'lk',
-  'cm',
   'ss',
   'sm',
-  'kh',
-  'ms',
-  'tp',
-  'mk',
+  'lk',
+  'ph',
+  'cm',
+  'st',
+  'ca',
+  'ch',
   'sh',
   'gr',
-  'cr',
-  'fa',
-  'ch',
-  'll',
 ] as const;
 
 export type CompactAxisShortKey = (typeof COMPACT_AXIS_SHORT_KEYS)[number];
@@ -80,8 +69,8 @@ export function resolveAxisSpec(axisKey: string): AxisSpec | undefined {
 }
 
 /**
- * Normalizes a canonical option value or documented alias (e.g. `phys0` -> `physical-only`,
- * `open2` -> `open-2`, `earliest-tie` -> `on`) via the Rust-generated alias table.
+ * Normalizes a canonical option value or documented alias (e.g. `self-or-perimeter` ->
+ * `self-or-perim`, `true` -> `on`) via the Rust-generated alias table.
  */
 export function normalizeAxisOption(axisKey: string, raw: string): string | undefined {
   const axis = resolveAxisSpec(axisKey);
@@ -120,8 +109,8 @@ export type CompactRulesetEncodeOptions = {
    * Optional per-axis baseline values for `diff.kit`.
    * When provided, an override is omitted only when it equals the kit's baseline value.
    * When omitted, overrides are only elided against global catalog defaults for `defaultKit`
-   * (`'kit1'`); for any other kit (e.g. `'pm9'`), explicit overrides are preserved even when
-   * they happen to equal a global catalog default (such as `{ kit: 'pm9', overrides: { board: 'open' } }`).
+   * (`'open'`); for any other kit (e.g. `'pm18'`), explicit overrides are preserved even when
+   * they happen to equal a global catalog default.
    */
   readonly baselineDefaults?: Readonly<Partial<Record<AxisId, string>>>;
   readonly defaultKit?: string;
@@ -149,7 +138,7 @@ function parseTargetPoints(raw: string | null): number | undefined {
 
 /**
  * Encodes a preset kit + sparse axis overrides (+ optional `target`) into compact, human-readable
- * URL query params (e.g. `?kit=pm9&ch=midlife-50&target=20`), normalizing aliases and eliding
+ * URL query params (e.g. `?kit=pm18&ch=midlife-50&target=20`), normalizing aliases and eliding
  * overrides only when they match the kit's baseline default.
  */
 export function encodeCompactRulesetParams(
@@ -157,7 +146,7 @@ export function encodeCompactRulesetParams(
   options?: CompactRulesetEncodeOptions,
 ): URLSearchParams {
   const params = new URLSearchParams();
-  const defaultKit = options?.defaultKit ?? 'kit1';
+  const defaultKit = options?.defaultKit ?? 'open';
   if (!options?.omitDefaultKit || diff.kit !== defaultKit) {
     params.set('kit', diff.kit);
   }
@@ -194,12 +183,12 @@ export function encodeCompactRulesetParams(
 }
 
 /**
- * Decodes and Valibot-validates compact URL query params (`?kit=pm9&ch=midlife-50&target=20`),
- * normalizing legacy aliases cleanly and dropping unknown keys or out-of-domain values without throwing.
+ * Decodes and Valibot-validates compact URL query params (`?kit=pm18&ch=midlife-50&target=20`),
+ * normalizing aliases cleanly and dropping unknown keys or out-of-domain values without throwing.
  */
 export function decodeCompactRulesetParams(
   params: URLSearchParams,
-  defaultKit = 'kit1',
+  defaultKit = 'open',
 ): CompactRulesetDiff {
   const kitParsed = v.safeParse(kitSchema, params.get('kit') ?? defaultKit);
   const kit = kitParsed.success ? kitParsed.output : defaultKit;

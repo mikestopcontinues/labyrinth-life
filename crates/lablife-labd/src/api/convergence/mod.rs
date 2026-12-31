@@ -58,7 +58,6 @@ fn human_board_label(slug: &str) -> &str {
     match slug {
         "open" => "Open table",
         "pm18" => "Play Mat · 18 loops",
-        "pm9" => "Play Mat · 9 loops",
         _ => slug,
     }
 }

@@ -18,15 +18,24 @@ pub(crate) async fn open_rules_publish_seq(
     cache: &LabdCache,
     db_path: &Path,
 ) -> LabdResult<Option<(CachedSqlitePool, SqliteWalStamp, String)>> {
-    Ok(cache
+    let db_path_ref = db_path;
+    let res = cache
         .pools
         .open_consistent(db_path, 4, |cp| async move {
             let mut conn = cp.pool.acquire().await?;
+            if let Err(err) = SweepSqliteReader::verify_schema_version(&mut conn).await {
+                tracing::warn!(
+                    path = %db_path_ref.display(),
+                    error = %err,
+                    "MP sweep DB schema incompatible with v13; serving empty snapshot"
+                );
+                return Ok(None);
+            }
             let seq = SweepSqliteReader::read_publish_seq(&mut conn).await?;
-            Ok(seq.unwrap_or_default())
+            Ok(Some(seq.unwrap_or_default()))
         })
-        .await?
-        .map(|(cp, ws, _, seq)| (cp, ws, seq)))
+        .await?;
+    Ok(res.and_then(|(cp, ws, _, seq_opt)| seq_opt.map(|seq| (cp, ws, seq))))
 }
 
 pub(crate) async fn read_sweep_meta_exec(

@@ -1,11 +1,11 @@
-import { THEME_CATALOG } from '@lablife/contract';
+import { CANONICAL_RULESET_SPEC, THEME_CATALOG, type RulesetSpec } from '@lablife/contract';
 import {
-  createRuleset,
   getCoordsWithinRadius,
   getDefaultTargetPoints,
   getPlaymatRimFeatures,
   hexToPixel,
   INFINITE_PLAYMAT_RADIUS,
+  RULESET_PRESETS,
   type EdgeIdx,
   type HexCoord,
   type SoloPresetId,
@@ -17,7 +17,6 @@ import { createMemo, createSignal, Errored, For, lazy, Loading, Show } from 'sol
 import { SoloModePicker } from '../components/SoloModePicker';
 import ui from '../components/ui.module.css';
 import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import { readResumeSummary, readSplashPrefs, writeSplashPrefs } from '../prefs';
 import { paths } from '../router';
 import { getCardFacePowerOverrides } from '../rulesetCardCopy';
@@ -125,21 +124,16 @@ function SplashPage() {
   const [showHowToPlay, setShowHowToPlay] = createSignal(false);
   const resumeSummary = readResumeSummary();
 
-  const activeRuleset = createMemo(() =>
-    playmat()
-      ? createRuleset({
-          ...PLAYTEST_CANONICAL_RULESET,
-          infinitePlaymat: true,
-          playmatRimMode: 'half9-loops',
-          boardRadiusLimit: INFINITE_PLAYMAT_RADIUS,
-          placementOverflowMode: 'replace-to-discard',
-        })
-      : PLAYTEST_CANONICAL_RULESET,
+  const activeRuleset = createMemo<RulesetSpec>(() =>
+    playmat() ? { ...CANONICAL_RULESET_SPEC, board: 'pm18' } : CANONICAL_RULESET_SPEC,
+  );
+  const activeTargetLadder = createMemo(
+    () => (playmat() ? RULESET_PRESETS[1] : RULESET_PRESETS[0])!.targetPointsByPlayerCount,
   );
 
   const cardOverrides = createMemo(() => getCardFacePowerOverrides(activeRuleset()));
   const playmatRim = createMemo(() =>
-    playmat() ? getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, 'half9-loops') : null,
+    playmat() ? getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, 'full18-loops') : null,
   );
   const playmatCells = createMemo(() =>
     playmat() ? getCoordsWithinRadius(INFINITE_PLAYMAT_RADIUS) : [],
@@ -170,9 +164,9 @@ function SplashPage() {
     return paths.settings(
       serializePlaySearch({
         ruleset: rs,
-        basePreset: PLAYTEST_CANONICAL_RULESET,
+        basePresetId: RULESET_PRESETS[0]!.id,
         players: seats,
-        targetPoints: getDefaultTargetPoints(players(), rs),
+        targetPoints: getDefaultTargetPoints(players(), activeTargetLadder()),
       }),
     );
   });
@@ -184,13 +178,13 @@ function SplashPage() {
     }
     const rs = activeRuleset();
     const seats = buildPlayersForOpponentMode(players(), opponentMode());
-    const targetPoints = getDefaultTargetPoints(players(), rs);
+    const targetPoints = getDefaultTargetPoints(players(), activeTargetLadder());
     navigate(
       paths.play(
         serializePlaySearch({
           seed: rollFreshSeed(),
           ruleset: rs,
-          basePreset: PLAYTEST_CANONICAL_RULESET,
+          basePresetId: RULESET_PRESETS[0]!.id,
           players: seats,
           targetPoints,
         }),
@@ -369,7 +363,7 @@ function SplashPage() {
                 <div class={styles.labelRow}>
                   <span>Players</span>
                   <span class={styles.valueHint}>
-                    Target {getDefaultTargetPoints(players(), activeRuleset())} pts
+                    Target {getDefaultTargetPoints(players(), activeTargetLadder())} pts
                   </span>
                 </div>
                 <div class={styles.segmented5} role="group" aria-label="Player count">
@@ -495,7 +489,7 @@ function SplashPage() {
           <Loading fallback={null}>
             <HowToPlayModal
               ruleset={activeRuleset()}
-              targetPoints={getDefaultTargetPoints(players(), activeRuleset())}
+              targetPoints={getDefaultTargetPoints(players(), activeTargetLadder())}
               onClose={() => setShowHowToPlay(false)}
             />
           </Loading>

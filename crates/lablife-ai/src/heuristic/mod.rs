@@ -112,57 +112,6 @@ pub fn choose_ai_action(
                     }
                     let scorer = &next.players[scorer_id as usize];
                     let score_gain = ((scorer.score - prev_score) as f32) * 13.0;
-                    if matches!(a, GameAction::PauseMoveToPlay)
-                        && let Some(pmv) = next.paused_move
-                    {
-                        // Evaluate mid-stride play strictly over PlayCard placements and require
-                        // strict stride improvement over continuing without pausing!
-                        let base_out =
-                            state.players[target_id as usize]
-                                .explorer
-                                .map_or(0.0, |ex| {
-                                    evaluate_move_outlook(
-                                        state,
-                                        target_id,
-                                        ex,
-                                        pmv.steps_remaining,
-                                        true,
-                                        runway,
-                                    ) * 12.0
-                                });
-                        let play_acts = get_legal_actions(&next, 32);
-                        let mut best_pause = f32::NEG_INFINITY;
-                        for pa in play_acts {
-                            if !matches!(pa, GameAction::PlayCard { .. }) {
-                                continue;
-                            }
-                            if let Ok(after_play) = apply_action(&next, pa) {
-                                let out = after_play.players[target_id as usize].explorer.map_or(
-                                    0.0,
-                                    |ex| {
-                                        evaluate_move_outlook(
-                                            &after_play,
-                                            target_id,
-                                            ex,
-                                            pmv.steps_remaining,
-                                            true,
-                                            runway,
-                                        ) * 12.0
-                                    },
-                                );
-                                if out > best_pause {
-                                    best_pause = out;
-                                }
-                            }
-                        }
-                        if best_pause > f32::NEG_INFINITY {
-                            return if pmv.steps_remaining > 0 && best_pause <= base_out + 0.5 {
-                                best_pause - 1.5
-                            } else {
-                                best_pause
-                            };
-                        }
-                    }
                     let rem = if let GamePhase::Move(m2) = &next.phase {
                         m2.steps_remaining
                     } else {
@@ -287,26 +236,14 @@ pub fn choose_ai_action(
             *rng_state = local_rng;
             best
         }
-        GamePhase::DraftMarket { .. } => {
-            let temp = if difficulty == AiDifficulty::Medium {
-                0.4
-            } else {
-                0.0
-            };
-            pick_best_by_score(
-                &actions,
-                |a| crate::heuristic_market::score_draft_market_action(state, actor_id, a),
-                rng_state,
-                temp,
-            )
-        }
         GamePhase::SetupPlace { .. }
         | GamePhase::ChooseTurnOrder
         | GamePhase::SelectSwappedGoal { .. }
+        | GamePhase::PickGoalFromHand { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ResolvePower { .. }
+        | GamePhase::CharmSwap { .. }
         | GamePhase::TrimHand { .. }
-        | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => {
             let cap = if difficulty == AiDifficulty::Hard {
                 46

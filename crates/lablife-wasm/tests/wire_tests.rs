@@ -1,17 +1,17 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use lablife_core::{
-    DeckGenerationConfig, GameReplay, MAX_REPLAY_BYTES, MAX_SEED_LEN, Portal,
-    RULESET_SCHEMA_VERSION, default_canonical_deck,
+    BoardTopology, CharmMode, CommandMode, DeckGenerationConfig, DefenseSlot, GameReplay,
+    GoalSwapMode, LuckMode, MAX_REPLAY_BYTES, MAX_SEED_LEN, PhilosophyMode, Portal,
+    RULESET_SCHEMA_VERSION, RulesetSpec, SanctuaryScope, SideHustleMode, StealthMode,
+    default_canonical_deck,
 };
 use lablife_rules::GameSession;
 use lablife_rules::engine::get_legal_actions;
-use lablife_rules::types::{
-    Facing, GameAction, GameOverReason, GamePhase, OverdriveMode, RulesetConfig, TwoPlayerMode,
-};
+use lablife_rules::types::{Facing, GameAction, GameOverReason, GamePhase, Power};
 use lablife_wasm::wire::{
-    WireCardDef, WireGameAction, WireGameState, WireRulesetConfig, WireTilePos, core_state_to_wire,
-    wire_state_to_core,
+    WireCardDef, WireGameAction, WireGameState, WireSanctuaryTarget, WireTilePos,
+    core_state_to_wire, wire_state_to_core,
 };
 use lablife_wasm::{
     WasmGameSession, choose_ai_action_checked, create_game_json_inner,
@@ -19,10 +19,8 @@ use lablife_wasm::{
 };
 use std::collections::BTreeMap;
 
-fn sample_wire_state(overdrive_mode: OverdriveMode, reshuffles: u32) -> WireGameState {
-    let mut core_rs = RulesetConfig::canonical();
-    core_rs.overdrive_mode = overdrive_mode;
-    let mut core = lablife_rules::engine::create_game("wire-test-seed", 2, 10, core_rs, None)
+fn sample_wire_state(ruleset: RulesetSpec, reshuffles: u32) -> WireGameState {
+    let mut core = lablife_rules::engine::create_game("wire-test-seed", 2, 10, ruleset, None)
         .expect("create_game");
     core.telemetry.reshuffles = reshuffles;
     let cards_by_id: BTreeMap<String, WireCardDef> = core
@@ -34,38 +32,10 @@ fn sample_wire_state(overdrive_mode: OverdriveMode, reshuffles: u32) -> WireGame
         ("P1".to_owned(), "human".to_owned(), "#e05347".to_owned()),
         ("P2".to_owned(), "human".to_owned(), "#0f9aa8".to_owned()),
     ];
-    let mut wire_rs: WireRulesetConfig = serde_json::from_str(
-        r#"{
-          "id": "test",
-          "name": "Test",
-          "description": "Test",
-          "commandSteps": 5,
-          "matchPoints": 2,
-          "mismatchPoints": -1,
-          "deadEndPenalty": -1,
-          "allowNegativeScores": false,
-          "initialHandSize": 5,
-          "targetPointsByPlayerCount": { "2": 10 },
-          "connectivityMode": "touched-only",
-          "reorientMustFlip": true,
-          "powerChainMode": "no-repeat-power",
-          "commandCanWinOnOtherTurn": true,
-          "stealthScoring": "all-entered",
-          "stealthAllowRevisitCard": true,
-          "deckExhaustionMode": "reshuffle-then-sudden-death",
-          "voidOnEmptyDeck": "keep-goal",
-          "deadlockMode": "draw-tie",
-          "placementOverflowMode": "replace-to-discard",
-          "infinitePlaymat": false,
-          "disabledPowers": []
-        }"#,
-    )
-    .expect("wire ruleset json");
-    wire_rs.overdrive_mode = overdrive_mode;
     core_state_to_wire(
         &core,
         "seed".to_owned(),
-        wire_rs,
+        ruleset,
         &player_meta,
         cards_by_id,
         Vec::new(),
@@ -73,31 +43,102 @@ fn sample_wire_state(overdrive_mode: OverdriveMode, reshuffles: u32) -> WireGame
 }
 
 #[test]
-fn wire_round_trip_preserves_reshuffles_for_overdrive_mode() {
-    let ws = sample_wire_state(OverdriveMode::BonusMatchPoint, 1);
-    assert_eq!(ws.reshuffles, 1);
+fn wire_round_trip_preserves_reshuffles_and_v13_ruleset_spec() {
+    assert_eq!(RULESET_SCHEMA_VERSION, 4);
+    let mut rs = RulesetSpec::canonical();
+    rs.board = BoardTopology::Playmat18;
+    rs.goal_swap = GoalSwapMode::Draw1PickHand;
+    rs.stealth = StealthMode::LocalTeleport;
+    rs.charm = CharmMode::PeekAndSwap;
+    rs.command = CommandMode::Hijack3;
+    rs.side_hustle = SideHustleMode::LuckOnly;
+    rs.defense = DefenseSlot::KnowHow {
+        sanctuary: SanctuaryScope::SelfOrCard,
+        luck: LuckMode::Draw2Keep3,
+        philosophy: PhilosophyMode::KeepGoalHand,
+    };
+
+    let ws = sample_wire_state(rs, 2);
+    assert_eq!(ws.reshuffles, 2);
     let json = serde_json::to_string(&ws).expect("serialize");
     let parsed: WireGameState = serde_json::from_str(&json).expect("deserialize");
     let core = wire_state_to_core(&parsed).expect("to_core");
-    assert_eq!(core.telemetry.reshuffles, 1);
-    assert!(core.is_overdrive_active());
-    assert_eq!(core.effective_match_points(), 3);
+    assert_eq!(core.telemetry.reshuffles, 2);
+    assert_eq!(*core.ruleset, rs);
+    assert_eq!(core.ruleset.spec_hash(), rs.spec_hash());
+}
 
-    let ws_lower = sample_wire_state(OverdriveMode::LowerTargetByTwo, 2);
-    let core_lower = wire_state_to_core(&ws_lower).expect("to_core");
-    assert!(core_lower.is_overdrive_active());
-    assert_eq!(core_lower.effective_target_points(), 8);
+#[test]
+fn wire_round_trip_preserves_v13_sanctuary_charm_and_pick_goal_state() {
+    use lablife_wasm::wire::{WireGamePhase, WireGoalPickResume};
+
+    let mut rs = RulesetSpec::canonical();
+    rs.charm = CharmMode::FlipAndPeek;
+    rs.defense = DefenseSlot::KnowHow {
+        sanctuary: SanctuaryScope::SelfAndCard,
+        luck: LuckMode::Draw3Keep3,
+        philosophy: PhilosophyMode::KeepGoalHand,
+    };
+    let mut ws = sample_wire_state(rs, 0);
+    ws.players[0].hand_known_by = vec![0b10; ws.players[0].hand.len()];
+    ws.players[0].shielded_card_id = Some(1);
+    ws.players[0].card_shield_until_turn = 5;
+    ws.phase = WireGamePhase::PickGoalFromHand {
+        player_id: 0,
+        disallow_card_id: Some(ws.players[0].goal_card_id.unwrap_or(1)),
+        resume: WireGoalPickResume::Philosophy {
+            is_greed_bonus: false,
+        },
+    };
+    let core = wire_state_to_core(&ws).expect("to_core");
+    assert_eq!(core.players[0].shielded_card_id, Some(1));
+    assert_eq!(core.players[0].card_shield_until_turn, 5);
+    assert_eq!(
+        core.players[0].hand_known_by,
+        vec![0b10; core.players[0].hand.len()]
+    );
+
+    // Verify new v13 actions round-trip through JSON & to_core/from_core.
+    let acts = vec![
+        WireGameAction::PowerSanctuary {
+            protect_self: true,
+            target: WireSanctuaryTarget::Card { card_id: 7 },
+        },
+        WireGameAction::PowerCharm {
+            target_player_id: 1,
+            facing: None,
+        },
+        WireGameAction::CharmSwapCards {
+            own_card_id: Some(2),
+            target_card_id: Some(5),
+        },
+        WireGameAction::PickGoalFromHand { card_id: 3 },
+        WireGameAction::PowerPhilosophy,
+    ];
+    for act in acts {
+        let j = serde_json::to_string(&act).expect("ser act");
+        let back: WireGameAction = serde_json::from_str(&j).expect("de act");
+        let core_act = back.to_core().expect("to_core");
+        let rt = WireGameAction::from_core(core_act);
+        assert_eq!(serde_json::to_string(&rt).expect("re-ser"), j);
+    }
+
+    // Invalid card_id 0 on SanctuaryTarget::Card must fail.
+    let bad_sanc = WireGameAction::PowerSanctuary {
+        protect_self: false,
+        target: WireSanctuaryTarget::Card { card_id: 0 },
+    };
+    assert!(bad_sanc.to_core().is_err());
 }
 
 #[test]
 fn wire_round_trip_preserves_game_over_reason_kind() {
     for reason in [
         GameOverReason::TargetReached,
-        GameOverReason::SuddenDeathEnded,
         GameOverReason::DrawExhausted,
         GameOverReason::DeadlockTie,
     ] {
-        let mut ws = sample_wire_state(OverdriveMode::None, 0);
+        let mut ws = sample_wire_state(RulesetSpec::canonical(), 0);
         let mut core = wire_state_to_core(&ws).expect("to_core");
         core.phase = GamePhase::GameOver {
             winner_ids: vec![0],
@@ -128,7 +169,7 @@ fn wire_round_trip_preserves_game_over_reason_kind() {
 
 #[test]
 fn wire_validation_rejects_bad_ids_rotations_edges_and_player_indices() {
-    let base = sample_wire_state(OverdriveMode::None, 0);
+    let base = sample_wire_state(RulesetSpec::canonical(), 0);
 
     // 1. active_player_index out of bounds
     let mut bad_active = base.clone();
@@ -182,7 +223,7 @@ fn wire_validation_rejects_bad_ids_rotations_edges_and_player_indices() {
 
 #[test]
 fn choose_ai_action_checked_returns_err_on_game_over_and_empty_legal_actions() {
-    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let mut core = wire_state_to_core(&ws).expect("to_core");
     core.phase = GamePhase::GameOver {
         winner_ids: vec![0],
@@ -201,7 +242,7 @@ fn choose_ai_action_checked_returns_err_on_game_over_and_empty_legal_actions() {
 
 #[test]
 fn session_creation_forwards_deck_config_matching_canonical_deck() {
-    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let req_json = serde_json::json!({
         "seed": "deck-cfg-parity",
         "players": [
@@ -232,11 +273,10 @@ fn session_creation_forwards_deck_config_matching_canonical_deck() {
 }
 
 #[test]
-fn target_reached_wire_message_uses_effective_team_score_and_target() {
-    // 1. Overdrive LowerTargetByTwo: target 10 -> effective target 8.
-    let ws = sample_wire_state(OverdriveMode::LowerTargetByTwo, 1);
+fn target_reached_wire_message_reports_score_and_target() {
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let mut core = wire_state_to_core(&ws).expect("to_core");
-    core.players[0].score = 8;
+    core.players[0].score = 10;
     core.phase = GamePhase::GameOver {
         winner_ids: vec![0],
         reason: GameOverReason::TargetReached,
@@ -247,58 +287,29 @@ fn target_reached_wire_message_uses_effective_team_score_and_target() {
     ];
     let out = core_state_to_wire(
         &core,
-        ws.seed.clone(),
-        ws.ruleset.clone(),
+        ws.seed,
+        ws.ruleset,
         &player_meta,
-        ws.cards_by_id.clone(),
+        ws.cards_by_id,
         Vec::new(),
     );
     let lablife_wasm::wire::WireGamePhase::GameOver { reason, .. } = out.phase else {
         panic!("expected GameOver phase");
     };
     assert!(
-        reason.contains("8 points (target 8)"),
-        "expected effective target 8 in GameOver message, got: {reason}"
-    );
-
-    // 2. TwinExplorersSum: seats 0 & 2 combine (5 + 6 = 11) against target 10.
-    let mut twin_rs = RulesetConfig::canonical();
-    twin_rs.two_player_mode = TwoPlayerMode::TwinExplorersSum;
-    let mut twin_core =
-        lablife_rules::engine::create_game("twin-msg", 2, 10, twin_rs, None).expect("twin game");
-    twin_core.players[0].score = 5;
-    twin_core.players[2].score = 6;
-    twin_core.phase = GamePhase::GameOver {
-        winner_ids: vec![0, 2],
-        reason: GameOverReason::TargetReached,
-    };
-    let mut twin_wire_rs = ws.ruleset;
-    twin_wire_rs.two_player_mode = TwoPlayerMode::TwinExplorersSum;
-    let twin_out = core_state_to_wire(
-        &twin_core,
-        "twin-msg".to_owned(),
-        twin_wire_rs,
-        &player_meta,
-        ws.cards_by_id,
-        Vec::new(),
-    );
-    let lablife_wasm::wire::WireGamePhase::GameOver { reason, .. } = twin_out.phase else {
-        panic!("expected GameOver phase");
-    };
-    assert!(
-        reason.contains("11 points (target 10)"),
-        "expected combined team score 11 in GameOver message, got: {reason}"
+        reason.contains("10 points (target 10)"),
+        "expected target 10 in GameOver message, got: {reason}"
     );
 }
 
 #[test]
 fn wire_replay_to_canonical_json_round_trips_into_game_session() {
-    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let mut session = GameSession::new(
         "playtest-replay-seed",
         vec!["Player 1".to_owned(), "Player 2".to_owned()],
         10,
-        ws.ruleset.to_core(),
+        ws.ruleset,
         None,
         std::collections::HashMap::new(),
     )
@@ -359,8 +370,7 @@ fn wire_replay_to_canonical_json_round_trips_into_game_session() {
 
 #[test]
 fn wasm_game_session_state_preview_rewind_and_graph_queries_match_stateless() {
-    let mut ws = sample_wire_state(OverdriveMode::None, 0);
-    ws.ruleset.turn_order_mode = lablife_rules::types::TurnOrderMode::ChoicePerTurn;
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let req_json = serde_json::json!({
         "seed": "session-parity-rust",
         "players": [
@@ -445,7 +455,7 @@ fn wasm_game_session_state_preview_rewind_and_graph_queries_match_stateless() {
     assert_ne!(neighbors, Vec::<String>::new());
     assert!(
         session
-            .is_board_connectivity_valid_inner(r#"["0,0"]"#, None, None)
+            .is_board_connectivity_valid_inner(r#"["0,0"]"#, None)
             .expect("connectivity")
     );
 
@@ -465,8 +475,8 @@ fn wasm_game_session_state_preview_rewind_and_graph_queries_match_stateless() {
 #[test]
 fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmats_and_ai() {
     use lablife_wasm::wire::{
-        WireActiveMoveContext, WireAfterMove, WireGamePhase, parse_coord_key, wire_cards_to_slice,
-        wire_deck_to_map_and_slice,
+        WireActiveMoveContext, WireAfterMove, WireGamePhase, WireGoalSwapResume, parse_coord_key,
+        wire_cards_to_slice, wire_deck_to_map_and_slice,
     };
     use lablife_wasm::{parse_playmat_spec_inner, run_simulation_json_inner};
 
@@ -486,27 +496,27 @@ fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmat
     };
     assert!(bad_mv.to_core().is_err());
 
-    // 3. wire_state_to_core rejects unknown source_kind, missing reason_kind, luck_chain_powers
-    //    without sources, mismatched player id, invalid player count, invalid twin seats,
-    //    invalid ruleset, and invalid side_hustle_followup
-    let base = sample_wire_state(OverdriveMode::None, 0);
+    // 3. wire_state_to_core rejects missing reason_kind, mismatched player id, invalid player count,
+    //    hand_known_by length mismatch, invalid side_hustle_followup, and side_hustle_chain_powers without sources
+    let base = sample_wire_state(RulesetSpec::canonical(), 0);
 
-    let mut bad_source = base.clone();
-    bad_source.phase = WireGamePhase::SelectSwappedGoal {
+    let mut bad_resume = base.clone();
+    bad_resume.phase = WireGamePhase::SelectSwappedGoal {
         player_id: 0,
-        candidate_card_ids: vec![1, 2],
-        source_kind: "bogus".to_owned(),
-        mv: WireActiveMoveContext {
-            target_player_id: 0,
-            controller_player_id: 0,
-            steps_remaining: 1,
-            after_move: WireAfterMove::PlayCard,
-            after_move_card_id: None,
-            after_move_is_greed: false,
-            after_move_greed_depth: 0,
+        candidates: vec![1, 2],
+        resume: WireGoalSwapResume::VoidMove {
+            mv: WireActiveMoveContext {
+                target_player_id: 0,
+                controller_player_id: 0,
+                steps_remaining: 1,
+                after_move: WireAfterMove::ChoosePower,
+                after_move_card_id: None,
+                after_move_is_greed: false,
+                after_move_greed_depth: 0,
+            },
         },
     };
-    assert!(wire_state_to_core(&bad_source).is_err());
+    assert!(wire_state_to_core(&bad_resume).is_err());
 
     let mut bad_reason = base.clone();
     bad_reason.phase = WireGamePhase::GameOver {
@@ -516,15 +526,15 @@ fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmat
     };
     assert!(wire_state_to_core(&bad_reason).is_err());
 
-    let mut bad_lc = base.clone();
-    bad_lc.phase = WireGamePhase::ChoosePower {
+    let mut bad_sh_chain = base.clone();
+    bad_sh_chain.phase = WireGamePhase::ChoosePower {
         played_card_id: 1,
         is_greed_bonus: false,
         greed_depth: 0,
-        luck_chain_sources: None,
-        luck_chain_powers: Some(vec![lablife_rules::types::Power::Luck]),
+        side_hustle_chain_sources: None,
+        side_hustle_chain_powers: Some(vec![Power::Luck]),
     };
-    assert!(wire_state_to_core(&bad_lc).is_err());
+    assert!(wire_state_to_core(&bad_sh_chain).is_err());
 
     let mut bad_pid = base.clone();
     bad_pid.players[0].id = 1;
@@ -534,17 +544,12 @@ fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmat
     bad_pcount.players.truncate(1);
     assert!(wire_state_to_core(&bad_pcount).is_err());
 
-    let mut bad_twin = base.clone();
-    bad_twin.is_twin_explorers = true; // only 2 seats -> must fail!
-    assert!(wire_state_to_core(&bad_twin).is_err());
-
-    let mut bad_rs = base.clone();
-    bad_rs.ruleset.deviance_mode = lablife_rules::types::DevianceMode::Sanctuary;
-    bad_rs.ruleset.know_how_mode = lablife_rules::types::KnowHowMode::Sanctuary;
-    assert!(wire_state_to_core(&bad_rs).is_err());
+    let mut bad_known = base.clone();
+    bad_known.players[0].hand_known_by = vec![1]; // len 1 != hand.len()
+    assert!(wire_state_to_core(&bad_known).is_err());
 
     let mut bad_sh = base.clone();
-    bad_sh.side_hustle_followup = Some((1, lablife_rules::types::Power::Curiosity, 0));
+    bad_sh.side_hustle_followup = Some((1, Power::Curiosity, 0));
     assert!(wire_state_to_core(&bad_sh).is_err());
 
     // 4. wire_cards_to_slice / wire_deck_to_map_and_slice reject key/id mismatch, gaps, dupes, oversized IDs
@@ -568,13 +573,14 @@ fn strict_wire_validation_rejects_malformed_coords_contexts_decks_states_playmat
 
     assert!(wire_deck_to_map_and_slice(vec![sample_card.clone(), sample_card]).is_err());
 
-    // 5. parse_playmat_spec_inner validates i16 bounds, 1..=12 radius, even six-loops, and rim modes
+    // 5. parse_playmat_spec_inner validates i16 bounds, 1..=12 radius, and rim modes (full18-loops | half9-loops)
     assert_eq!(parse_playmat_spec_inner(-1, None).expect("open"), None);
     assert!(parse_playmat_spec_inner(0, None).is_err());
     assert!(parse_playmat_spec_inner(13, None).is_err());
     assert!(parse_playmat_spec_inner(i32::MAX, None).is_err());
-    assert!(parse_playmat_spec_inner(2, Some("six-loops")).is_err());
-    assert!(parse_playmat_spec_inner(3, Some("six-loops")).is_ok());
+    assert!(parse_playmat_spec_inner(3, Some("six-loops")).is_err());
+    assert!(parse_playmat_spec_inner(3, Some("full18-loops")).is_ok());
+    assert!(parse_playmat_spec_inner(3, Some("half9-loops")).is_ok());
     assert!(parse_playmat_spec_inner(3, Some("")).is_err());
     assert!(parse_playmat_spec_inner(3, Some("bogus-rim")).is_err());
 
@@ -670,7 +676,7 @@ fn replay_entry_points_enforce_max_replay_bytes_before_json_parsing() {
 
 #[test]
 fn wasm_create_game_and_session_validate_and_trim_seed_consistently() {
-    let base = sample_wire_state(OverdriveMode::None, 0);
+    let base = sample_wire_state(RulesetSpec::canonical(), 0);
     let make_req = |seed: &str| {
         serde_json::json!({
             "seed": seed,
@@ -732,11 +738,8 @@ fn bench_m3_wasm_session_80_turn_latency() {
     use std::hint::black_box;
     use std::time::Instant;
 
-    let mut ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     // High target so a 2P match easily exceeds 80 turns with realistic board & event growth.
-    ws.ruleset
-        .target_points_by_player_count
-        .insert("2".to_owned(), 60);
     let req_json = serde_json::json!({
         "seed": "m3-wasm-80-turn-bench",
         "players": [
@@ -886,8 +889,7 @@ fn bench_m3_wasm_session_80_turn_latency() {
 
 #[test]
 fn wasm_game_session_incremental_wire_events_matches_reference_verbatim() {
-    let mut ws = sample_wire_state(OverdriveMode::None, 0);
-    ws.ruleset.turn_order_mode = lablife_rules::types::TurnOrderMode::ChoicePerTurn;
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let players_json = serde_json::json!([
         { "name": "Alice", "control": "human", "color": "#e05347" },
         { "name": "Bob", "control": "medium", "color": "#0f9aa8" }
@@ -1056,7 +1058,7 @@ fn model_slots_validate_magic_isolate_distinct_slots_and_reset_rule_cache_on_ove
     );
 
     // 3. Running AlphaZero MCTS on slot A populates slot A's rule_cache while keeping slot B isolated.
-    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let live_core = wire_state_to_core(&ws).expect("live core");
     let mut rng = 77u32;
     let chosen_a1 = choose_ai_action_checked(&live_core, "az-club", &mut rng, 2, slot_a)
@@ -1123,7 +1125,7 @@ fn wasm_error_taxonomy_maps_structured_variants_cleanly() {
         parse_playmat_spec_inner(3, Some("bogus")),
         Err(WasmError::InvalidPlaymat(_))
     ));
-    let ws = sample_wire_state(OverdriveMode::None, 0);
+    let ws = sample_wire_state(RulesetSpec::canonical(), 0);
     let core = wire_state_to_core(&ws).expect("core");
     let mut rng = 1u32;
     assert!(matches!(

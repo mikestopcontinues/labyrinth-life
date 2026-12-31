@@ -1,9 +1,9 @@
+import type { RulesetSpec } from '@lablife/contract';
 import {
   POWER_NAMES,
   type AiDifficulty,
   type GameAction,
   type PowerStats,
-  type RulesetConfig,
   type SimulationReport,
 } from '@lablife/engine';
 
@@ -25,8 +25,8 @@ export type AiWorkerRequest =
       readonly games: number;
       readonly playerCount: number;
       readonly difficulty: AiDifficulty;
-      readonly rulesetA: RulesetConfig;
-      readonly rulesetB: RulesetConfig | null;
+      readonly rulesetA: RulesetSpec;
+      readonly rulesetB: RulesetSpec | null;
       readonly seedPrefix: string;
     }
   | {

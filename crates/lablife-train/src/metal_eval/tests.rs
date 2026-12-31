@@ -4,17 +4,14 @@ use lablife_ai::encoder::{
 };
 use lablife_ai::fast_net::FastNet;
 use lablife_rules::engine::{apply_action_mut, create_game};
-use lablife_rules::types::{GamePhase, HazardMoveMode, RulesetConfig, TurnOrderMode};
+use lablife_rules::types::{
+    CharmMode, CommandMode, DefenseSlot, GamePhase, HazardMoveMode, LuckMode, PhilosophyMode,
+    RulesetSpec, SanctuaryScope,
+};
 use std::time::Instant;
 
 fn load_test_net() -> FastNet {
-    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
-    if let Ok(bytes) = std::fs::read(&v12_path) {
-        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
-    } else {
-        FastNet::deterministic_random(2026)
-    }
+    FastNet::deterministic_random(2026)
 }
 
 #[test]
@@ -116,17 +113,18 @@ fn metal_fp16_matches_cpu_fast_net_parity_and_cross_batch_invariance() {
     let mut rng = 0xBEEF_1337u32;
     for (gi, (np, hm)) in [
         (2usize, HazardMoveMode::Ricochet),
-        (3, HazardMoveMode::StopOnHazard),
-        (4, HazardMoveMode::RicochetWallsStopVoid),
-        (5, HazardMoveMode::Ricochet),
-        (6, HazardMoveMode::RicochetWallsStopVoid),
+        (3, HazardMoveMode::Stop),
+        (4, HazardMoveMode::Ricochet),
+        (5, HazardMoveMode::Stop),
+        (6, HazardMoveMode::Ricochet),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut rs = RulesetConfig::canonical();
-        rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-        rs.hazard_move_mode = hm;
+        let rs = RulesetSpec {
+            hazard_move: hm,
+            ..RulesetSpec::canonical()
+        };
         let mut gs = create_game(&format!("metal-par-{gi}"), np, 18, rs, None).expect("game");
         for step in 0..90 {
             if matches!(gs.phase, GamePhase::GameOver { .. }) {
@@ -361,17 +359,45 @@ fn metal_fp16_multi_ruleset_film_dedup_and_small_vs_large_gemm_parity() {
     // and large-M (B=320 > 256 -> 32x64) batches and verify exact parity against FP32 FastNet!
     let mut rulesets = Vec::new();
     for r in 0..12usize {
-        let mut rs = RulesetConfig::canonical();
-        rs.command_steps = if (r % 2) == 0 { 5 } else { 3 };
-        rs.optional_power = (r & 1) != 0;
-        rs.match_points = if (r & 2) != 0 { 3 } else { 1 };
-        rs.dead_end_penalty = if (r & 4) != 0 { -1 } else { 0 };
-        rulesets.push(rs);
+        let cmd = if (r % 2) == 0 {
+            CommandMode::Canon5
+        } else {
+            CommandMode::Hijack3
+        };
+        let hm = if (r & 1) != 0 {
+            HazardMoveMode::Ricochet
+        } else {
+            HazardMoveMode::Stop
+        };
+        let defense = if (r & 2) != 0 {
+            DefenseSlot::KnowHow {
+                sanctuary: SanctuaryScope::CardOnly,
+                luck: LuckMode::Draw3Keep3,
+                philosophy: PhilosophyMode::DiscardBlindTop,
+            }
+        } else {
+            DefenseSlot::None {
+                luck: LuckMode::Draw2Keep3,
+                philosophy: PhilosophyMode::DiscardDraw2Pick1,
+            }
+        };
+        let charm = if (r & 4) != 0 {
+            CharmMode::PeekAndSwap
+        } else {
+            CharmMode::FlipOnly
+        };
+        rulesets.push(RulesetSpec {
+            command: cmd,
+            hazard_move: hm,
+            defense,
+            charm,
+            ..RulesetSpec::canonical()
+        });
     }
     let mut pool = Vec::new();
     for (ri, rs) in rulesets.iter().enumerate() {
-        let st = create_game(&format!("dedup-{ri}"), 2 + (ri % 3), 20, rs.clone(), None)
-            .expect("valid game");
+        let st =
+            create_game(&format!("dedup-{ri}"), 2 + (ri % 3), 20, *rs, None).expect("valid game");
         let mut rng = 1000 + ri as u32;
         let cands = get_candidate_actions(&st, &mut rng);
         let sf = encode_state(&st);

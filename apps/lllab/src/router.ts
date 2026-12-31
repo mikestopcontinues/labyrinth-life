@@ -29,8 +29,8 @@ const RulesSearchSchema = v.object({
   base: v.optional(v.string()),
   epoch: v.optional(v.picklist(['mp'])),
   delta: v.optional(v.picklist(DELTA_METRIC_VALUES)),
-  board: v.optional(v.picklist(['all', 'open', 'pm18', 'pm9'])),
-  turn: v.optional(v.picklist(['all', 'choice', 'play-then-move', 'move-first'])),
+  board: v.optional(v.picklist(['all', 'open', 'pm18'])),
+  hazardMove: v.optional(v.picklist(['all', 'stop', 'ricochet'])),
   minN: v.optional(v.string()),
   targets: v.optional(v.string()),
 });

@@ -1,253 +1,299 @@
 import { describe, expect, test } from 'vitest';
 import {
+  CANONICAL_ACTIVE_SANCTUARY_SCOPE,
   CANONICAL_NON_SANCTUARY_LUCK,
-  computeCoupledSweepGridCounts,
-  isOpenMarket,
-  isZeroVoidHazard,
-  resolveCoupledRulesetAxes,
-  resolveEffectiveCreativityMode,
-  resolveEffectiveGoalSwap,
-  resolveEffectiveKnowHow,
+  CANONICAL_NON_SANCTUARY_PHILOSOPHY,
+  computeDefenseSweepGridCounts,
+  resolveCoupledDefenseAxes,
   resolveEffectiveLuck,
-  resolveEffectiveMarketMode,
+  resolveEffectivePhilosophy,
   resolveEffectiveSanctuaryMode,
-  validateRulesetCoherence,
+  resolveEffectiveSanctuarySlot,
+  validateDefenseCoherence,
 } from './coherence';
 
-describe('@lablife/contract canonical coherence helpers', () => {
-  test('matches Rust canonical non-Sanctuary luck fallback (draw3-keep3) across all slots', () => {
+describe('@lablife/contract DefenseSlot coherence helpers', () => {
+  test('enforces canonical single-Sanctuary defaults across all 4 slots', () => {
+    expect(CANONICAL_ACTIVE_SANCTUARY_SCOPE).toBe('self-or-perim');
     expect(CANONICAL_NON_SANCTUARY_LUCK).toBe('draw3-keep3');
+    expect(CANONICAL_NON_SANCTUARY_PHILOSOPHY).toBe('discard-blind-top');
 
-    // When sanctuary_slot === 'luck', luck is forced to 'sanctuary'
+    expect(resolveEffectiveSanctuarySlot('deviance')).toBe('know-how');
+    expect(resolveEffectiveSanctuarySlot(undefined)).toBe('know-how');
+    expect(resolveEffectiveSanctuarySlot('philosophy')).toBe('philosophy');
+
     expect(resolveEffectiveLuck('luck', 'draw2-keep3')).toBe('sanctuary');
-    expect(resolveEffectiveLuck('luck', 'sanctuary')).toBe('sanctuary');
     expect(resolveEffectiveLuck('luck', undefined)).toBe('sanctuary');
+    expect(resolveEffectivePhilosophy('philosophy', 'keep-goal-hand')).toBe('sanctuary');
+    expect(resolveEffectivePhilosophy('philosophy', undefined)).toBe('sanctuary');
 
-    // When sanctuary_slot !== 'luck' and luck === 'sanctuary', fallback is Rust's draw3-keep3
-    for (const slot of ['none', 'deviance', 'know-how'] as const) {
+    for (const slot of ['none', 'know-how', 'philosophy'] as const) {
       expect(resolveEffectiveLuck(slot, 'sanctuary')).toBe('draw3-keep3');
       expect(resolveEffectiveLuck(slot, undefined)).toBe('draw3-keep3');
-      expect(resolveEffectiveLuck(slot, 'bogus')).toBe('draw3-keep3');
-      expect(resolveEffectiveLuck(slot, 'draw2-keep3')).toBe('draw2-keep3');
-      expect(resolveEffectiveLuck(slot, 'discard-and-draw')).toBe('replace-hand');
-      expect(resolveEffectiveLuck(slot, 'top-deck-power')).toBe('top-deck-power');
+      expect(resolveEffectiveLuck(slot, 'replace-hand')).toBe('replace-hand');
     }
+    for (const slot of ['none', 'know-how', 'luck'] as const) {
+      expect(resolveEffectivePhilosophy(slot, 'sanctuary')).toBe('discard-blind-top');
+      expect(resolveEffectivePhilosophy(slot, undefined)).toBe('discard-blind-top');
+      expect(resolveEffectivePhilosophy(slot, 'discard-draw2-pick1')).toBe('discard-draw2-pick1');
+    }
+
+    expect(resolveEffectiveSanctuaryMode('none', 'card-only')).toBe('none');
+    expect(resolveEffectiveSanctuaryMode('know-how', 'none')).toBe('self-or-perim');
+    expect(resolveEffectiveSanctuaryMode('luck', undefined)).toBe('self-or-perim');
+    expect(resolveEffectiveSanctuaryMode('philosophy', 'self-and-perimeter')).toBe(
+      'self-and-perim',
+    );
   });
 
-  test('resolves Know-How override, Sanctuary mode, Market, GoalSwap, and Creativity coherently', () => {
-    expect(resolveEffectiveKnowHow('know-how', 'remove-only')).toBe('');
-    expect(resolveEffectiveKnowHow('know-how', 'remove-and-draw')).toBe('');
-    expect(resolveEffectiveKnowHow('deviance', 'remove-only')).toBe('remove-only');
-    expect(resolveEffectiveKnowHow('deviance', 'remove-and-draw')).toBe('remove-and-draw');
-    expect(resolveEffectiveKnowHow('deviance', undefined)).toBe('remove-and-draw');
-    expect(resolveEffectiveKnowHow('deviance', 'default')).toBe('remove-and-draw');
-    expect(resolveEffectiveKnowHow('none', 'remove-and-draw')).toBe('remove-and-draw');
-    expect(resolveEffectiveKnowHow('none', 'remove-only')).toBe('remove-only');
-    expect(resolveEffectiveKnowHow('none', undefined)).toBe('remove-only');
-    expect(resolveEffectiveKnowHow('luck', 'remove-and-draw')).toBe('remove-and-draw');
-    expect(resolveEffectiveKnowHow('luck', undefined)).toBe('remove-only');
-
-    expect(resolveEffectiveSanctuaryMode('none', 'perim-inhab')).toBe('none');
-    expect(resolveEffectiveSanctuaryMode('deviance', 'none')).toBe('perim-only');
-    expect(resolveEffectiveSanctuaryMode('deviance', undefined)).toBe('perim-only');
-    expect(resolveEffectiveSanctuaryMode('deviance', 'bogus')).toBe('perim-only');
-    expect(resolveEffectiveSanctuaryMode('deviance', 'perimeter-and-inhabitants')).toBe(
-      'perim-inhab',
-    );
-    expect(resolveEffectiveSanctuaryMode('know-how', 'self-and-perim')).toBe('self-and-perim');
-
-    expect(isZeroVoidHazard('canonical')).toBe(true);
-    expect(isZeroVoidHazard('canon')).toBe(true);
-    expect(isZeroVoidHazard('mismatch-only')).toBe(true);
-    expect(isZeroVoidHazard('physical-only')).toBe(false);
-    expect(isZeroVoidHazard('phys0')).toBe(false);
-    expect(isZeroVoidHazard('all-three')).toBe(false);
-
-    expect(resolveEffectiveMarketMode(undefined)).toBe('blind-deck');
-    expect(resolveEffectiveMarketMode('open2')).toBe('open-2');
-    expect(resolveEffectiveMarketMode('open-3')).toBe('open-3');
-    expect(resolveEffectiveMarketMode('bogus')).toBe('blind-deck');
-    expect(isOpenMarket('blind-deck')).toBe(false);
-    expect(isOpenMarket(undefined)).toBe(false);
-    expect(isOpenMarket('open2')).toBe(true);
-    expect(isOpenMarket('open-3')).toBe(true);
-
-    expect(resolveEffectiveGoalSwap('auto-replace', 'crossroads3', 'blind-deck')).toBe('blind-top');
-    expect(resolveEffectiveGoalSwap('optional-swap', 'crossroads3', 'blind-deck')).toBe(
-      'crossroads3',
-    );
-    expect(resolveEffectiveGoalSwap('optional-swap', 'crossroads3', 'open-2')).toBe('draw2-pick1');
-    expect(resolveEffectiveGoalSwap('optional-swap', 'crossroads3', 'open-3')).toBe('draw2-pick1');
-    expect(resolveEffectiveGoalSwap('optional-swap', 'draw2-pick1', 'open-3')).toBe('draw2-pick1');
-    expect(resolveEffectiveGoalSwap('optional-swap', undefined)).toBe('blind-top');
-    expect(resolveEffectiveGoalSwap('optional-swap', 'bogus')).toBe('blind-top');
-
-    expect(resolveEffectiveCreativityMode('blind-deck', 'board-or-market')).toBe('board-only');
-    expect(resolveEffectiveCreativityMode('open-2', 'board-or-market')).toBe('board-or-market');
-    expect(resolveEffectiveCreativityMode('open3', 'board-or-market')).toBe('board-or-market');
-    expect(resolveEffectiveCreativityMode('open-3', 'board-only')).toBe('board-only');
-    expect(resolveEffectiveCreativityMode('open-3', undefined)).toBe('board-only');
-  });
-
-  test('resolveCoupledRulesetAxes resolves all 7 coupled outputs consistently', () => {
+  test('resolveCoupledDefenseAxes resolves all 4 defense axes together', () => {
     expect(
-      resolveCoupledRulesetAxes({
-        void_rule: 'optional-swap',
-        luck: 'sanctuary',
-        sanctuary_slot: 'deviance',
+      resolveCoupledDefenseAxes({
+        sanctuary_slot: 'philosophy',
         sanctuary_mode: 'none',
-        know_how_override: undefined,
-        goal_swap: 'crossroads3',
-        market_mode: 'open-3',
-        creativity_mode: 'board-or-market',
-      }),
-    ).toEqual({
-      sanctuary_slot: 'deviance',
-      sanctuary_mode: 'perim-only',
-      luck: 'draw3-keep3',
-      know_how_override: 'remove-and-draw',
-      market_mode: 'open-3',
-      goal_swap: 'draw2-pick1',
-      creativity_mode: 'board-or-market',
-    });
-
-    expect(
-      resolveCoupledRulesetAxes({
-        void_rule: 'optional-swap',
-        luck: 'draw2-keep3',
-        sanctuary_slot: 'luck',
-        sanctuary_mode: 'self-and-perim',
-        know_how_override: undefined,
-        goal_swap: 'crossroads3',
-        market_mode: 'blind-deck',
-        creativity_mode: 'board-or-market',
-      }),
-    ).toEqual({
-      sanctuary_slot: 'luck',
-      sanctuary_mode: 'self-and-perim',
-      luck: 'sanctuary',
-      know_how_override: 'remove-only',
-      market_mode: 'blind-deck',
-      goal_swap: 'crossroads3',
-      creativity_mode: 'board-only',
-    });
-
-    expect(
-      resolveCoupledRulesetAxes({
-        void_rule: 'auto-replace',
         luck: 'sanctuary',
+        philosophy_mode: 'keep-goal-hand',
+      }),
+    ).toEqual({
+      sanctuary_slot: 'philosophy',
+      sanctuary_mode: 'self-or-perim',
+      luck: 'draw3-keep3',
+      philosophy_mode: 'sanctuary',
+    });
+
+    expect(
+      resolveCoupledDefenseAxes({
         sanctuary_slot: 'none',
-        sanctuary_mode: 'perim-inhab',
-        know_how_override: 'remove-and-draw',
-        goal_swap: 'crossroads3',
-        market_mode: 'blind-deck',
-        creativity_mode: 'board-only',
+        sanctuary_mode: 'card-only',
+        luck: 'draw2-keep3',
+        philosophy_mode: 'discard-draw1-hand',
       }),
     ).toEqual({
       sanctuary_slot: 'none',
       sanctuary_mode: 'none',
-      luck: 'draw3-keep3',
-      know_how_override: 'remove-and-draw',
-      market_mode: 'blind-deck',
-      goal_swap: 'blind-top',
-      creativity_mode: 'board-only',
+      luck: 'draw2-keep3',
+      philosophy_mode: 'discard-draw1-hand',
     });
   });
 
-  test('validateRulesetCoherence enforces all 3 flat wire-config invariants', () => {
+  test('validateDefenseCoherence lifts valid assignments and rejects every illegal combo', () => {
     expect(
-      validateRulesetCoherence({
-        devianceMode: 'sanctuary',
-        knowHowMode: 'remove-only',
-        luckMode: 'draw3-keep3',
-        marketMode: 'open2',
-        goalSwapMode: 'draw2-pick1',
-        creativityMode: 'board-or-market',
+      validateDefenseCoherence({
+        sanctuary_slot: 'know-how',
+        sanctuary_mode: 'self-or-card',
+        luck: 'draw2-keep3',
+        philosophy_mode: 'discard-draw2-pick1',
       }),
-    ).toEqual({ ok: true });
-
-    const allThree = validateRulesetCoherence({
-      devianceMode: 'sanctuary',
-      knowHowMode: 'sanctuary',
-      luckMode: 'sanctuary',
-      marketMode: 'open3',
-      goalSwapMode: 'crossroads3',
+    ).toEqual({
+      ok: true,
+      defense: {
+        slot: 'know-how',
+        sanctuary: 'self-or-card',
+        luck: 'draw2-keep3',
+        philosophy: 'discard-draw2-pick1',
+      },
     });
-    expect(allThree.ok).toBe(false);
-    if (!allThree.ok) {
-      expect(allThree.violations.map((v) => v.code)).toEqual([
-        'MULTIPLE_SANCTUARY_SLOTS',
-        'MARKET_AND_CROSSROADS_CONFLICT',
-      ]);
-      expect(allThree.violations[0]?.fields).toEqual(['devianceMode', 'knowHowMode', 'luckMode']);
+
+    expect(validateDefenseCoherence({ sanctuary_slot: 'none' })).toEqual({
+      ok: true,
+      defense: {
+        slot: 'none',
+        luck: 'draw3-keep3',
+        philosophy: 'discard-blind-top',
+      },
+    });
+
+    expect(
+      validateDefenseCoherence({ sanctuary_slot: 'luck', sanctuary_mode: 'card-only' }),
+    ).toEqual({
+      ok: true,
+      defense: {
+        slot: 'luck',
+        sanctuary: 'card-only',
+        philosophy: 'discard-blind-top',
+      },
+    });
+
+    expect(
+      validateDefenseCoherence({ sanctuary_slot: 'philosophy', sanctuary_mode: 'self-and-card' }),
+    ).toEqual({
+      ok: true,
+      defense: {
+        slot: 'philosophy',
+        sanctuary: 'self-and-card',
+        luck: 'draw3-keep3',
+      },
+    });
+
+    const unexpected = validateDefenseCoherence({
+      sanctuary_slot: 'none',
+      sanctuary_mode: 'card-only',
+    });
+    expect(unexpected.ok).toBe(false);
+    if (!unexpected.ok) {
+      expect(unexpected.violations.map((v) => v.code)).toEqual(['UNEXPECTED_SANCTUARY_SCOPE']);
     }
 
-    const blindCreativity = validateRulesetCoherence({
-      marketMode: 'blind-deck',
-      creativityMode: 'board-or-market',
+    const missing = validateDefenseCoherence({
+      sanctuary_slot: 'know-how',
+      sanctuary_mode: 'none',
     });
-    expect(blindCreativity.ok).toBe(false);
-    if (!blindCreativity.ok) {
-      expect(blindCreativity.violations.map((v) => v.code)).toEqual([
-        'CREATIVITY_REQUIRES_OPEN_MARKET',
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.violations.map((v) => v.code)).toEqual(['MISSING_SANCTUARY_SCOPE']);
+    }
+
+    const dualLuck = validateDefenseCoherence({
+      sanctuary_slot: 'know-how',
+      luck: 'sanctuary',
+    });
+    expect(dualLuck.ok).toBe(false);
+    if (!dualLuck.ok) {
+      expect(dualLuck.violations.map((v) => v.code)).toEqual(['LUCK_SANCTUARY_CONFLICT']);
+    }
+
+    const luckNonSanc = validateDefenseCoherence({
+      sanctuary_slot: 'luck',
+      luck: 'replace-hand',
+    });
+    expect(luckNonSanc.ok).toBe(false);
+    if (!luckNonSanc.ok) {
+      expect(luckNonSanc.violations.map((v) => v.code)).toEqual(['LUCK_SANCTUARY_CONFLICT']);
+    }
+
+    const philConflict = validateDefenseCoherence({
+      sanctuary_slot: 'philosophy',
+      philosophy_mode: 'keep-goal-hand',
+    });
+    expect(philConflict.ok).toBe(false);
+    if (!philConflict.ok) {
+      expect(philConflict.violations.map((v) => v.code)).toEqual(['PHILOSOPHY_SANCTUARY_CONFLICT']);
+    }
+
+    const retired = validateDefenseCoherence({ sanctuary_slot: 'deviance' });
+    expect(retired.ok).toBe(false);
+    if (!retired.ok) {
+      expect(retired.violations.map((v) => v.code)).toEqual(['INVALID_AXIS_VALUE']);
+    }
+
+    const badSubAxes = validateDefenseCoherence({
+      sanctuary_slot: 'know-how',
+      sanctuary_mode: 'bogus',
+      luck: 'bogus',
+      philosophy_mode: 'bogus',
+    });
+    expect(badSubAxes.ok).toBe(false);
+    if (!badSubAxes.ok) {
+      expect(badSubAxes.violations.map((v) => v.code)).toEqual([
+        'INVALID_AXIS_VALUE',
+        'INVALID_AXIS_VALUE',
+        'INVALID_AXIS_VALUE',
       ]);
     }
+
+    const noneWithSentinels = validateDefenseCoherence({
+      sanctuary_slot: 'none',
+      sanctuary_mode: 'card-only',
+      luck: 'sanctuary',
+      philosophy_mode: 'sanctuary',
+    });
+    expect(noneWithSentinels.ok).toBe(false);
+    if (!noneWithSentinels.ok) {
+      expect(noneWithSentinels.violations.map((v) => v.code)).toEqual([
+        'UNEXPECTED_SANCTUARY_SCOPE',
+        'LUCK_SANCTUARY_CONFLICT',
+        'PHILOSOPHY_SANCTUARY_CONFLICT',
+      ]);
+    }
+
+    const khWithPhilSanc = validateDefenseCoherence({
+      sanctuary_slot: 'know-how',
+      sanctuary_mode: 'card-only',
+      luck: 'draw2-keep3',
+      philosophy_mode: 'sanctuary',
+    });
+    expect(khWithPhilSanc.ok).toBe(false);
+    if (!khWithPhilSanc.ok) {
+      expect(khWithPhilSanc.violations.map((v) => v.code)).toEqual([
+        'PHILOSOPHY_SANCTUARY_CONFLICT',
+      ]);
+    }
+
+    const luckAllBad = validateDefenseCoherence({
+      sanctuary_slot: 'luck',
+      sanctuary_mode: 'none',
+      luck: 'draw2-keep3',
+      philosophy_mode: 'sanctuary',
+    });
+    expect(luckAllBad.ok).toBe(false);
+    if (!luckAllBad.ok) {
+      expect(luckAllBad.violations.map((v) => v.code)).toEqual([
+        'MISSING_SANCTUARY_SCOPE',
+        'LUCK_SANCTUARY_CONFLICT',
+        'PHILOSOPHY_SANCTUARY_CONFLICT',
+      ]);
+    }
+
+    const philAllBad = validateDefenseCoherence({
+      sanctuary_slot: 'philosophy',
+      sanctuary_mode: 'none',
+      luck: 'sanctuary',
+      philosophy_mode: 'keep-goal-hand',
+    });
+    expect(philAllBad.ok).toBe(false);
+    if (!philAllBad.ok) {
+      expect(philAllBad.violations.map((v) => v.code)).toEqual([
+        'MISSING_SANCTUARY_SCOPE',
+        'PHILOSOPHY_SANCTUARY_CONFLICT',
+        'LUCK_SANCTUARY_CONFLICT',
+      ]);
+    }
+
+    expect(resolveEffectiveSanctuaryMode('know-how', 'bogus')).toBe('self-or-perim');
+    expect(resolveEffectiveLuck('know-how', 'bogus')).toBe('draw3-keep3');
+    expect(resolveEffectivePhilosophy('know-how', 'bogus')).toBe('discard-blind-top');
+    expect(resolveEffectiveSanctuarySlot('bogus')).toBe('know-how');
   });
 
-  test('computeCoupledSweepGridCounts mirrors Rust CartesianSpace coupled factors', () => {
-    const counts = computeCoupledSweepGridCounts({
-      hazards: ['physical-only', 'canonical'],
-      void_rule: ['optional-swap', 'auto-replace'],
-      goal_swap: ['draw2-pick1', 'crossroads3'],
-      market_mode: ['blind-deck', 'open-3'],
-      creativity_mode: ['board-only', 'board-or-market'],
-      luck: ['draw2-keep3', 'draw3-keep3', 'sanctuary'],
-      sanctuary_slot: ['none', 'know-how', 'luck', 'deviance'],
-      sanctuary_mode: ['perim-only', 'self-and-perim'],
-      know_how_override: ['remove-only', 'remove-and-draw'],
-      requireCoherent: true,
+  test('computeDefenseSweepGridCounts matches exact 107-state DefenseSlot cardinality', () => {
+    const full = computeDefenseSweepGridCounts({
+      sanctuary_slot: ['none', 'know-how', 'luck', 'philosophy'],
+      sanctuary_mode: [
+        'none',
+        'self-or-perim',
+        'self-and-perim',
+        'card-only',
+        'self-or-card',
+        'self-and-card',
+      ],
+      luck: ['draw3-keep3', 'draw2-keep3', 'replace-hand', 'sanctuary'],
+      philosophy_mode: [
+        'discard-blind-top',
+        'discard-draw2-pick1',
+        'discard-draw1-hand',
+        'keep-goal-hand',
+        'sanctuary',
+      ],
+    });
+    expect(full).toEqual({
+      defenseComboCount: 107,
+      activeSanctuaryScopeCount: 5,
+      nonSanctuaryLuckCount: 3,
+      nonSanctuaryPhilosophyCount: 4,
+      usesSanctuaryMode: true,
+      usesLuck: true,
+      usesPhilosophy: true,
     });
 
-    // Sanctuary slots:
-    // - none: 2 kh, luckSanctuary = 2 * 2 = 4
-    // - know-how: 2 sm, luckSanctuary = 2 * 2 = 4
-    // - luck: 2 sm * 2 kh = 4, luckSanctuary = 4 (paired exclusively with luck=sanctuary)
-    // - deviance: 2 sm * 2 kh = 4, luckSanctuary = 2 * 4 = 8
-    expect(counts.sanctuaryComboCount).toBe(12);
-    expect(counts.luckSanctuaryCombos).toBe(20);
-    expect(counts.nonSanctuaryLuckCount).toBe(2);
-    expect(counts.usesSanctuaryMode).toBe(true);
-    expect(counts.usesKnowHow).toBe(true);
-    expect(counts.usesGoalSwap).toBe(true);
-    expect(counts.usesLuck).toBe(true);
-    expect(counts.usesCreativityMode).toBe(true);
-
-    // Hazard × Void × GoalSwap × Market × Creativity:
-    // - (physical-only, optional-swap):
-    //   - draw2-pick1 × (blind-deck: 1, open-3: 2) = 3
-    //   - crossroads3 × (blind-deck: 1, open-3: conflict excluded) = 1 (+1 excluded)
-    // - (physical-only, auto-replace): blind-top × (blind-deck: 1, open-3: 2) = 3
-    // - (canonical, optional-swap): zero-void excluded (2 goal_swap entries excluded)
-    // - (canonical, auto-replace): blind-top × (blind-deck: 1, open-3: 2) = 3
-    expect(counts.hazardVoidPairs).toBe(10);
-    expect(counts.excludedIncoherentPairs).toBe(3);
-
-    // Empty goal_swap falls back to ['blind-top']
-    const emptyGs = computeCoupledSweepGridCounts({
-      hazards: ['physical-only'],
-      void_rule: ['optional-swap'],
-      goal_swap: [],
-      market_mode: ['blind-deck'],
-      creativity_mode: ['board-only'],
-      luck: ['sanctuary'],
+    const luckOnly = computeDefenseSweepGridCounts({
       sanctuary_slot: ['luck'],
-      sanctuary_mode: [],
-      know_how_override: [],
-      requireCoherent: false,
+      sanctuary_mode: ['card-only', 'self-or-card'],
+      luck: ['sanctuary'],
+      philosophy_mode: ['discard-blind-top', 'keep-goal-hand'],
     });
-    expect(emptyGs.hazardVoidPairs).toBe(1);
-    expect(emptyGs.luckSanctuaryCombos).toBe(1);
-    expect(emptyGs.usesLuck).toBe(false);
-    expect(emptyGs.usesCreativityMode).toBe(false);
+    expect(luckOnly.defenseComboCount).toBe(4);
+    expect(luckOnly.usesSanctuaryMode).toBe(true);
+    expect(luckOnly.usesLuck).toBe(false);
+    expect(luckOnly.usesPhilosophy).toBe(true);
   });
 });

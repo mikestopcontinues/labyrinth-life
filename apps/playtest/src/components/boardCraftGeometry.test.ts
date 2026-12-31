@@ -1,6 +1,6 @@
 import { STANDARD_CARD_LAYOUT } from '@lablife/contract';
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createGame,
   hexToPixel,
   PLAYER_COLORS,
@@ -78,7 +78,7 @@ describe('boardCraftGeometry', () => {
         { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
         { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
     const card0 = base.cardsById[1]!;
     const card1 = base.cardsById[2]!;
@@ -140,7 +140,7 @@ describe('boardCraftGeometry', () => {
         { name: 'Commanded', control: 'easy', color: PLAYER_COLORS[1]! },
         { name: 'Bystander', control: 'easy', color: PLAYER_COLORS[2]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
     const card0 = base.cardsById[1]!;
     const card1 = base.cardsById[2]!;

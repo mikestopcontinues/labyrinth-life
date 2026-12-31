@@ -148,6 +148,18 @@
     gap: 8px;
   }
 
+  .knownHandNote {
+    padding-block-start: 6px;
+    border-block-start: 1px solid var(--border-subtle);
+    font-size: 0.72rem;
+    color: var(--ink-muted);
+    line-height: 1.35;
+
+    & strong {
+      color: var(--ink-primary);
+    }
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .closeBtn:hover {
       background: var(--gray-100);

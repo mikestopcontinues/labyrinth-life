@@ -115,8 +115,9 @@ export const replayRecordSchema = v.object({
   createdAt: v.string(),
   replay: v.object({
     ruleset: v.object({
-      deck: v.object({ market: v.string() }),
-      powers: v.object({ creativity: v.string() }),
+      board: v.string(),
+      command: v.string(),
+      charm: v.string(),
     }),
   }),
 });

@@ -8,14 +8,14 @@ use crate::heuristic::{
     evaluate_move_outlook_and_runway_with_overlay2_memo,
 };
 use lablife_core::CardId;
-use lablife_rules::engine::{
-    is_coord_perimeter_shielded, is_player_warded, shares_power_with_goal,
+use lablife_rules::engine::{is_coord_shielded, shares_power_with_goal};
+use lablife_rules::graph::{
+    BoardOverlay2, BoardOverlayEntry, HexFootprint, get_stealth_destinations,
 };
-use lablife_rules::graph::{BoardOverlay2, BoardOverlayEntry, HexFootprint, get_stealth_shortcuts};
 use lablife_rules::hex::{ALL_EDGES, world_to_local_edge};
 use lablife_rules::types::{
-    DevianceMode, ExplorerState, Facing, FreshHexMode, GameAction, GamePhase, GameState, HexCoord,
-    KnowHowMode, PlayerId, PlayerState, Power, StealthScoring, TilePos,
+    DefenseSlot, ExplorerState, Facing, FreshHexMode, GameAction, GamePhase, GameState, HexCoord,
+    MATCH_POINTS, MISMATCH_POINTS, PlayerId, PlayerState, Power, STEPS_PER_MOVE, TilePos,
 };
 
 #[derive(Clone, Copy)]
@@ -55,8 +55,6 @@ impl BoardOverlaySpec {
     }
 }
 
-/// Unified zero-clone overlay delta evaluator serving all 6 board-mutating fast paths
-/// (`PlayCard`, `PowerLogic`, `PowerBrawn`, `PowerDeviance`, `PowerKnowHow`, `PowerCreativity`).
 fn apply_board_overlay_deltas(
     state: &GameState,
     ctx: &EncodedContext,
@@ -65,7 +63,7 @@ fn apply_board_overlay_deltas(
     scratch: &mut EncodeScratch,
     a: &mut [f32; ACTION_DIM],
 ) {
-    let steps = lablife_rules::STEPS_PER_MOVE;
+    let steps = STEPS_PER_MOVE;
     let actor_id = ctx.actor_id;
 
     if spec.play_geo.is_some() && !leaf.play_geo_initialized {
@@ -216,11 +214,7 @@ fn resolve_board_overlay_spec(
     let GamePhase::ResolvePower { pending, .. } = &state.phase else {
         return None;
     };
-    if rs.is_power_disabled(pending.power) {
-        return None;
-    }
-    let is_modifiable =
-        |c: HexCoord| !leaf.is_inhabited(c) && !is_coord_perimeter_shielded(state, c);
+    let is_modifiable = |c: HexCoord| !leaf.is_inhabited(c) && !is_coord_shielded(state, c);
     let unstacked = |c: HexCoord| {
         state
             .board
@@ -267,7 +261,6 @@ fn resolve_board_overlay_spec(
         && rotation_b < 6
         && coord_a != coord_b
         && pending.power == Power::Deviance
-        && rs.deviance_mode != DevianceMode::Sanctuary
         && is_modifiable(coord_a)
         && is_modifiable(coord_b)
         && let (Some(pa), Some(pb)) = (unstacked(coord_a), unstacked(coord_b))
@@ -289,10 +282,8 @@ fn resolve_board_overlay_spec(
         )
     } else if let GameAction::PowerKnowHow { coord } = action
         && pending.power == Power::KnowHow
-        && rs.know_how_mode != KnowHowMode::Sanctuary
+        && !matches!(rs.defense, DefenseSlot::KnowHow { .. })
         && is_modifiable(coord)
-        && (rs.know_how_mode == KnowHowMode::RemoveOnly
-            || (rs.know_how_mode == KnowHowMode::RemoveAndDraw && state.draw_pile.len() >= 3))
         && let Some(removed_p) = unstacked(coord)
     {
         BoardOverlaySpec {
@@ -329,8 +320,6 @@ fn resolve_board_overlay_spec(
     leaf.can_overlay_board_power(state).then_some((spec, None))
 }
 
-/// Attempts zero-clone overlay encoding for all 6 board-mutating actions (`PlayCard`, `PowerLogic`,
-/// `PowerBrawn`, `PowerDeviance`, `PowerKnowHow`, `PowerCreativity`). Returns `true` when handled.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_encode_board_overlay_action(
     state: &GameState,
@@ -370,8 +359,6 @@ pub(super) fn try_encode_board_overlay_action(
     true
 }
 
-/// Shared remaining-hand quality encoder (`a[91..94]`) for both `DiscardHandCard` fast path and
-/// `DiscardHandCard` / `PowerCreativityMarket` post-action fallback.
 #[inline]
 pub(super) fn encode_hand_quality(
     state: &GameState,
@@ -402,7 +389,7 @@ pub(super) fn encode_hand_quality(
     }
 }
 
-/// Zero-clone `PowerStealth` fast path (`AllEntered` AND `DestinationOnly`).
+/// Zero-clone `PowerStealth` fast path covering all 4 `v13` `StealthMode` variants.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_encode_stealth_fast_path(
     state: &GameState,
@@ -417,52 +404,30 @@ pub(super) fn try_encode_stealth_fast_path(
     let Some(ex) = state.players[ai].explorer else {
         return false;
     };
-    if !matches!(&state.phase, GamePhase::ResolvePower { pending, .. }
-        if pending.power == Power::Stealth && !rs.is_power_disabled(Power::Stealth))
+    if !matches!(&state.phase, GamePhase::ResolvePower { pending, .. } if pending.power == Power::Stealth)
         || !leaf.can_overlay_stealth_end_turn(state, dest.coord, ex.pos.coord)
     {
         return false;
     }
-    let shortcuts = leaf.stealth_shortcuts_cache.get_or_insert_with(|| {
-        get_stealth_shortcuts(
-            &state.board,
-            &state.cards,
-            ex.pos,
-            rs.stealth_allow_revisit_card,
-        )
+    let playmat = state.effective_playmat_spec();
+    let dests = leaf.stealth_shortcuts_cache.get_or_insert_with(|| {
+        get_stealth_destinations(&state.board, &state.cards, ex.pos, rs.stealth, playmat)
     });
-    let Some(sc) = shortcuts.iter().find(|s| s.dest == dest) else {
+    let Some(sc) = dests.iter().find(|s| s.dest == dest) else {
         return false;
     };
 
-    let (match_pts, mismatch_pts, allow_neg) = (
-        state.effective_match_points(),
-        rs.mismatch_points,
-        rs.allow_negative_scores,
-    );
-    let warded = is_player_warded(state, actor_id);
     let mut cur_score = ctx.scores_before[ai];
     let mut local_scored = [HexCoord { q: 0, r: 0 }; 8];
     let (mut local_scored_len, mut local_overflow) = (0usize, false);
 
-    let coords_slice: &[HexCoord] = match rs.stealth_scoring {
-        StealthScoring::AllEntered => sc.entered_coords.as_slice(),
-        StealthScoring::DestinationOnly => {
-            if sc.dest.coord == ex.pos.coord {
-                &[]
-            } else {
-                std::slice::from_ref(&sc.dest.coord)
-            }
-        }
-    };
-
-    for &coord in coords_slice {
+    for &coord in &sc.entered_coords {
         let Some(placed) = state.board.get(&coord) else {
             continue;
         };
         let raw_delta = if shares_power_with_goal(state, &state.players[ai], placed.card_id) {
-            if rs.fresh_hex_mode == FreshHexMode::Off {
-                match_pts
+            if rs.fresh_hex == FreshHexMode::Off {
+                MATCH_POINTS
             } else if state.turn_scored_coords.contains(&(actor_id, coord))
                 || local_scored[..local_scored_len].contains(&coord)
             {
@@ -470,33 +435,20 @@ pub(super) fn try_encode_stealth_fast_path(
             } else if local_scored_len < local_scored.len() {
                 local_scored[local_scored_len] = coord;
                 local_scored_len += 1;
-                match_pts
+                MATCH_POINTS
             } else {
                 local_overflow = true;
                 break;
             }
         } else {
-            mismatch_pts
+            MISMATCH_POINTS
         };
-        let delta = if warded && raw_delta < 0 {
-            0
-        } else {
-            raw_delta
-        };
-        let next_raw = cur_score.saturating_add(delta);
-        cur_score = if allow_neg { next_raw } else { next_raw.max(0) };
+        cur_score = cur_score.saturating_add(raw_delta).max(0);
     }
 
-    let stealth_team_score = if state.is_twin_explorers
-        && rs.two_player_mode == lablife_rules::types::TwoPlayerMode::TwinExplorersSum
-    {
-        cur_score + state.players[ai ^ 2].score
-    } else {
-        cur_score
-    };
     if local_overflow
         || (!state.turn_moved && local_scored_len != 0)
-        || stealth_team_score >= state.effective_target_points()
+        || cur_score >= state.effective_target_points()
     {
         return false;
     }
@@ -506,7 +458,7 @@ pub(super) fn try_encode_stealth_fast_path(
         state,
         actor_id,
         ExplorerState { pos: dest, facing },
-        lablife_rules::STEPS_PER_MOVE,
+        STEPS_PER_MOVE,
         true,
         2,
         BoardOverlay2::None,

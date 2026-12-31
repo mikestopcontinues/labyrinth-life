@@ -1,5 +1,5 @@
 use super::powers::finish_after_power;
-use crate::types::{EngineError, GameAction, GameState, SanctuaryMode};
+use crate::types::{EngineError, GameAction, GameState, SanctuaryScope, SanctuaryTarget};
 
 pub(super) fn push_sanctuary_actions(
     state: &GameState,
@@ -7,36 +7,88 @@ pub(super) fn push_sanctuary_actions(
     actions: &mut Vec<GameAction>,
     limit: usize,
 ) {
+    let Some(scope) = state.ruleset.sanctuary_scope() else {
+        return;
+    };
     if actions.len() >= limit {
         return;
     }
-    match state.ruleset.sanctuary_mode {
-        SanctuaryMode::SelfOrPerimeter => {
+    match scope {
+        SanctuaryScope::SelfOrPerimeter => {
             actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: false,
+                protect_self: true,
+                target: SanctuaryTarget::None,
             });
             if has_explorer && actions.len() < limit {
                 actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: true,
+                    protect_self: false,
+                    target: SanctuaryTarget::Perimeter,
                 });
             }
         }
-        SanctuaryMode::SelfOnly => {
+        SanctuaryScope::SelfAndPerimeter => {
             actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: false,
+                protect_self: true,
+                target: if has_explorer {
+                    SanctuaryTarget::Perimeter
+                } else {
+                    SanctuaryTarget::None
+                },
             });
         }
-        SanctuaryMode::PerimeterOnly | SanctuaryMode::PerimeterAndInhabitants => {
-            if has_explorer {
+        SanctuaryScope::CardOnly => {
+            for placed in state.board.values() {
+                if !super::is_card_id_shielded(state, placed.card_id) {
+                    actions.push(GameAction::PowerSanctuary {
+                        protect_self: false,
+                        target: SanctuaryTarget::Card(placed.card_id),
+                    });
+                    if actions.len() >= limit {
+                        return;
+                    }
+                }
+            }
+        }
+        SanctuaryScope::SelfOrCard => {
+            actions.push(GameAction::PowerSanctuary {
+                protect_self: true,
+                target: SanctuaryTarget::None,
+            });
+            if actions.len() >= limit {
+                return;
+            }
+            for placed in state.board.values() {
+                if !super::is_card_id_shielded(state, placed.card_id) {
+                    actions.push(GameAction::PowerSanctuary {
+                        protect_self: false,
+                        target: SanctuaryTarget::Card(placed.card_id),
+                    });
+                    if actions.len() >= limit {
+                        return;
+                    }
+                }
+            }
+        }
+        SanctuaryScope::SelfAndCard => {
+            let mut pushed_any = false;
+            for placed in state.board.values() {
+                if !super::is_card_id_shielded(state, placed.card_id) {
+                    pushed_any = true;
+                    actions.push(GameAction::PowerSanctuary {
+                        protect_self: true,
+                        target: SanctuaryTarget::Card(placed.card_id),
+                    });
+                    if actions.len() >= limit {
+                        return;
+                    }
+                }
+            }
+            if !pushed_any {
                 actions.push(GameAction::PowerSanctuary {
-                    protect_perimeter: true,
+                    protect_self: true,
+                    target: SanctuaryTarget::None,
                 });
             }
-        }
-        SanctuaryMode::SelfAndPerimeter => {
-            actions.push(GameAction::PowerSanctuary {
-                protect_perimeter: has_explorer,
-            });
         }
     }
 }
@@ -47,85 +99,119 @@ pub(super) fn apply_sanctuary_action(
     is_greed_bonus: bool,
     action: GameAction,
 ) -> Result<(), EngineError> {
-    let GameAction::PowerSanctuary { protect_perimeter } = action else {
+    let GameAction::PowerSanctuary {
+        protect_self,
+        target,
+    } = action
+    else {
         return Err(EngineError::InvalidAction("expected PowerSanctuary"));
+    };
+    let Some(scope) = state.ruleset.sanctuary_scope() else {
+        return Err(EngineError::IllegalTarget("sanctuary is not active"));
     };
     let n = state.players.len() as u32;
     let until = state.turn + n;
-    match state.ruleset.sanctuary_mode {
-        SanctuaryMode::SelfOrPerimeter => {
-            if protect_perimeter {
-                let Some(ex) = state.players[a_idx].explorer else {
-                    return Err(EngineError::IllegalTarget(
-                        "no explorer for perimeter sanctuary",
-                    ));
-                };
-                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-                state.players[a_idx].perimeter_shield_until_turn = until;
-                state.players[a_idx].perimeter_protects_inhabitants = false;
-                state.telemetry.sanctuary_perimeter_uses += 1;
-            } else {
-                state.players[a_idx].sabotage_immune_until_turn = until;
-                state.telemetry.sanctuary_self_uses += 1;
-            }
+    let has_explorer = state.players[a_idx].explorer.is_some();
+
+    let apply_card = |state: &mut GameState, cid| -> Result<(), EngineError> {
+        let on_board = state.board.values().any(|p| p.card_id == cid);
+        if !on_board {
+            return Err(EngineError::IllegalTarget("sanctuary card not on board"));
         }
-        SanctuaryMode::SelfOnly => {
-            if protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "SelfOnly sanctuary cannot protect perimeter",
-                ));
-            }
-            state.players[a_idx].sabotage_immune_until_turn = until;
-            state.telemetry.sanctuary_self_uses += 1;
+        if super::is_card_id_shielded(state, cid) {
+            return Err(EngineError::IllegalTarget(
+                "sanctuary card already shielded",
+            ));
         }
-        SanctuaryMode::PerimeterOnly => {
-            if !protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "PerimeterOnly sanctuary must protect perimeter",
-                ));
+        state.players[a_idx].shielded_card_id = Some(cid);
+        state.players[a_idx].card_shield_until_turn = until;
+        state.telemetry.sanctuary_card_uses += 1;
+        Ok(())
+    };
+    let apply_perim = |state: &mut GameState| -> Result<(), EngineError> {
+        let Some(ex) = state.players[a_idx].explorer else {
+            return Err(EngineError::IllegalTarget(
+                "no explorer for perimeter sanctuary",
+            ));
+        };
+        state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
+        state.players[a_idx].perimeter_shield_until_turn = until;
+        state.telemetry.sanctuary_perimeter_uses += 1;
+        Ok(())
+    };
+    let apply_self = |state: &mut GameState| {
+        state.players[a_idx].sabotage_immune_until_turn = until;
+        state.telemetry.sanctuary_self_uses += 1;
+    };
+
+    let bad = || {
+        Err(EngineError::InvalidAction(
+            "sanctuary target does not match active sanctuary scope",
+        ))
+    };
+    match scope {
+        SanctuaryScope::SelfOrPerimeter => match (protect_self, target) {
+            (true, SanctuaryTarget::None) => apply_self(state),
+            (false, SanctuaryTarget::Perimeter) => apply_perim(state)?,
+            (
+                true | false,
+                SanctuaryTarget::None | SanctuaryTarget::Perimeter | SanctuaryTarget::Card(_),
+            ) => {
+                return bad();
             }
-            let Some(ex) = state.players[a_idx].explorer else {
-                return Err(EngineError::IllegalTarget(
-                    "no explorer for perimeter sanctuary",
-                ));
-            };
-            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-            state.players[a_idx].perimeter_shield_until_turn = until;
-            state.players[a_idx].perimeter_protects_inhabitants = false;
-            state.telemetry.sanctuary_perimeter_uses += 1;
-        }
-        SanctuaryMode::SelfAndPerimeter => {
-            let has_explorer = state.players[a_idx].explorer.is_some();
-            if protect_perimeter != has_explorer {
-                return Err(EngineError::InvalidAction(
-                    "SelfAndPerimeter protect_perimeter must match explorer presence",
-                ));
+        },
+        SanctuaryScope::SelfAndPerimeter => match (protect_self, target) {
+            (true, SanctuaryTarget::Perimeter) if has_explorer => {
+                apply_self(state);
+                apply_perim(state)?;
             }
-            state.players[a_idx].sabotage_immune_until_turn = until;
-            state.telemetry.sanctuary_self_uses += 1;
-            if let Some(ex) = state.players[a_idx].explorer {
-                state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-                state.players[a_idx].perimeter_shield_until_turn = until;
-                state.players[a_idx].perimeter_protects_inhabitants = false;
-                state.telemetry.sanctuary_perimeter_uses += 1;
+            (true, SanctuaryTarget::None) if !has_explorer => apply_self(state),
+            (
+                true | false,
+                SanctuaryTarget::None | SanctuaryTarget::Perimeter | SanctuaryTarget::Card(_),
+            ) => {
+                return bad();
             }
-        }
-        SanctuaryMode::PerimeterAndInhabitants => {
-            if !protect_perimeter {
-                return Err(EngineError::InvalidAction(
-                    "PerimeterAndInhabitants sanctuary must protect perimeter",
-                ));
+        },
+        SanctuaryScope::CardOnly => match (protect_self, target) {
+            (false, SanctuaryTarget::Card(cid)) => apply_card(state, cid)?,
+            (
+                true | false,
+                SanctuaryTarget::None | SanctuaryTarget::Perimeter | SanctuaryTarget::Card(_),
+            ) => {
+                return bad();
             }
-            let Some(ex) = state.players[a_idx].explorer else {
-                return Err(EngineError::IllegalTarget(
-                    "no explorer for perimeter sanctuary",
-                ));
-            };
-            state.players[a_idx].perimeter_shield_coord = Some(ex.pos.coord);
-            state.players[a_idx].perimeter_shield_until_turn = until;
-            state.players[a_idx].perimeter_protects_inhabitants = true;
-            state.telemetry.sanctuary_perimeter_uses += 1;
-        }
+        },
+        SanctuaryScope::SelfOrCard => match (protect_self, target) {
+            (true, SanctuaryTarget::None) => apply_self(state),
+            (false, SanctuaryTarget::Card(cid)) => apply_card(state, cid)?,
+            (
+                true | false,
+                SanctuaryTarget::None | SanctuaryTarget::Perimeter | SanctuaryTarget::Card(_),
+            ) => {
+                return bad();
+            }
+        },
+        SanctuaryScope::SelfAndCard => match (protect_self, target) {
+            (true, SanctuaryTarget::Card(cid)) => {
+                apply_self(state);
+                apply_card(state, cid)?;
+            }
+            (true, SanctuaryTarget::None)
+                if state
+                    .board
+                    .values()
+                    .all(|p| super::is_card_id_shielded(state, p.card_id)) =>
+            {
+                apply_self(state);
+            }
+            (
+                true | false,
+                SanctuaryTarget::None | SanctuaryTarget::Perimeter | SanctuaryTarget::Card(_),
+            ) => {
+                return bad();
+            }
+        },
     }
     finish_after_power(state, is_greed_bonus);
     Ok(())

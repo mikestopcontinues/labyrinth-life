@@ -1,7 +1,6 @@
 use lablife_audience::RulesetAxes;
-use lablife_core::RulesetConfig;
+use lablife_core::RulesetSpec;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 pub const EXACT_ENUM_THRESHOLD: usize = 10_000;
 pub const MAX_PERSISTED_SURROGATES: usize = 2_500;
@@ -19,18 +18,16 @@ pub const PRIMARY_PLAYERS: [usize; 4] = [2, 3, 4, 5];
 pub enum BoardId {
     Open,
     Pm18,
-    Pm9,
 }
 
 impl BoardId {
-    pub const ALL: [Self; 3] = [Self::Open, Self::Pm18, Self::Pm9];
+    pub const ALL: [Self; 2] = [Self::Open, Self::Pm18];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::Pm18 => "pm18",
-            Self::Pm9 => "pm9",
         }
     }
 
@@ -39,7 +36,6 @@ impl BoardId {
         match self {
             Self::Open => "Open",
             Self::Pm18 => "PM18",
-            Self::Pm9 => "PM9",
         }
     }
 
@@ -48,7 +44,6 @@ impl BoardId {
         match s {
             "open" => Some(Self::Open),
             "pm18" => Some(Self::Pm18),
-            "pm9" => Some(Self::Pm9),
             _ => None,
         }
     }
@@ -69,7 +64,7 @@ const fn default_target_min() -> i16 {
     10
 }
 const fn default_target_max() -> i16 {
-    30
+    34
 }
 const fn default_target_coarse_step() -> i16 {
     3
@@ -85,59 +80,31 @@ impl Default for TargetRangeConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TargetLadderOption {
-    pub id: String,
-    pub label: String,
-    pub mode: String, // "fixed" | "auto"
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub targets: Option<HashMap<String, i16>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_offset: Option<i16>,
-}
-
+/// Active 14-axis `v13` sweep configuration (`AxisId::sweep_key()` field names).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SweepAxesConfig {
     pub board: Vec<String>,
-    pub turn_order: Vec<String>,
-    pub hazards: Vec<String>,
-    pub void_rule: Vec<String>,
     pub hazard_move: Vec<String>,
-    pub luck: Vec<String>,
-    pub sanctuary_slot: Vec<String>,
-    pub sanctuary_mode: Vec<String>,
-    pub know_how_override: Vec<String>,
-    pub command: Vec<String>,
-    pub deck_exhaustion: Vec<String>,
-    #[serde(default)]
-    pub target_ladders: Vec<String>,
-    #[serde(default)]
-    pub move_steps: Vec<String>,
-    #[serde(default)]
-    pub power_use: Vec<String>,
     #[serde(default)]
     pub fresh_hex: Vec<String>,
     #[serde(default)]
     pub goal_swap: Vec<String>,
+    pub sanctuary_slot: Vec<String>,
+    pub sanctuary_mode: Vec<String>,
+    pub luck: Vec<String>,
     #[serde(default)]
-    pub market_mode: Vec<String>,
+    pub philosophy_mode: Vec<String>,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub stealth_mode: Vec<String>,
+    #[serde(default)]
+    pub charm_mode: Vec<String>,
     #[serde(default)]
     pub chapters_mode: Vec<String>,
     #[serde(default)]
     pub side_hustle_mode: Vec<String>,
     #[serde(default)]
     pub greed_reinvention: Vec<String>,
-    #[serde(default)]
-    pub last_lap_finale: Vec<String>,
-    #[serde(default)]
-    pub mid_stride_play: Vec<String>,
-    #[serde(default)]
-    pub creativity_mode: Vec<String>,
-    #[serde(default)]
-    pub faith_mode: Vec<String>,
-    #[serde(default)]
-    pub two_player_mode: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,8 +130,6 @@ pub struct SweepConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     pub axes: SweepAxesConfig,
-    #[serde(default)]
-    pub target_ladders: Vec<TargetLadderOption>,
     #[serde(default)]
     pub target_range: TargetRangeConfig,
     pub constraints: SweepConstraints,
@@ -198,41 +163,26 @@ pub struct FeaturePlanSpec {
     pub dim: usize,
     pub main_end: usize,
     pub boards: Vec<String>,
-    pub turns: Vec<String>,
-    pub hazards: Vec<String>,
-    pub voids: Vec<String>,
     pub hmoves: Vec<String>,
-    pub lucks: Vec<String>,
-    pub sks: Vec<String>,
-    pub cmds: Vec<String>,
-    pub decks: Vec<String>,
-    pub ladders: Vec<String>,
-    #[serde(default)]
-    pub move_steps: Vec<String>,
-    #[serde(default)]
-    pub power_uses: Vec<String>,
     #[serde(default)]
     pub fresh_hexes: Vec<String>,
     #[serde(default)]
     pub goal_swaps: Vec<String>,
+    pub lucks: Vec<String>,
     #[serde(default)]
-    pub market_modes: Vec<String>,
+    pub philosophies: Vec<String>,
+    pub sks: Vec<String>,
+    pub cmds: Vec<String>,
+    #[serde(default)]
+    pub stealth_modes: Vec<String>,
+    #[serde(default)]
+    pub charm_modes: Vec<String>,
     #[serde(default)]
     pub chapters_modes: Vec<String>,
     #[serde(default)]
     pub side_hustle_modes: Vec<String>,
     #[serde(default)]
     pub greed_reinventions: Vec<String>,
-    #[serde(default)]
-    pub last_lap_finales: Vec<String>,
-    #[serde(default)]
-    pub mid_stride_plays: Vec<String>,
-    #[serde(default)]
-    pub creativity_modes: Vec<String>,
-    #[serde(default)]
-    pub faith_modes: Vec<String>,
-    #[serde(default)]
-    pub two_player_modes: Vec<String>,
     pub use_cont_target: bool,
     pub cont_target_center: f64,
     pub cont_target_scale: f64,
@@ -274,53 +224,35 @@ pub struct RidgeFit {
     pub n_obs: usize,
 }
 
+/// Coherent algebraic `DefenseSlot` combination (`sanctuary_slot`, `sanctuary_mode`, `luck`, `philosophy_mode`).
 #[derive(Debug, Clone)]
 pub struct SkCombo {
     pub luck: String,
+    pub philosophy: String,
     pub slot: String,
     pub mode: String,
-    pub kh_ov: String,
     pub slug: String,
     pub sk_key: String,
     pub combo_key: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct HazardVoidPair {
-    pub hazards: String,
-    pub void_rule: String,
-    pub goal_swap: String,
-    pub market_mode: String,
-    pub creativity_mode: String,
-    pub coherent: bool,
 }
 
 /// Non-reference categorical domains passed into `build_feature_plan_spec`.
 #[derive(Debug, Clone, Default)]
 pub struct FeaturePlanDomains<'a> {
     pub boards: &'a [String],
-    pub turns: &'a [String],
-    pub hazards: &'a [String],
-    pub voids: &'a [String],
     pub hmoves: &'a [String],
-    pub lucks: &'a [String],
-    pub sks: &'a [String],
-    pub cmds: &'a [String],
-    pub decks: &'a [String],
-    pub move_steps: &'a [String],
-    pub power_uses: &'a [String],
     pub fresh_hexes: &'a [String],
     pub goal_swaps: &'a [String],
+    pub lucks: &'a [String],
+    pub philosophies: &'a [String],
+    pub sks: &'a [String],
     pub slots: &'a [String],
-    pub market_modes: &'a [String],
+    pub cmds: &'a [String],
+    pub stealth_modes: &'a [String],
+    pub charm_modes: &'a [String],
     pub chapters_modes: &'a [String],
     pub side_hustle_modes: &'a [String],
     pub greed_reinventions: &'a [String],
-    pub last_lap_finales: &'a [String],
-    pub mid_stride_plays: &'a [String],
-    pub creativity_modes: &'a [String],
-    pub faith_modes: &'a [String],
-    pub two_player_modes: &'a [String],
 }
 
 #[derive(Debug, Clone)]
@@ -335,6 +267,6 @@ pub struct GridConfig {
     pub targets_by_p: [i16; 7],
     pub coherent: bool,
     pub axes: RulesetAxes,
-    pub ruleset: RulesetConfig,
+    pub ruleset: RulesetSpec,
     pub sparse: SparseRow,
 }

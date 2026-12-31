@@ -1,3 +1,4 @@
+import type { RulesetSpec } from '@lablife/contract';
 import {
   GameSessionClient,
   type AiDifficulty,
@@ -13,8 +14,8 @@ import {
   type PlacedCard,
   type PlayerState,
   type Result,
-  type RulesetConfig,
   type StealthDestination,
+  type StealthMode,
   type StealthShortcutOptions,
   type StepOutcome,
   type TilePos,
@@ -61,8 +62,8 @@ type TableBoardPlayerView = Pick<
   | 'explorer'
   | 'perimeterShieldUntilTurn'
   | 'perimeterShieldCoord'
-  | 'perimeterProtectsInhabitants'
-  | 'wardUntilTurn'
+  | 'shieldedCardId'
+  | 'cardShieldUntilTurn'
   | 'sabotageImmuneUntilTurn'
 >;
 
@@ -88,7 +89,7 @@ export type TableBoardViewState = {
   readonly players: readonly TableBoardPlayerView[];
   readonly activePlayerIndex: number;
   readonly activeMover?: ActiveMoverDescriptor | null;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly phase:
     | { readonly kind: 'setup-explorer'; readonly playerIndex: number }
     | { readonly kind: 'move'; readonly move: { readonly targetPlayerId: number } }
@@ -102,7 +103,7 @@ export type TableBoardViewState = {
 export const toHistoryViewState = (
   state: Pick<GameState, 'ruleset' | 'turn' | 'events'>,
 ): TableHistoryViewState => ({
-  rulesetName: state.ruleset.name,
+  rulesetName: `v13 · ${state.ruleset.board === 'pm18' ? 'Playmat 18' : 'Open Table'}`,
   turn: state.turn,
   events: state.events,
 });
@@ -151,7 +152,8 @@ export interface TableSessionAdapter<
   ): StepOutcome;
   getStealthShortcuts(
     startPos: TilePos,
-    options?: StealthShortcutOptions & {
+    options?: {
+      readonly stealthMode?: StealthMode;
       readonly boardOverride?: Readonly<Record<CoordKey, PlacedCard>>;
     },
   ): StealthDestination[];

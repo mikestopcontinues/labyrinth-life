@@ -5,35 +5,18 @@ use crate::config::{
 };
 use crate::error::SoloError;
 use crate::modes::SoloMode;
-use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
-use lablife_rules::types::{
-    ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode, FaithMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
-    Power, RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, VoidBehavior,
+use lablife_core::{
+    BoardTopology, ChaptersMode, CharmMode, CommandMode, DefenseSlot as MpDefenseSlot,
+    FreshHexMode, GoalSwapMode, HazardMoveMode, INITIAL_HAND_SIZE, LuckMode, PhilosophyMode,
+    RulesetSpec, SanctuaryScope, SideHustleMode, StealthMode,
 };
-
-const fn from_mp_turn_order(mode: TurnOrderMode) -> SoloTurnOrderMode {
-    match mode {
-        TurnOrderMode::MoveThenPlay => SoloTurnOrderMode::MoveThenPlay,
-        TurnOrderMode::PlayThenMove => SoloTurnOrderMode::PlayThenMove,
-        TurnOrderMode::ChoicePerTurn => SoloTurnOrderMode::ChoicePerTurn,
-    }
-}
-
-const fn to_mp_turn_order(mode: SoloTurnOrderMode) -> TurnOrderMode {
-    match mode {
-        SoloTurnOrderMode::MoveThenPlay => TurnOrderMode::MoveThenPlay,
-        SoloTurnOrderMode::PlayThenMove => TurnOrderMode::PlayThenMove,
-        SoloTurnOrderMode::ChoicePerTurn => TurnOrderMode::ChoicePerTurn,
-    }
-}
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Default deck clock used when projecting a multiplayer `RulesetConfig` onto solo `CommonSoloAxes`.
+/// Default deck clock used when projecting a multiplayer `RulesetSpec` onto solo `CommonSoloAxes`.
 const DEFAULT_PROJECTED_DECK_SIZE: u8 = 36;
 
-/// Single human-readable exception rule separating a 1P solo mode from a 2P–6P `RulesetConfig`.
+/// Single human-readable exception rule separating a 1P solo mode from a 2P–6P `RulesetSpec`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SoloRulebookDelta {
     pub axis: String,
@@ -65,7 +48,7 @@ impl fmt::Display for SoloRulebookDelta {
     }
 }
 
-/// Result of projecting a multiplayer `RulesetConfig` onto `CommonSoloAxes`, paired with the
+/// Result of projecting a multiplayer `RulesetSpec` onto `CommonSoloAxes`, paired with the
 /// deduplicated list of 1P rulebook exception deltas on top of the MP rulebook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoloRulebookProjection {
@@ -87,15 +70,15 @@ impl SoloRulebookProjection {
     }
 }
 
-/// Deep adapter translating multiplayer `RulesetConfig` axes onto solo `CommonSoloAxes` and
+/// Deep adapter translating multiplayer `RulesetSpec` v4 axes onto solo `CommonSoloAxes` and
 /// auditing the exact deduplicated 1P rulebook exception-delta surface against any `SoloConfig`.
 pub struct RulesetToSoloAdapter;
 
 impl RulesetToSoloAdapter {
-    /// Projects a multiplayer `RulesetConfig` into `CommonSoloAxes` and emits one deduplicated
-    /// delta per diverging shared or hardcoded solo rulebook axis.
+    /// Projects a multiplayer `RulesetSpec` into `CommonSoloAxes` and emits one deduplicated
+    /// delta per diverging shared or baked-in rulebook axis.
     #[must_use]
-    pub fn project_common(mp: &RulesetConfig) -> SoloRulebookProjection {
+    pub fn project_common(mp: &RulesetSpec) -> SoloRulebookProjection {
         let projected = derive_common_axes(mp);
         let mut deltas = Vec::new();
         collect_common_deltas(mp, &projected, &projected, None, &mut deltas);
@@ -106,9 +89,9 @@ impl RulesetToSoloAdapter {
     }
 
     /// Computes the exact deduplicated 1P rulebook-delta count and diff list separating a concrete
-    /// `SoloConfig` from the multiplayer `RulesetConfig` directly from `(mp, solo)`.
+    /// `SoloConfig` from the multiplayer `RulesetSpec` directly from `(mp, solo)`.
     #[must_use]
-    pub fn project_for_config(mp: &RulesetConfig, solo: &SoloConfig) -> SoloRulebookProjection {
+    pub fn project_for_config(mp: &RulesetSpec, solo: &SoloConfig) -> SoloRulebookProjection {
         let projected = derive_common_axes(mp);
         let mode = SoloMode::from_config(&solo.archetype);
         let mut deltas = Vec::new();
@@ -123,7 +106,7 @@ impl RulesetToSoloAdapter {
     /// Applies shared multiplayer axes onto a `SoloConfig` template (keeping off-board
     /// `UsurpersWake` valid under `ModeVerb`) and validates the resulting config.
     pub fn apply_mp_common(
-        mp: &RulesetConfig,
+        mp: &RulesetSpec,
         template: &SoloConfig,
     ) -> Result<SoloConfig, SoloError> {
         let projected = derive_common_axes(mp);
@@ -131,7 +114,6 @@ impl RulesetToSoloAdapter {
         adapted.common.board = projected.board;
         adapted.common.turn_order = projected.turn_order;
         adapted.common.luck_mode = projected.luck_mode;
-        adapted.common.greed_chain_limit = projected.greed_chain_limit;
         adapted.common.defense_slot = projected.defense_slot;
         adapted.common.charm_command = if projected.charm_command
             == CharmCommandTreatment::VerbatimPawn
@@ -145,154 +127,99 @@ impl RulesetToSoloAdapter {
         Ok(adapted)
     }
 
-    /// Builds a multiplayer `RulesetConfig` aligned with `solo`'s shared and hardcoded rulebook
+    /// Builds a multiplayer `RulesetSpec` aligned with `solo`'s shared and hardcoded rulebook
     /// behavior so `SoloReplay` carries a faithful `mp_ruleset_hint`.
     #[must_use]
-    pub fn to_mp_ruleset_hint(solo: &SoloConfig) -> RulesetConfig {
-        let mut mp = RulesetConfig::canonical();
-        match solo.common.board {
-            BoardGeometry::OpenTable => {
-                mp.infinite_playmat = false;
-                mp.board_radius_limit = None;
+    pub fn to_mp_ruleset_hint(solo: &SoloConfig) -> RulesetSpec {
+        let board = match solo.common.board {
+            BoardGeometry::PlaymatR3Pm18 => BoardTopology::Playmat18,
+            BoardGeometry::OpenTable | BoardGeometry::ArenaR2 | BoardGeometry::PlaymatR3Pm9 => {
+                BoardTopology::Open
             }
-            BoardGeometry::ArenaR2 => {
-                mp.infinite_playmat = false;
-                mp.board_radius_limit = Some(2);
-            }
-            BoardGeometry::PlaymatR3Pm9 => {
-                mp.infinite_playmat = true;
-                mp.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-                mp.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-            }
-            BoardGeometry::PlaymatR3Pm18 => {
-                mp.infinite_playmat = true;
-                mp.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-                mp.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-            }
-        }
-        mp.turn_order_mode = to_mp_turn_order(solo.common.turn_order);
-        mp.greed_chain_limit = solo.common.greed_chain_limit.filter(|&g| g > 0);
-        mp.know_how_mode = match solo.common.defense_slot {
-            DefenseSlot::Sanctuary => KnowHowMode::Sanctuary,
-            DefenseSlot::KnowHow => KnowHowMode::RemoveOnly,
         };
-        mp.luck_mode = match solo.common.luck_mode {
-            SoloLuckMode::Draw2Keep3ReturnBottom => LuckMode::Draw2Keep3,
-            SoloLuckMode::TopDeckPower => LuckMode::TopDeckPower,
-            SoloLuckMode::DiscardAndDraw => LuckMode::DiscardAndDraw,
+        let luck = match solo.common.luck_mode {
+            SoloLuckMode::DiscardAndDraw => LuckMode::ReplaceHand,
+            SoloLuckMode::Draw2Keep3ReturnBottom | SoloLuckMode::TopDeckPower => {
+                LuckMode::Draw2Keep3
+            }
         };
-        mp.initial_hand_size = 3;
-        mp.deck_exhaustion_mode = DeckExhaustionMode::NoReshuffleDraw;
-        mp.optional_power = true;
-        mp.fresh_hex_mode = FreshHexMode::OncePerTurn;
-        if matches!(solo.archetype, SoloArchetypeConfig::PatronTour { .. }) {
-            mp.void_behavior = VoidBehavior::KeepGoal;
-            mp.goal_swap_mode = GoalSwapMode::BlindTop;
+        let defense = match solo.common.defense_slot {
+            DefenseSlot::Sanctuary => MpDefenseSlot::KnowHow {
+                sanctuary: SanctuaryScope::SelfOrPerimeter,
+                luck,
+                philosophy: PhilosophyMode::DiscardBlindTop,
+            },
+            DefenseSlot::KnowHow => MpDefenseSlot::None {
+                luck,
+                philosophy: PhilosophyMode::DiscardBlindTop,
+            },
+        };
+        let goal_swap = if matches!(solo.archetype, SoloArchetypeConfig::PatronTour { .. }) {
+            GoalSwapMode::BlindTop
         } else {
-            mp.void_behavior = VoidBehavior::OptionalSwap;
-            mp.goal_swap_mode = GoalSwapMode::Crossroads3;
+            GoalSwapMode::Draw2Pick1
+        };
+        RulesetSpec {
+            board,
+            hazard_move: HazardMoveMode::Stop,
+            fresh_hex: FreshHexMode::OncePerTurn,
+            goal_swap,
+            defense,
+            command: CommandMode::Canon5,
+            stealth: StealthMode::WhiteOnly,
+            charm: CharmMode::FlipOnly,
+            chapters: ChaptersMode::Off,
+            side_hustle: SideHustleMode::Off,
+            greed_reinvention: false,
         }
-        if matches!(
-            solo.common.charm_command,
-            CharmCommandTreatment::DeadCharmCommand | CharmCommandTreatment::StripDeck91
-        ) {
-            mp.disabled_powers_mask |= Power::Charm.bit() | Power::Command.bit();
-        }
-        mp
     }
 }
 
-fn derive_common_axes(mp: &RulesetConfig) -> CommonSoloAxes {
-    let charm_command =
-        if mp.is_power_disabled(Power::Charm) && mp.is_power_disabled(Power::Command) {
-            CharmCommandTreatment::DeadCharmCommand
-        } else {
-            CharmCommandTreatment::VerbatimPawn
-        };
-    let defense_slot = match (mp.know_how_mode, mp.deviance_mode, mp.luck_mode) {
-        (KnowHowMode::Sanctuary, _, _)
-        | (_, DevianceMode::Sanctuary, _)
-        | (_, _, LuckMode::Sanctuary) => DefenseSlot::Sanctuary,
-        (KnowHowMode::RemoveOnly | KnowHowMode::RemoveAndDraw, _, _) => DefenseSlot::KnowHow,
+fn derive_common_axes(mp: &RulesetSpec) -> CommonSoloAxes {
+    let defense_slot = match mp.defense {
+        MpDefenseSlot::None { .. } => DefenseSlot::KnowHow,
+        MpDefenseSlot::KnowHow { .. }
+        | MpDefenseSlot::Luck { .. }
+        | MpDefenseSlot::Philosophy { .. } => DefenseSlot::Sanctuary,
     };
-    let board = if mp.infinite_playmat {
-        match mp.playmat_rim_mode {
-            PlaymatRimMode::Full18Loops => BoardGeometry::PlaymatR3Pm18,
-            PlaymatRimMode::Half9Loops | PlaymatRimMode::SixLoops => BoardGeometry::PlaymatR3Pm9,
-        }
-    } else {
-        match mp.board_radius_limit {
-            Some(2) => BoardGeometry::ArenaR2,
-            None | Some(_) => BoardGeometry::OpenTable,
-        }
+    let board = match mp.board {
+        BoardTopology::Open => BoardGeometry::OpenTable,
+        BoardTopology::Playmat18 => BoardGeometry::PlaymatR3Pm18,
     };
-    let luck_mode = match mp.luck_mode {
-        LuckMode::DiscardAndDraw => SoloLuckMode::DiscardAndDraw,
-        LuckMode::TopDeckPower => SoloLuckMode::TopDeckPower,
-        LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::Sanctuary => {
+    let luck_mode = match mp.luck_mode() {
+        Some(LuckMode::ReplaceHand) => SoloLuckMode::DiscardAndDraw,
+        Some(LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3) | None => {
             SoloLuckMode::Draw2Keep3ReturnBottom
         }
     };
     CommonSoloAxes {
-        charm_command,
+        charm_command: CharmCommandTreatment::VerbatimPawn,
         erosion: ErosionRule::None,
         defense_slot,
         board,
-        greed_chain_limit: mp.greed_chain_limit.filter(|&g| g > 0),
+        greed_chain_limit: None,
         luck_mode,
         restless_labyrinth: false,
         clock: ClockCoupling::DeckAsClock {
             deck_size: DEFAULT_PROJECTED_DECK_SIZE,
         },
-        turn_order: from_mp_turn_order(mp.turn_order_mode),
+        turn_order: SoloTurnOrderMode::ChoicePerTurn,
         starting_flower: true,
     }
 }
 
 fn collect_common_deltas(
-    mp: &RulesetConfig,
+    mp: &RulesetSpec,
     projected: &CommonSoloAxes,
     target: &CommonSoloAxes,
     mode: Option<SoloMode>,
     deltas: &mut Vec<SoloRulebookDelta>,
 ) {
-    let partial_cc_disabled =
-        mp.is_power_disabled(Power::Charm) != mp.is_power_disabled(Power::Command);
     if target.charm_command != projected.charm_command {
         deltas.push(SoloRulebookDelta::new(
             "charm-command",
             format!("{:?}", projected.charm_command),
             format!("{:?}", target.charm_command),
-        ));
-    } else if partial_cc_disabled {
-        deltas.push(SoloRulebookDelta::new(
-            "charm-command",
-            format!(
-                "Charm={} Command={}",
-                if mp.is_power_disabled(Power::Charm) {
-                    "off"
-                } else {
-                    "on"
-                },
-                if mp.is_power_disabled(Power::Command) {
-                    "off"
-                } else {
-                    "on"
-                },
-            ),
-            format!(
-                "{:?} (shared toggle for Charm & Command)",
-                target.charm_command
-            ),
-        ));
-    }
-
-    let non_cc_disabled = mp.disabled_powers_mask & !(Power::Charm.bit() | Power::Command.bit());
-    if non_cc_disabled != 0 {
-        deltas.push(SoloRulebookDelta::new(
-            "disabled-powers",
-            format!("mask=0x{non_cc_disabled:04x}"),
-            "all non-Charm/Command powers remain live",
         ));
     }
 
@@ -310,69 +237,46 @@ fn collect_common_deltas(
             format!("{:?}", projected.defense_slot),
             format!("{:?}", target.defense_slot),
         ));
-    } else if mp.know_how_mode != KnowHowMode::Sanctuary
-        && (mp.deviance_mode == DevianceMode::Sanctuary || mp.luck_mode == LuckMode::Sanctuary)
-    {
-        let holder = if mp.deviance_mode == DevianceMode::Sanctuary {
-            "Deviance=Sanctuary"
-        } else {
-            "Luck=Sanctuary"
-        };
+    } else if matches!(
+        mp.defense,
+        MpDefenseSlot::Luck { .. } | MpDefenseSlot::Philosophy { .. }
+    ) {
         deltas.push(SoloRulebookDelta::new(
             "defense-slot",
-            holder,
+            format!("{} holds Sanctuary", mp.sanctuary_slot()),
             "KnowHow slot holds Sanctuary",
         ));
     }
-    if mp.know_how_mode == KnowHowMode::RemoveAndDraw {
-        deltas.push(SoloRulebookDelta::new(
-            "know-how-mode",
-            "RemoveAndDraw",
-            "RemoveOnly (no draw)",
-        ));
-    }
-    if mp.sanctuary_mode != SanctuaryMode::SelfOrPerimeter {
+
+    if let Some(scope) = mp.sanctuary_scope()
+        && scope != SanctuaryScope::SelfOrPerimeter
+    {
         deltas.push(SoloRulebookDelta::new(
             "sanctuary-mode",
-            format!("{:?}", mp.sanctuary_mode),
+            format!("{scope:?}"),
             "SelfOrPerimeter",
         ));
     }
 
-    let board_lossy = if mp.infinite_playmat {
-        mp.playmat_rim_mode == PlaymatRimMode::SixLoops
-            || mp
-                .board_radius_limit
-                .is_some_and(|r| r != INFINITE_PLAYMAT_RADIUS)
-    } else {
-        mp.board_radius_limit.is_some_and(|r| r != 2)
-    };
+    if let Some(phil) = mp.philosophy_mode()
+        && phil != PhilosophyMode::DiscardBlindTop
+    {
+        deltas.push(SoloRulebookDelta::new(
+            "philosophy-mode",
+            format!("{phil:?}"),
+            "DiscardBlindTop",
+        ));
+    }
+
     if target.board != projected.board {
         deltas.push(SoloRulebookDelta::new(
             "board",
             format!("{:?}", projected.board),
             format!("{:?}", target.board),
         ));
-    } else if board_lossy {
-        deltas.push(SoloRulebookDelta::new(
-            "board",
-            format!(
-                "infinite={} rim={:?} radius={:?}",
-                mp.infinite_playmat, mp.playmat_rim_mode, mp.board_radius_limit
-            ),
-            format!("{:?}", target.board),
-        ));
     }
 
-    if mp.greed_chain_limit == Some(0) || target.greed_chain_limit != projected.greed_chain_limit {
-        deltas.push(SoloRulebookDelta::new(
-            "greed-chain-limit",
-            format!("{:?}", mp.greed_chain_limit),
-            format!("{:?}", target.greed_chain_limit),
-        ));
-    }
-
-    let luck_lossy = matches!(mp.luck_mode, LuckMode::Draw3Keep3 | LuckMode::Sanctuary);
+    let luck_lossy = matches!(mp.luck_mode(), None | Some(LuckMode::Draw3Keep3));
     if target.luck_mode != projected.luck_mode {
         deltas.push(SoloRulebookDelta::new(
             "luck-mode",
@@ -382,15 +286,8 @@ fn collect_common_deltas(
     } else if luck_lossy {
         deltas.push(SoloRulebookDelta::new(
             "luck-mode",
-            format!("{:?}", mp.luck_mode),
+            mp.defense.luck_axis_str(),
             format!("{:?}", target.luck_mode),
-        ));
-    }
-    if mp.luck_draw_count != 3 {
-        deltas.push(SoloRulebookDelta::new(
-            "luck-draw-count",
-            format!("{}", mp.luck_draw_count),
-            "3",
         ));
     }
 
@@ -403,7 +300,7 @@ fn collect_common_deltas(
     }
     deltas.push(SoloRulebookDelta::new(
         "clock",
-        format!("{:?}", mp.deck_exhaustion_mode),
+        "reshuffle-sudden-death",
         format!("{:?}", target.clock),
     ));
     if target.turn_order != projected.turn_order {
@@ -420,71 +317,40 @@ fn collect_common_deltas(
             "3-card line",
         ));
     }
-    if mp.initial_hand_size != 3 {
+    if INITIAL_HAND_SIZE != 3 {
         deltas.push(SoloRulebookDelta::new(
             "hand-size",
-            format!("{}", mp.initial_hand_size),
+            format!("{INITIAL_HAND_SIZE}"),
             "3",
         ));
     }
 
-    let expected_void = if mode == Some(SoloMode::PatronTour) {
-        VoidBehavior::KeepGoal
-    } else {
-        VoidBehavior::OptionalSwap
-    };
-    if mp.void_behavior != expected_void {
+    if mode == Some(SoloMode::PatronTour) {
         deltas.push(SoloRulebookDelta::new(
             "void-behavior",
-            format!("{:?}", mp.void_behavior),
-            format!("{expected_void:?}"),
+            "OptionalSwap",
+            "KeepGoal",
         ));
     }
-    if mp.hazard_move_mode != HazardMoveMode::StopOnHazard {
+    if mp.hazard_move != HazardMoveMode::Stop {
         deltas.push(SoloRulebookDelta::new(
             "hazard-move-mode",
-            format!("{:?}", mp.hazard_move_mode),
-            "StopOnHazard",
+            format!("{:?}", mp.hazard_move),
+            "Stop",
         ));
     }
-    if mp.dead_end_penalty != -1
-        || mp.void_points != 0
-        || mp.match_points != 2
-        || mp.mismatch_points != -1
-        || mp.allow_negative_scores
-    {
-        deltas.push(SoloRulebookDelta::new(
-            "hazards-scoring",
-            format!(
-                "match={} mismatch={} dead_end={} void={} neg={}",
-                mp.match_points,
-                mp.mismatch_points,
-                mp.dead_end_penalty,
-                mp.void_points,
-                mp.allow_negative_scores
-            ),
-            "mode-defined solo scoring & hazard penalties",
-        ));
-    }
-    if !mp.optional_power {
-        deltas.push(SoloRulebookDelta::new(
-            "optional-power",
-            "false (must activate live power)",
-            "true (always may DeclinePower)",
-        ));
-    }
-    if mp.fresh_hex_mode != FreshHexMode::OncePerTurn {
+    if mp.fresh_hex != FreshHexMode::OncePerTurn {
         deltas.push(SoloRulebookDelta::new(
             "fresh-hex-mode",
-            format!("{:?}", mp.fresh_hex_mode),
+            format!("{:?}", mp.fresh_hex),
             "OncePerTurn",
         ));
     }
-    if mode != Some(SoloMode::PatronTour) && mp.goal_swap_mode != GoalSwapMode::Crossroads3 {
+    if mode != Some(SoloMode::PatronTour) && mp.goal_swap != GoalSwapMode::Draw2Pick1 {
         deltas.push(SoloRulebookDelta::new(
             "goal-swap-mode",
-            format!("{:?}", mp.goal_swap_mode),
-            "Crossroads3",
+            format!("{:?}", mp.goal_swap),
+            "Draw2Pick1",
         ));
     }
     if mp.greed_reinvention {
@@ -494,63 +360,39 @@ fn collect_common_deltas(
             "false (no Goal reinvention on Greed)",
         ));
     }
-    if mp.command_mode != CommandMode::Canonical {
+    if mp.command != CommandMode::Canon5 {
         deltas.push(SoloRulebookDelta::new(
             "command-mode",
-            format!("{:?}", mp.command_mode),
-            "Canonical",
+            format!("{:?}", mp.command),
+            "Canon5",
         ));
     }
-    if mp.command_steps != 5 {
+    if mp.stealth != StealthMode::WhiteOnly {
         deltas.push(SoloRulebookDelta::new(
-            "command-steps",
-            format!("{}", mp.command_steps),
-            "5",
+            "stealth-mode",
+            format!("{:?}", mp.stealth),
+            "WhiteOnly",
         ));
     }
-    append_unsupported_mp_variants(mp, deltas);
-}
-
-fn append_unsupported_mp_variants(mp: &RulesetConfig, deltas: &mut Vec<SoloRulebookDelta>) {
-    if mp.chapters_mode != ChaptersMode::Off {
+    if mp.charm != CharmMode::FlipOnly {
+        deltas.push(SoloRulebookDelta::new(
+            "charm-mode",
+            format!("{:?}", mp.charm),
+            "FlipOnly",
+        ));
+    }
+    if mp.chapters != ChaptersMode::Off {
         deltas.push(SoloRulebookDelta::new(
             "chapters-mode",
-            format!("{:?}", mp.chapters_mode),
+            format!("{:?}", mp.chapters),
             "Off",
         ));
     }
-    if mp.side_hustle_mode != SideHustleMode::Off {
+    if mp.side_hustle != SideHustleMode::Off {
         deltas.push(SoloRulebookDelta::new(
             "side-hustle-mode",
-            format!("{:?}", mp.side_hustle_mode),
+            format!("{:?}", mp.side_hustle),
             "Off",
-        ));
-    }
-    if mp.last_lap_finale {
-        deltas.push(SoloRulebookDelta::new("last-lap-finale", "true", "false"));
-    }
-    if mp.mid_stride_play {
-        deltas.push(SoloRulebookDelta::new("mid-stride-play", "true", "false"));
-    }
-    if mp.market_mode != MarketMode::BlindDeck {
-        deltas.push(SoloRulebookDelta::new(
-            "market-mode",
-            format!("{:?}", mp.market_mode),
-            "BlindDeck",
-        ));
-    }
-    if mp.creativity_mode != CreativityMode::BoardOnly {
-        deltas.push(SoloRulebookDelta::new(
-            "creativity-mode",
-            format!("{:?}", mp.creativity_mode),
-            "BoardOnly",
-        ));
-    }
-    if mp.faith_mode != FaithMode::OwnGoalOnly {
-        deltas.push(SoloRulebookDelta::new(
-            "faith-mode",
-            format!("{:?}", mp.faith_mode),
-            "OwnGoalOnly",
         ));
     }
 }

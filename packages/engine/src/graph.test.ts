@@ -184,9 +184,17 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
       board,
       cardsById,
       { cardKey: '0,0', worldEdge: 2, portal: 'outer' },
-      { allowRevisitCard: false },
+      { stealthMode: 'same-card-only' },
     );
-    expect(noRevisit.every((s) => !s.enteredCardKeys.includes('0,0'))).toBe(true);
+    expect(noRevisit.every((s) => s.dest.cardKey === '0,0')).toBe(true);
+
+    const localTeleport = getStealthShortcuts(
+      board,
+      cardsById,
+      { cardKey: '0,0', worldEdge: 2, portal: 'outer' },
+      { stealthMode: 'local-teleport' },
+    );
+    expect(localTeleport.length).toBeGreaterThan(noRevisit.length);
   });
 
   test('infinite playmat exposes 37 hexes, 18 rim U-turn loops (6 bold colors × 3), and 6 open corner voids', () => {
@@ -242,7 +250,7 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
     }
   });
 
-  test('connectivity modes validate cleanly via Rust WASM', () => {
+  test('connectivity validation works cleanly via Rust WASM', () => {
     const c1 = makeCard(1, ['east', 'west', 'wall', 'wall', 'wall', 'wall']);
     const c2 = makeCard(2, ['wall', 'wall', 'wall', 'east', 'west', 'wall']);
     const cardsById: Record<number, CardDef> = { 1: c1, 2: c2 };
@@ -251,12 +259,10 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
       '0,-1': { cardId: 2, coord: { q: 0, r: -1 }, rotation: 0, underStack: [] },
     };
 
-    expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'touched-only')).toBe(true);
-    expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'all-cards')).toBe(true);
-    expect(isBoardConnectivityValid(board, cardsById, ['0,-1'], 'single-component')).toBe(true);
+    expect(isBoardConnectivityValid(board, cardsById, ['0,-1'])).toBe(true);
   });
 
-  test('TS Play Mat rim geometry matches Rust WASM stepExplorer on every outer edge across all 4 rim modes', () => {
+  test('TS Play Mat rim geometry matches Rust WASM stepExplorer on every outer edge across full18 and half9 rim modes', () => {
     const allCoords = getCoordsWithinRadius(INFINITE_PLAYMAT_RADIUS);
     const forkCard = makeCard(1, ['fork', 'fork', 'fork', 'fork', 'fork', 'fork']);
     const cardsById: Record<number, CardDef> = { 1: forkCard };
@@ -268,7 +274,6 @@ describe('gray tile graph and explorer movement via Rust WASM', () => {
     const expectedCounts: readonly [PlaymatRimMode, number][] = [
       ['full18-loops', 18],
       ['half9-loops', 9],
-      ['six-loops', 6],
     ];
 
     for (const [mode, expectedLoopCount] of expectedCounts) {

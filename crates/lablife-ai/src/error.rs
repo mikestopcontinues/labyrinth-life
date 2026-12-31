@@ -7,11 +7,8 @@ pub enum AiError {
     #[error(transparent)]
     Nn(#[from] NnError),
 
-    #[error("Invalid model weights header {got:?} (expected LLNN or LAZ4)")]
+    #[error("Invalid model weights header {got:?} (expected LLNN)")]
     InvalidWeightsHeader { got: [u8; 4] },
-
-    #[error("LAZ4 dimension mismatch: file has {found}, expected {expected}")]
-    Laz4DimensionMismatch { expected: String, found: String },
 
     #[error("cannot SWA average 0 FastNet checkpoints")]
     EmptySwaBatch,

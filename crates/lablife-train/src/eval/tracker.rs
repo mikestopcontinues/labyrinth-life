@@ -3,10 +3,10 @@ use crate::selfplay::build_subset_deck;
 use anyhow::{Result, anyhow};
 use lablife_ai::mcts::{MctsConfig, MctsSession, SearchResult, SessionPrevMeta};
 use lablife_core::hash_seed;
-use lablife_rules::engine::{
-    apply_action, apply_action_mut, create_game, effective_team_score, get_legal_actions, team_id,
+use lablife_rules::engine::{apply_action, apply_action_mut, create_game, get_legal_actions};
+use lablife_rules::types::{
+    CardDef, GameAction, GameOverReason, GamePhase, GameState, Power, RulesetSpec,
 };
-use lablife_rules::types::{CardDef, GameAction, GamePhase, GameState, Power, RulesetConfig};
 use std::sync::Arc;
 
 pub(super) const MAX_ARENA_STEPS: usize = 3500;
@@ -23,7 +23,7 @@ pub(super) fn init_arena_game(
     label: &str,
     n: usize,
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     power_subset: Option<&[Power]>,
     cached_deck: Option<Arc<[CardDef]>>,
     g: usize,
@@ -43,7 +43,7 @@ pub(super) fn init_arena_game(
             .map(|sub| build_subset_deck(&seed, sub))
             .transpose()?,
     };
-    let state = create_game(&seed, n, target_points, ruleset.clone(), prebuilt)
+    let state = create_game(&seed, n, target_points, *ruleset, prebuilt)
         .map_err(|e| anyhow!("create arena game `{seed}`: {e}"))?;
     let seat_n = state.players.len();
     let rng = hash_seed(&format!("play:{seed}:g{g}"));
@@ -122,9 +122,8 @@ impl ArenaGameTracker {
     }
 
     #[inline]
-    pub(super) fn team_and_agent(&self, state: &GameState, actor: usize) -> (usize, usize) {
-        let team = team_id(state, actor as u8) as usize;
-        (team, (team + self.rot) % self.n)
+    pub(super) fn team_and_agent(&self, _state: &GameState, actor: usize) -> (usize, usize) {
+        (actor, (actor + self.rot) % self.n)
     }
 
     pub(super) fn record_search_result(
@@ -165,11 +164,7 @@ impl ArenaGameTracker {
             && self.midgame_preds.len() < 12
         {
             self.last_brier_turn = state.turn;
-            let pred = if state.is_twin_explorers {
-                sr.root_value[0] + sr.root_value[2]
-            } else {
-                sr.root_value[0]
-            };
+            let pred = sr.root_value[0];
             self.midgame_preds.push((team, pred));
         }
     }
@@ -184,14 +179,14 @@ impl ArenaGameTracker {
         if self.collect_full_telemetry {
             if let GamePhase::ChoosePower {
                 played_card_id,
-                ref luck_chain,
+                ref side_hustle_chain,
                 ..
             } = state.phase
             {
                 if let GameAction::ChoosePower { power } = action {
                     let ps = state.card(played_card_id).powers;
                     let other = if ps[0] == power { ps[1] } else { ps[0] };
-                    if luck_chain.is_none() {
+                    if side_hustle_chain.is_none() {
                         self.power_pair_wins[power.index()][other.index()] += 1;
                     }
                     self.last_choose_other_was_live =
@@ -226,9 +221,7 @@ impl ArenaGameTracker {
         }
 
         if self.collect_full_telemetry {
-            let cur_team_scs: Vec<i16> = (0..self.n)
-                .map(|i| effective_team_score(state, i as u8))
-                .collect();
+            let cur_team_scs: Vec<i16> = state.players.iter().map(|p| p.score).collect();
             if state.turn > self.last_recorded_turn {
                 self.last_recorded_turn = state.turn;
                 self.turn_scores_history
@@ -273,15 +266,13 @@ impl ArenaGameTracker {
             is_draw = false;
             let share = 1.0 / (winner_ids.len() as f32);
             for &wid in winner_ids {
-                let seat = team_id(state, wid) as usize;
+                let seat = wid as usize;
                 phys_wins[seat] += share;
                 wins[(seat + rot) % n] += share;
             }
         }
 
-        let final_team_scs: Vec<i16> = (0..n)
-            .map(|i| effective_team_score(state, i as u8))
-            .collect();
+        let final_team_scs: Vec<i16> = state.players.iter().map(|p| p.score).collect();
         let mut rank_scores = vec![0.0f32; n];
         if n > 1 {
             let mut scores_by_seat: Vec<(usize, i16, bool)> = final_team_scs
@@ -314,7 +305,7 @@ impl ArenaGameTracker {
         if self.turn_scores_history.len() >= 4 {
             let mid_i = self.turn_scores_history.len() / 2;
             let half_slice = &self.turn_scores_history[mid_i..];
-            let mp = state.ruleset.match_points.max(1);
+            let mp = lablife_core::MATCH_POINTS;
             let mut close_cnt = 0u32;
             for (_, scs) in half_slice {
                 let mut s_sorted = scs.clone();
@@ -366,7 +357,13 @@ impl ArenaGameTracker {
             rank_scores,
             norm_scores,
             turns: state.turn,
-            sd: state.telemetry.sudden_death_triggered,
+            sd: matches!(
+                state.phase,
+                GamePhase::GameOver {
+                    reason: GameOverReason::DrawExhausted,
+                    ..
+                }
+            ),
             is_draw,
             spread: (max_s - min_s) as f32,
             runner_up_margin,
@@ -402,6 +399,9 @@ impl ArenaGameTracker {
             brier_cnt,
             sanc_self: state.telemetry.sanctuary_self_uses,
             sanc_perim: state.telemetry.sanctuary_perimeter_uses,
+            sanc_card: state.telemetry.sanctuary_card_uses,
+            charm_peeks: state.telemetry.charm_peeks,
+            charm_swaps: state.telemetry.charm_swaps,
             void_swaps: state.telemetry.void_goal_swaps,
             void_keeps: state.telemetry.void_goal_keeps,
             voluntary_voids_live: state.telemetry.voluntary_voids_live_goal,

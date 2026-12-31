@@ -17,7 +17,7 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
   // 1. Open Playtest with 2 non-canonical tweaks from URL
   const seed = 'feedback-drawer-e2e';
   await page.goto(
-    `/play?seed=${seed}&players=2&seats=easy,easy&speed=fast&target=3&mk=open-3&ms=on`,
+    `/play?seed=${seed}&players=2&seats=easy,easy&speed=fast&target=3&bd=pm18&st=local-teleport`,
   );
 
   // 2. Toggle Active Rules diff drawer and verify exact tweaks appear
@@ -30,7 +30,8 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
   await expect(rulesDrawer).toBeVisible();
   await expect(rulesDrawer).toContainText('Changes vs Canonical');
   await expect(rulesDrawer).toContainText(seed);
-  await expect(rulesDrawer).toContainText('Enabled');
+  await expect(rulesDrawer).toContainText('Playmat (18 Loops)');
+  await expect(rulesDrawer).toContainText('Local Teleport');
   await page.keyboard.press('Escape');
   await expect(rulesDrawer).toBeHidden();
 
@@ -125,9 +126,7 @@ test('renders cleanly across phone (390x844) and tablet (768x1024) touch viewpor
   // Tablet viewport (768x1024) Settings reflow check
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.goto('/settings');
-  await expect(
-    page.getByRole('heading', { name: 'Advanced Settings & Rules Variations' }),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Advanced Settings & v13 Rules' })).toBeVisible();
   const settingsOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   );

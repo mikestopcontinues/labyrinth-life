@@ -9,8 +9,8 @@ pub use crate::wire_validate::{
     validate_nonzero_card_id, validate_rotation, validate_world_edge, wire_board_to_core,
     wire_cards_to_slice, wire_deck_to_map_and_slice,
 };
-pub use action::{WireExhaustionModeChoice, WireGameAction};
-pub use lablife_core::WireRulesetConfig;
+pub use action::{WireGameAction, WireSanctuaryTarget};
+pub use lablife_core::RulesetSpec;
 pub use state::{WireGamePhase, WireGameState, core_state_to_wire, wire_state_to_core};
 #[cfg(feature = "ts")]
 pub use ts_export::{WireGameEventTs, render_wasm_types_ts};
@@ -22,9 +22,9 @@ pub use view::{
 use crate::error::{WasmError, WasmResult};
 use lablife_core::{CardId, DeckCard, DeckGenerationConfig, EdgeIdx, Portal, TileLoop};
 use lablife_rules::types::{
-    ActiveMoveContext, AfterMove, AvatarAbility, CardDef, ExhaustionResume, ExplorerState, Facing,
-    GameOverReason, HexCoord, PendingPowerContext, PlacedCard, PlayerId, Power, PowerSourceKey,
-    TilePos,
+    ActiveMoveContext, AfterMove, CardDef, ExplorerState, Facing, GameOverReason, GoalPickResume,
+    GoalSwapResume, HexCoord, PendingPowerContext, PlacedCard, PlayerId, Power, PowerSourceKey,
+    TilePos, TurnResume,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +35,6 @@ pub type WireGameEvent = lablife_rules::GameEvent;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum WireGameOverReason {
     TargetReached,
-    SuddenDeathEnded,
     DrawExhausted,
     DeadlockTie,
 }
@@ -44,7 +43,6 @@ impl WireGameOverReason {
     pub(super) const fn from_core(r: GameOverReason) -> Self {
         match r {
             GameOverReason::TargetReached => Self::TargetReached,
-            GameOverReason::SuddenDeathEnded => Self::SuddenDeathEnded,
             GameOverReason::DrawExhausted => Self::DrawExhausted,
             GameOverReason::DeadlockTie => Self::DeadlockTie,
         }
@@ -53,7 +51,6 @@ impl WireGameOverReason {
     pub(super) const fn to_core(self) -> GameOverReason {
         match self {
             Self::TargetReached => GameOverReason::TargetReached,
-            Self::SuddenDeathEnded => GameOverReason::SuddenDeathEnded,
             Self::DrawExhausted => GameOverReason::DrawExhausted,
             Self::DeadlockTie => GameOverReason::DeadlockTie,
         }
@@ -276,10 +273,6 @@ pub struct WirePlayerConfig {
     pub color: String,
 }
 
-fn default_avatar_ability() -> AvatarAbility {
-    AvatarAbility::QuickStep
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -291,14 +284,10 @@ pub struct WirePlayerState {
     pub score: i16,
     pub goal_card_id: Option<CardId>,
     pub hand: Vec<CardId>,
+    #[serde(default)]
+    pub hand_known_by: Vec<u8>,
     pub explorer: Option<WireExplorerState>,
     pub last_score_change_turn: u32,
-    #[serde(default = "default_avatar_ability")]
-    pub avatar_ability: AvatarAbility,
-    #[serde(default)]
-    pub avatar_charges: u8,
-    #[serde(default)]
-    pub ward_until_turn: u32,
     #[serde(default)]
     pub sabotage_immune_until_turn: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,8 +295,11 @@ pub struct WirePlayerState {
     pub perimeter_shield_coord: Option<HexCoord>,
     #[serde(default)]
     pub perimeter_shield_until_turn: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub shielded_card_id: Option<CardId>,
     #[serde(default)]
-    pub perimeter_protects_inhabitants: bool,
+    pub card_shield_until_turn: u32,
     #[serde(default)]
     pub chapters_completed: u8,
 }
@@ -419,7 +411,6 @@ pub(super) fn format_source_key(src: PowerSourceKey) -> String {
         PowerSourceKey::Faith(id) => format!("faith:{id}"),
         PowerSourceKey::Wit(c) => format!("wit:{}", coord_key(c)),
         PowerSourceKey::Lust(id) => format!("lust:{id}"),
-        PowerSourceKey::Luck(id) => format!("luck:{id}"),
     }
 }
 
@@ -436,10 +427,6 @@ pub(super) fn parse_source_key(s: &str) -> WasmResult<PowerSourceKey> {
         Ok(PowerSourceKey::Wit(parse_coord_key(rest)?))
     } else if let Some(rest) = s.strip_prefix("lust:") {
         Ok(PowerSourceKey::Lust(rest.parse().map_err(|_| {
-            WasmError::Validation(format!("bad source {s}"))
-        })?))
-    } else if let Some(rest) = s.strip_prefix("luck:") {
-        Ok(PowerSourceKey::Luck(rest.parse().map_err(|_| {
             WasmError::Validation(format!("bad source {s}"))
         })?))
     } else {
@@ -503,7 +490,7 @@ impl WirePendingPowerContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub enum WireExhaustionResume {
+pub enum WireTurnResume {
     EndTurn,
     AfterPlayMove,
     #[serde(rename_all = "camelCase")]
@@ -513,12 +500,6 @@ pub enum WireExhaustionResume {
     #[serde(rename_all = "camelCase")]
     GreedBonus {
         greed_depth: u8,
-    },
-    #[serde(rename_all = "camelCase")]
-    VoidGoal {
-        player_id: PlayerId,
-        #[serde(rename = "move")]
-        mv: WireActiveMoveContext,
     },
     #[serde(rename_all = "camelCase")]
     LuckDraw {
@@ -531,54 +512,111 @@ pub enum WireExhaustionResume {
     },
 }
 
-impl WireExhaustionResume {
-    pub fn from_core(r: ExhaustionResume) -> Self {
+impl WireTurnResume {
+    pub const fn from_core(r: TurnResume) -> Self {
         match r {
-            ExhaustionResume::EndTurn => Self::EndTurn,
-            ExhaustionResume::AfterPlayMove => Self::AfterPlayMove,
-            ExhaustionResume::GreedFirstDraw { greed_depth } => {
-                Self::GreedFirstDraw { greed_depth }
-            }
-            ExhaustionResume::GreedBonus { greed_depth } => Self::GreedBonus { greed_depth },
-            ExhaustionResume::VoidGoal { player_id, mv } => Self::VoidGoal {
-                player_id,
-                mv: WireActiveMoveContext::from_core(mv),
-            },
-            ExhaustionResume::LuckDraw {
+            TurnResume::EndTurn => Self::EndTurn,
+            TurnResume::AfterPlayMove => Self::AfterPlayMove,
+            TurnResume::GreedFirstDraw { greed_depth } => Self::GreedFirstDraw { greed_depth },
+            TurnResume::GreedBonus { greed_depth } => Self::GreedBonus { greed_depth },
+            TurnResume::LuckDraw {
                 remaining,
                 is_greed_bonus,
             } => Self::LuckDraw {
                 remaining,
                 is_greed_bonus,
             },
-            ExhaustionResume::PhilosophyDraw { is_greed_bonus } => {
+            TurnResume::PhilosophyDraw { is_greed_bonus } => {
                 Self::PhilosophyDraw { is_greed_bonus }
             }
         }
     }
 
-    pub fn to_core(&self) -> WasmResult<ExhaustionResume> {
-        Ok(match self {
-            Self::EndTurn => ExhaustionResume::EndTurn,
-            Self::AfterPlayMove => ExhaustionResume::AfterPlayMove,
-            Self::GreedFirstDraw { greed_depth } => ExhaustionResume::GreedFirstDraw {
-                greed_depth: *greed_depth,
-            },
-            Self::GreedBonus { greed_depth } => ExhaustionResume::GreedBonus {
-                greed_depth: *greed_depth,
-            },
-            Self::VoidGoal { player_id, mv } => ExhaustionResume::VoidGoal {
-                player_id: *player_id,
-                mv: mv.to_core()?,
-            },
+    pub const fn to_core(&self) -> TurnResume {
+        match *self {
+            Self::EndTurn => TurnResume::EndTurn,
+            Self::AfterPlayMove => TurnResume::AfterPlayMove,
+            Self::GreedFirstDraw { greed_depth } => TurnResume::GreedFirstDraw { greed_depth },
+            Self::GreedBonus { greed_depth } => TurnResume::GreedBonus { greed_depth },
             Self::LuckDraw {
                 remaining,
                 is_greed_bonus,
-            } => ExhaustionResume::LuckDraw {
-                remaining: *remaining,
+            } => TurnResume::LuckDraw {
+                remaining,
+                is_greed_bonus,
+            },
+            Self::PhilosophyDraw { is_greed_bonus } => {
+                TurnResume::PhilosophyDraw { is_greed_bonus }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum WireGoalSwapResume {
+    #[serde(rename_all = "camelCase")]
+    VoidMove {
+        #[serde(rename = "move")]
+        mv: WireActiveMoveContext,
+    },
+    ChapterPivot,
+    #[serde(rename_all = "camelCase")]
+    Philosophy {
+        is_greed_bonus: bool,
+    },
+}
+
+impl WireGoalSwapResume {
+    pub fn from_core(r: GoalSwapResume) -> Self {
+        match r {
+            GoalSwapResume::VoidMove { mv } => Self::VoidMove {
+                mv: WireActiveMoveContext::from_core(mv),
+            },
+            GoalSwapResume::ChapterPivot => Self::ChapterPivot,
+            GoalSwapResume::Philosophy { is_greed_bonus } => Self::Philosophy { is_greed_bonus },
+        }
+    }
+
+    pub fn to_core(&self) -> WasmResult<GoalSwapResume> {
+        Ok(match self {
+            Self::VoidMove { mv } => GoalSwapResume::VoidMove { mv: mv.to_core()? },
+            Self::ChapterPivot => GoalSwapResume::ChapterPivot,
+            Self::Philosophy { is_greed_bonus } => GoalSwapResume::Philosophy {
                 is_greed_bonus: *is_greed_bonus,
             },
-            Self::PhilosophyDraw { is_greed_bonus } => ExhaustionResume::PhilosophyDraw {
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum WireGoalPickResume {
+    #[serde(rename_all = "camelCase")]
+    VoidMove {
+        #[serde(rename = "move")]
+        mv: WireActiveMoveContext,
+    },
+    #[serde(rename_all = "camelCase")]
+    Philosophy { is_greed_bonus: bool },
+}
+
+impl WireGoalPickResume {
+    pub fn from_core(r: GoalPickResume) -> Self {
+        match r {
+            GoalPickResume::VoidMove { mv } => Self::VoidMove {
+                mv: WireActiveMoveContext::from_core(mv),
+            },
+            GoalPickResume::Philosophy { is_greed_bonus } => Self::Philosophy { is_greed_bonus },
+        }
+    }
+
+    pub fn to_core(&self) -> WasmResult<GoalPickResume> {
+        Ok(match self {
+            Self::VoidMove { mv } => GoalPickResume::VoidMove { mv: mv.to_core()? },
+            Self::Philosophy { is_greed_bonus } => GoalPickResume::Philosophy {
                 is_greed_bonus: *is_greed_bonus,
             },
         })

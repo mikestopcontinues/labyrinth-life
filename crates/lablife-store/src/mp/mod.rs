@@ -8,10 +8,18 @@ pub use reader::SweepSqliteReader;
 pub use writer::SweepSqliteWriter;
 
 use crate::error::{StoreError, StoreResult};
-use lablife_core::{FNV1A_64_OFFSET, fnv1a_64_bytes, fnv1a_64_mix as fnv_mix_u64};
+use lablife_core::{
+    FNV1A_64_OFFSET, RULESET_SCHEMA_VERSION, fnv1a_64_bytes, fnv1a_64_mix as fnv_mix_u64,
+};
 
 /// Safe chunk size for dynamic SQLite `IN (?, ?, ...)` clauses (well below SQLite's bind limit).
 pub const IN_CLAUSE_CHUNK_SIZE: usize = 256;
+
+/// `meta` key recording the MP sweep SQLite schema version (`v13` / `RULESET_SCHEMA_VERSION = 4`).
+pub const MP_SWEEP_SCHEMA_META_KEY: &str = "schemaVersion";
+
+/// Canonical MP sweep SQLite schema version (mirrors `lablife_core::RULESET_SCHEMA_VERSION`).
+pub const MP_SWEEP_SCHEMA_VERSION: u32 = RULESET_SCHEMA_VERSION;
 
 #[derive(Debug, Clone)]
 pub struct SqliteConfigRow {
@@ -19,16 +27,19 @@ pub struct SqliteConfigRow {
     pub id: String,
     pub label: String,
     pub board: String,
-    pub turn_order: String,
-    pub hazards: String,
-    pub void_rule: String,
     pub hazard_move: String,
-    pub luck: String,
+    pub fresh_hex: String,
+    pub goal_swap: String,
     pub sanctuary_slot: String,
     pub sanctuary_mode: String,
-    pub know_how_override: String,
+    pub luck: String,
+    pub philosophy_mode: String,
     pub command: String,
-    pub deck_exhaustion: String,
+    pub stealth_mode: String,
+    pub charm_mode: String,
+    pub chapters_mode: String,
+    pub side_hustle_mode: String,
+    pub greed_reinvention: String,
     pub target_seg: String,
     pub source: &'static str,
     pub coherent: i32,

@@ -1,7 +1,6 @@
-import { createRuleset } from '@lablife/engine';
+import { CANONICAL_RULESET, createRuleset } from '@lablife/engine';
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import { ActiveRulesDrawer } from './ActiveRulesDrawer';
 
 const disposers: (() => void)[] = [];
@@ -24,7 +23,7 @@ afterEach(() => {
 });
 
 describe('ActiveRulesDrawer', () => {
-  it('shows Canonical empty state when zero overrides are active and closes cleanly', () => {
+  it('shows Canonical v13 empty state when zero overrides are active and closes cleanly', () => {
     const onClose = vi.fn();
     const host = mount(() => (
       <ActiveRulesDrawer
@@ -32,24 +31,25 @@ describe('ActiveRulesDrawer', () => {
         seed="canon-seed"
         targetPoints={18}
         playerCount={3}
-        ruleset={PLAYTEST_CANONICAL_RULESET}
-        activeRulesSummary="Canonical rules"
+        ruleset={CANONICAL_RULESET}
+        presetName="Canonical (Open Table)"
+        activeRulesSummary="Canonical v13 rules"
         settingsHref="/settings"
         onClose={onClose}
       />
     ));
 
-    expect(host.textContent).toContain('Matches Canonical baseline');
+    expect(host.textContent).toContain('Matches Canonical v13 baseline');
     expect(host.textContent).toContain('canon-seed');
+    expect(host.textContent).toContain('Canonical (Open Table)');
     host.querySelector<HTMLButtonElement>('button[aria-label="Close active rules"]')?.click();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('lists exact rule-by-rule diffs vs Canonical for custom rulesets', () => {
+  it('lists exact rule-by-rule diffs vs Canonical v13 for custom rulesets', () => {
     const custom = createRuleset({
-      ...PLAYTEST_CANONICAL_RULESET,
-      marketMode: 'open3',
-      midStridePlay: true,
+      board: 'pm18',
+      stealth: 'local-teleport',
     });
     const host = mount(() => (
       <ActiveRulesDrawer
@@ -58,15 +58,18 @@ describe('ActiveRulesDrawer', () => {
         targetPoints={20}
         playerCount={2}
         ruleset={custom}
-        activeRulesSummary="Canonical · 2 custom"
-        settingsHref="/settings?mk=open-3&ms=on"
+        presetName="Playmat 18 Loops (37 Hexes)"
+        activeRulesSummary="Playmat 18 Loops · 2 custom"
+        settingsHref="/settings?bd=pm18&st=local-teleport"
         onClose={vi.fn()}
       />
     ));
 
     expect(host.textContent).toContain('Changes vs Canonical');
-    expect(host.textContent).toContain('Enabled');
-    const link = host.querySelector<HTMLAnchorElement>('a[href="/settings?mk=open-3&ms=on"]');
+    expect(host.textContent).toContain('2');
+    const link = host.querySelector<HTMLAnchorElement>(
+      'a[href="/settings?bd=pm18&st=local-teleport"]',
+    );
     expect(link).not.toBeNull();
   });
 });

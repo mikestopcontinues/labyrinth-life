@@ -1,5 +1,5 @@
 use super::*;
-use lablife_rules::{RulesetConfig, engine::create_game};
+use lablife_rules::{RulesetSpec, engine::create_game};
 
 fn make_child_node(base: &lablife_rules::GameState, visits: u32, actor0_sum: f32) -> MctsNode {
     let mut node = MctsNode::new(base.clone());
@@ -10,14 +10,8 @@ fn make_child_node(base: &lablife_rules::GameState, visits: u32, actor0_sum: f32
 
 #[test]
 fn exact_clinched_checks_eliminated_children_against_adversarial_lead_floor() {
-    let state = create_game(
-        "gumbel-clinch-bound",
-        2,
-        7,
-        RulesetConfig::canonical(),
-        None,
-    )
-    .expect("valid canonical game");
+    let state = create_game("gumbel-clinch-bound", 2, 7, RulesetSpec::canonical(), None)
+        .expect("valid canonical game");
     let mut root = MctsNode::new(state.clone());
     root.children = vec![Some(1), Some(2), Some(3)];
 
@@ -114,7 +108,7 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         "gumbel-exact-stop-immediate",
         2,
         7,
-        RulesetConfig::canonical(),
+        RulesetSpec::canonical(),
         None,
     )
     .expect("valid canonical game");
@@ -206,7 +200,6 @@ fn exact_clinched_at_two_active_stops_immediately_without_solo_finalist_visits()
         &root_priors,
         &root_logits,
         &ego_v,
-        false,
         2,
         0.0,
         &mut rng,
@@ -234,7 +227,6 @@ fn build_gumbel_root_policy_handles_all_neg_inf_logits_without_nan() {
         &priors,
         &neg_inf_logits,
         &ego_v,
-        false,
         2,
         0.0,
         &mut rng,

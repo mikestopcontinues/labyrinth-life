@@ -21,7 +21,7 @@ export interface DialLadderProps {
   onHover?: (key: string | null) => void;
 }
 
-const V10_OPTIONAL_AXES = new Set<string>(['move_steps', ...OPTIONAL_SWEEP_AXIS_KEYS]);
+const V10_OPTIONAL_AXES = new Set<string>(OPTIONAL_SWEEP_AXIS_KEYS);
 
 export function DialLadder(props: DialLadderProps) {
   const higherIsBetter = createMemo(

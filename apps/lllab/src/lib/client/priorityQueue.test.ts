@@ -16,21 +16,20 @@ import { MAX_PENDING_PRIORITY, usePriorityGpuQueue } from './priorityQueue';
 
 const UNMEASURED_V10_AXES: ConfigAxes = {
   board: 'pm18',
-  turn_order: 'play-then-move',
-  hazards: 'all-three',
-  void_rule: 'optional-swap',
   hazard_move: 'ricochet',
-  luck: 'top-deck-power',
+  fresh_hex: 'once-per-turn',
+  goal_swap: 'draw2-pick1',
   sanctuary_slot: 'none',
   sanctuary_mode: 'none',
+  luck: 'draw2-keep3',
+  philosophy_mode: 'discard-blind-top',
   command: 'hijack3',
+  stealth_mode: 'local-teleport',
+  charm_mode: 'peek-and-swap',
+  chapters_mode: 'off',
+  side_hustle_mode: 'off',
+  greed_reinvention: 'on',
   rules_weight: 7,
-  know_how_override: undefined,
-  deck_exhaustion: undefined,
-  move_steps: '5',
-  power_use: 'optional',
-  fresh_hex: 'exclude-turn-start',
-  goal_swap: 'crossroads3',
 };
 
 function mockCellKey(players: number, target: number): string {

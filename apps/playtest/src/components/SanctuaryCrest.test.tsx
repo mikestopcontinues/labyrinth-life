@@ -1,9 +1,4 @@
-import {
-  CANONICAL_ONLINE_RULESET,
-  createGame,
-  PLAYER_COLORS,
-  type GameState,
-} from '@lablife/engine';
+import { CANONICAL_RULESET, createGame, PLAYER_COLORS, type GameState } from '@lablife/engine';
 import { render } from '@solidjs/web';
 import { flush } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,7 +21,7 @@ describe('SanctuaryCrest', () => {
         { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
         { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
     const state: GameState = {
       ...base,
@@ -40,7 +35,6 @@ describe('SanctuaryCrest', () => {
           ...base.players[0]!,
           perimeterShieldCoord: { q: 0, r: 0 },
           perimeterShieldUntilTurn: 5,
-          perimeterProtectsInhabitants: true,
         },
         base.players[1]!,
       ],

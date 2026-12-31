@@ -26,8 +26,8 @@ import {
 } from '~/ui';
 import {
   DELTA_OPTIONS,
+  HazardMoveSearchSchema,
   scrollToTargetCurves,
-  TurnSearchSchema,
 } from './rules/rulesLandscapeHelpers';
 import { TopTradeoffsPlate } from './rules/TopTradeoffsPlate';
 import { useRulesLandscapeState } from './rules/useRulesLandscapeState';
@@ -142,29 +142,25 @@ export default function RulesPage() {
               <option value="all">All boards</option>
               <option value="open">{formatAxisValue('board', 'open')}</option>
               <option value="pm18">{formatAxisValue('board', 'pm18')}</option>
-              <option value="pm9">{formatAxisValue('board', 'pm9')}</option>
             </Select>
             <Select
-              id="rules-turn-order-filter"
-              name="turnOrderFilter"
-              aria-label="Filter by turn order"
-              value={s.filter().turnOrderFilter}
+              id="rules-hazard-move-filter"
+              name="hazardMoveFilter"
+              aria-label="Filter by hazard movement"
+              value={s.filter().hazardMoveFilter}
               onChange={(e) => {
-                const parsed = v.safeParse(TurnSearchSchema, e.currentTarget.value);
+                const parsed = v.safeParse(HazardMoveSearchSchema, e.currentTarget.value);
                 if (parsed.success) {
                   s.setSearchParams(
-                    { turn: parsed.output === 'all' ? undefined : parsed.output },
+                    { hazardMove: parsed.output === 'all' ? undefined : parsed.output },
                     { replace: true, scroll: false },
                   );
                 }
               }}
             >
-              <option value="all">All turn orders</option>
-              <option value="choice">{formatAxisValue('turn_order', 'choice')}</option>
-              <option value="move-first">{formatAxisValue('turn_order', 'move-first')}</option>
-              <option value="play-then-move">
-                {formatAxisValue('turn_order', 'play-then-move')}
-              </option>
+              <option value="all">All hazard moves</option>
+              <option value="stop">{formatAxisValue('hazard_move', 'stop')}</option>
+              <option value="ricochet">{formatAxisValue('hazard_move', 'ricochet')}</option>
             </Select>
             <Select
               id="rules-min-n-filter"

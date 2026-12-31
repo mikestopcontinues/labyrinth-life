@@ -18,9 +18,9 @@ pub use io::{
     wal_checkpoint_truncate, write_json_atomic,
 };
 pub use mp::{
-    IN_CLAUSE_CHUNK_SIZE, MpTargetCurveRecord, PublishSummary, SqliteConfigRow,
-    SqliteConfigSummaryRow, SqliteSurrogateRow, SqliteTargetCurveRow, StoredSurrogateModel,
-    SweepSqliteReader, SweepSqliteWriter,
+    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, MpTargetCurveRecord,
+    PublishSummary, SqliteConfigRow, SqliteConfigSummaryRow, SqliteSurrogateRow,
+    SqliteTargetCurveRow, StoredSurrogateModel, SweepSqliteReader, SweepSqliteWriter,
 };
 pub use solo::{
     SoloAblationRow, SoloConfigRow, SoloDatasetConfigRow, SoloDatasetEvalRow, SoloDatasetSnapshot,

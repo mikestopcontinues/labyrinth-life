@@ -9,7 +9,7 @@ import type {
   PlacedCard,
   PlaymatRimMode,
   Portal,
-  RulesetConfig,
+  StealthMode,
   TilePos,
 } from './types';
 
@@ -36,7 +36,9 @@ export type StealthDestination = {
 };
 
 export type StealthShortcutOptions = {
-  readonly allowRevisitCard?: boolean;
+  readonly stealthMode?: StealthMode;
+  readonly playmatRadius?: number | null;
+  readonly playmatRimMode?: PlaymatRimMode;
 };
 
 export const tilePosKey = (pos: TilePos): string => `${pos.cardKey}:${pos.worldEdge}:${pos.portal}`;
@@ -73,7 +75,9 @@ export const getStealthShortcuts = (
     JSON.stringify(board),
     JSON.stringify(cardsById),
     JSON.stringify(startPos),
-    options.allowRevisitCard ?? true,
+    options.stealthMode !== undefined ? JSON.stringify(options.stealthMode) : undefined,
+    options.playmatRadius ?? -1,
+    options.playmatRimMode,
   );
   return parseWasmJson<StealthDestination[]>(raw);
 };
@@ -121,7 +125,6 @@ export const isBoardConnectivityValid = (
   board: Readonly<Record<CoordKey, PlacedCard>>,
   cardsById: Readonly<Record<number, CardDef>>,
   touchedKeys: readonly CoordKey[],
-  mode: RulesetConfig['connectivityMode'],
   playmatRadius: number | null = null,
   playmatRimMode?: PlaymatRimMode,
 ): boolean =>
@@ -129,7 +132,6 @@ export const isBoardConnectivityValid = (
     JSON.stringify(board),
     JSON.stringify(cardsById),
     JSON.stringify(touchedKeys),
-    JSON.stringify(mode),
     playmatRadius ?? -1,
     playmatRimMode,
   );

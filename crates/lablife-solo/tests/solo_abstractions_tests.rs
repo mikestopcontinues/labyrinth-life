@@ -1,13 +1,12 @@
 #![allow(clippy::expect_used)]
 
 use lablife_core::{
-    DeckGenerationConfig, RULESET_SCHEMA_VERSION, default_canonical_deck, hash_seed_64,
+    ChaptersMode, CharmMode, CommandMode, DeckGenerationConfig, DefenseSlot as MpDefenseSlot,
+    FreshHexMode, GoalSwapMode, HazardMoveMode, LuckMode, PhilosophyMode, Power,
+    RULESET_SCHEMA_VERSION, RulesetSpec, SanctuaryScope, SideHustleMode, StealthMode,
+    default_canonical_deck, hash_seed_64,
 };
-use lablife_rules::types::{
-    CardDef, ChaptersMode, CommandMode, CreativityMode, DevianceMode, FaithMode, FreshHexMode,
-    HazardMoveMode, HexCoord, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode, Power,
-    RulesetConfig, SanctuaryMode, SideHustleMode, VoidBehavior,
-};
+use lablife_rules::types::{CardDef, HexCoord};
 use lablife_solo::config::{
     BoardGeometry, CharmCommandTreatment, ClockCoupling, DefenseSlot, DualCadence, HunterMotion,
     HunterRelocation, OtherYouSynergy, PatronMotion, PatronScoring, RivalBoardMode,
@@ -289,24 +288,27 @@ fn solo_mode_preserves_crowned_encoder_slots() {
 
 #[test]
 fn ruleset_to_solo_adapter_deduplicates_tracks_all_axes_and_aligns_hints() {
-    // 1. Canonical Open table MP ruleset tracks hardcoded solo divergences.
-    let open_mp = RulesetConfig::canonical();
+    // 1. Canonical Open table MP ruleset tracks baked-in and diverging solo deltas.
+    let open_mp = RulesetSpec::canonical();
     let open_proj = RulesetToSoloAdapter::project_common(&open_mp);
     assert_unique_axes(&open_proj);
     assert_eq!(open_proj.common.board, BoardGeometry::OpenTable);
-    assert_eq!(open_proj.common.defense_slot, DefenseSlot::KnowHow);
-    assert_eq!(open_proj.common.luck_mode, SoloLuckMode::DiscardAndDraw);
+    assert_eq!(open_proj.common.defense_slot, DefenseSlot::Sanctuary);
+    assert_eq!(
+        open_proj.common.luck_mode,
+        SoloLuckMode::Draw2Keep3ReturnBottom
+    );
     assert_eq!(
         open_proj.common.turn_order,
-        lablife_solo::config::SoloTurnOrderMode::MoveThenPlay
+        lablife_solo::config::SoloTurnOrderMode::ChoicePerTurn
     );
     for expected in [
         "clock",
-        "void-behavior",
         "hand-size",
-        "optional-power",
         "fresh-hex-mode",
-        "goal-swap-mode",
+        "luck-mode",
+        "greed-reinvention",
+        "command-mode",
     ] {
         assert!(
             open_proj.has_delta(expected),
@@ -315,90 +317,69 @@ fn ruleset_to_solo_adapter_deduplicates_tracks_all_axes_and_aligns_hints() {
         );
     }
 
-    // 2. Diverging MP ruleset covering every Wave-A/B & hardcoded solo axis emits zero duplicate axes.
-    let mut rich_mp = RulesetConfig::infinite_playmat();
-    rich_mp.playmat_rim_mode = PlaymatRimMode::SixLoops;
-    rich_mp.board_radius_limit = Some(5);
-    rich_mp.know_how_mode = KnowHowMode::RemoveAndDraw;
-    rich_mp.deviance_mode = DevianceMode::Sanctuary;
-    rich_mp.sanctuary_mode = SanctuaryMode::SelfOnly;
-    rich_mp.luck_mode = LuckMode::Draw3Keep3;
-    rich_mp.luck_draw_count = 4;
-    rich_mp.greed_chain_limit = Some(0);
-    rich_mp.greed_reinvention = true;
-    rich_mp.hazard_move_mode = HazardMoveMode::Ricochet;
-    rich_mp.dead_end_penalty = -2;
-    rich_mp.command_mode = CommandMode::HijackScore;
-    rich_mp.command_steps = 4;
-    rich_mp.chapters_mode = ChaptersMode::Midlife50;
-    rich_mp.side_hustle_mode = SideHustleMode::LuckOnly;
-    rich_mp.last_lap_finale = true;
-    rich_mp.mid_stride_play = true;
-    rich_mp.market_mode = MarketMode::Open2;
-    rich_mp.creativity_mode = CreativityMode::BoardOrMarket;
-    rich_mp.faith_mode = FaithMode::TableGoalFallback;
-    rich_mp.disabled_powers_mask = Power::Charm.bit() | Power::Brawn.bit();
+    // 2. Diverging v4 MP ruleset covering every v13 axis emits zero duplicate axes.
+    let rich_mp = RulesetSpec {
+        board: lablife_core::BoardTopology::Playmat18,
+        hazard_move: HazardMoveMode::Ricochet,
+        fresh_hex: FreshHexMode::Off,
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        defense: MpDefenseSlot::Philosophy {
+            sanctuary: SanctuaryScope::CardOnly,
+            luck: LuckMode::Draw3Keep3,
+        },
+        command: CommandMode::Hijack3,
+        stealth: StealthMode::LocalTeleport,
+        charm: CharmMode::PeekAndSwap,
+        chapters: ChaptersMode::Midlife50,
+        side_hustle: SideHustleMode::LuckOnly,
+        greed_reinvention: true,
+    };
 
     let rich_proj = RulesetToSoloAdapter::project_common(&rich_mp);
     assert_unique_axes(&rich_proj);
-    assert_eq!(rich_proj.common.greed_chain_limit, None);
+    assert_eq!(rich_proj.common.board, BoardGeometry::PlaymatR3Pm18);
+    assert_eq!(rich_proj.common.defense_slot, DefenseSlot::Sanctuary);
     for axis in [
-        "charm-command",
-        "disabled-powers",
         "defense-slot",
-        "know-how-mode",
         "sanctuary-mode",
-        "board",
-        "greed-chain-limit",
         "luck-mode",
-        "luck-draw-count",
         "hazard-move-mode",
-        "hazards-scoring",
+        "fresh-hex-mode",
+        "goal-swap-mode",
         "greed-reinvention",
         "command-mode",
-        "command-steps",
+        "stealth-mode",
+        "charm-mode",
         "chapters-mode",
         "side-hustle-mode",
-        "last-lap-finale",
-        "mid-stride-play",
-        "market-mode",
-        "creativity-mode",
-        "faith-mode",
     ] {
         assert!(rich_proj.has_delta(axis), "missing axis '{axis}'");
     }
     let rich_for_pt =
         RulesetToSoloAdapter::project_for_config(&rich_mp, &SoloConfig::patron_tour_baseline());
     assert_unique_axes(&rich_for_pt);
+    assert!(rich_for_pt.has_delta("void-behavior"));
+    assert!(!rich_for_pt.has_delta("goal-swap-mode"));
 
-    // 3. PatronTour uses VoidBehavior::KeepGoal (not OptionalSwap) and omits goal-swap-mode delta.
-    let mut keep_goal_mp = RulesetConfig::canonical();
-    keep_goal_mp.void_behavior = VoidBehavior::KeepGoal;
-    let pt_keep = RulesetToSoloAdapter::project_for_config(
-        &keep_goal_mp,
-        &SoloConfig::patron_tour_baseline(),
+    // 3. Non-PatronTour configs compare goal-swap against Draw2Pick1 and never emit void-behavior delta.
+    let oy_proj = RulesetToSoloAdapter::project_for_config(
+        &RulesetSpec::canonical(),
+        &SoloConfig::other_you_baseline(),
     );
-    assert_unique_axes(&pt_keep);
-    assert!(!pt_keep.has_delta("void-behavior"));
-    assert!(!pt_keep.has_delta("goal-swap-mode"));
-    let oy_keep =
-        RulesetToSoloAdapter::project_for_config(&keep_goal_mp, &SoloConfig::other_you_baseline());
-    assert_unique_axes(&oy_keep);
-    assert!(oy_keep.has_delta("void-behavior"));
+    assert_unique_axes(&oy_proj);
+    assert!(!oy_proj.has_delta("void-behavior"));
+    assert!(!oy_proj.has_delta("goal-swap-mode"));
 
-    // 4. greed_chain_limit: Some(0) is rejected by SoloConfig::validate() and normalized by adapter.
+    // 4. greed_chain_limit: Some(0) is rejected by SoloConfig::validate(); apply_mp_common keeps ModeVerb.
     let mut bad_greed = SoloConfig::patron_tour_baseline();
     bad_greed.common.greed_chain_limit = Some(0);
     assert!(bad_greed.validate().is_err());
 
-    let mut zero_greed_mp = RulesetConfig::canonical();
-    zero_greed_mp.greed_chain_limit = Some(0);
     let adapted_uw = RulesetToSoloAdapter::apply_mp_common(
-        &zero_greed_mp,
+        &RulesetSpec::canonical(),
         &SoloConfig::usurpers_wake_baseline(),
     )
-    .expect("adapted off-board usurpers wake must normalize Some(0) and keep ModeVerb");
-    assert_eq!(adapted_uw.common.greed_chain_limit, None);
+    .expect("adapted off-board usurpers wake must keep ModeVerb");
     assert_eq!(
         adapted_uw.common.charm_command,
         CharmCommandTreatment::ModeVerb
@@ -407,25 +388,30 @@ fn ruleset_to_solo_adapter_deduplicates_tracks_all_axes_and_aligns_hints() {
     // 5. to_mp_ruleset_hint aligns all shared and hardcoded solo axes cleanly across all 4 modes.
     for (_, cfg, _) in golden_configs() {
         let hint = RulesetToSoloAdapter::to_mp_ruleset_hint(&cfg);
-        assert!(hint.optional_power);
-        assert_eq!(hint.fresh_hex_mode, FreshHexMode::OncePerTurn);
+        assert_eq!(hint.fresh_hex, FreshHexMode::OncePerTurn);
+        assert_eq!(hint.hazard_move, HazardMoveMode::Stop);
+        assert_eq!(hint.command, CommandMode::Canon5);
+        assert_eq!(hint.stealth, StealthMode::WhiteOnly);
+        assert_eq!(hint.charm, CharmMode::FlipOnly);
+        assert_eq!(hint.chapters, ChaptersMode::Off);
+        assert_eq!(hint.side_hustle, SideHustleMode::Off);
+        assert!(!hint.greed_reinvention);
+        if let Some(phil) = hint.philosophy_mode() {
+            assert_eq!(phil, PhilosophyMode::DiscardBlindTop);
+        }
         let proj = RulesetToSoloAdapter::project_for_config(&hint, &cfg);
         assert_unique_axes(&proj);
         for aligned in [
-            "optional-power",
             "fresh-hex-mode",
             "goal-swap-mode",
-            "void-behavior",
-            "hand-size",
-            "board",
-            "turn-order",
-            "luck-mode",
-            "defense-slot",
-            "greed-chain-limit",
             "hazard-move-mode",
-            "hazards-scoring",
             "command-mode",
-            "command-steps",
+            "stealth-mode",
+            "charm-mode",
+            "chapters-mode",
+            "side-hustle-mode",
+            "greed-reinvention",
+            "philosophy-mode",
         ] {
             assert!(
                 !proj.has_delta(aligned),
@@ -581,7 +567,7 @@ fn solo_replay_round_trips_through_serde_json_and_validates_envelope() {
         assert!(serde_json::from_value::<SoloReplay>(v2).is_err());
 
         let mut v3: serde_json::Value = serde_json::from_str(&json).expect("parse json value");
-        v3["mpRulesetHint"]["turn"]["optionalPower"] = serde_json::json!(false);
+        v3["mpRulesetHint"]["freshHex"] = serde_json::json!("off");
         assert!(serde_json::from_value::<SoloReplay>(v3).is_err());
 
         let mut v4: serde_json::Value = serde_json::from_str(&json).expect("parse json value");

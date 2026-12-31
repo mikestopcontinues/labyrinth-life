@@ -13,7 +13,7 @@ pub use frontier::{
     get_candidate_placement_coords, get_candidate_placement_coords_unsorted,
     get_candidate_placement_coords_unsorted_excluding,
 };
-pub use stealth::{StealthDestination, get_stealth_shortcuts};
+pub use stealth::{StealthDestination, get_stealth_destinations, get_stealth_shortcuts};
 
 use crate::hex::{
     ALL_EDGES, ccw_edge, cw_edge, get_playmat_rim_exit_with_spec, neighbor_coord, opposite_edge,

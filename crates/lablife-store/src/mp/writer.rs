@@ -1,6 +1,7 @@
 use super::{
-    IN_CLAUSE_CHUNK_SIZE, PublishSummary, SqliteConfigRow, SqliteSurrogateRow,
-    SqliteTargetCurveRow, hash_config_row, hash_curve_row, validate_snapshot_finite,
+    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, PublishSummary,
+    SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow, SweepSqliteReader, hash_config_row,
+    hash_curve_row, validate_snapshot_finite,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::io::{RunMetadata, wal_checkpoint_truncate};
@@ -41,6 +42,25 @@ impl SweepSqliteWriter {
             .connect_with(opts)
             .await?;
 
+        // Fail closed before creating or mutating any tables when opening a non-empty legacy DB
+        // (e.g., an unarchived `v12` 23-axis `mp-sweep.sqlite`).
+        let existing_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if existing_tables > 0 {
+            let mut conn = pool.acquire().await?;
+            if let Err(err) = SweepSqliteReader::verify_schema_version(&mut conn).await {
+                drop(conn);
+                pool.close().await;
+                return Err(StoreError::InvalidData(format!(
+                    "incompatible MP sweep DB at {}: {err}",
+                    db_path.display()
+                )));
+            }
+        }
+
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
@@ -72,16 +92,19 @@ impl SweepSqliteWriter {
                 id                    TEXT NOT NULL,
                 label                 TEXT NOT NULL,
                 board                 TEXT NOT NULL,
-                turn_order            TEXT NOT NULL,
-                hazards               TEXT NOT NULL,
-                void_rule             TEXT NOT NULL,
                 hazard_move           TEXT NOT NULL,
-                luck                  TEXT NOT NULL,
+                fresh_hex             TEXT NOT NULL,
+                goal_swap             TEXT NOT NULL,
                 sanctuary_slot        TEXT NOT NULL,
                 sanctuary_mode        TEXT NOT NULL,
-                know_how_override     TEXT NOT NULL,
+                luck                  TEXT NOT NULL,
+                philosophy_mode       TEXT NOT NULL,
                 command               TEXT NOT NULL,
-                deck_exhaustion       TEXT NOT NULL,
+                stealth_mode          TEXT NOT NULL,
+                charm_mode            TEXT NOT NULL,
+                chapters_mode         TEXT NOT NULL,
+                side_hustle_mode      TEXT NOT NULL,
+                greed_reinvention     TEXT NOT NULL,
                 target_seg            TEXT NOT NULL,
                 source                TEXT NOT NULL,
                 coherent              INTEGER NOT NULL,
@@ -154,25 +177,6 @@ impl SweepSqliteWriter {
         .execute(&pool)
         .await?;
 
-        sqlx::query("DROP INDEX IF EXISTS idx_target_curves_cfg")
-            .execute(&pool)
-            .await?;
-
-        let existing_tc_cols: Vec<String> = sqlx::query("PRAGMA table_info(target_curves)")
-            .fetch_all(&pool)
-            .await?
-            .into_iter()
-            .filter_map(|r| r.try_get::<String, _>("name").ok())
-            .collect();
-        if !existing_tc_cols.is_empty()
-            && (!existing_tc_cols.iter().any(|c| c == "p95")
-                || !existing_tc_cols.iter().any(|c| c == "bgg_delta"))
-        {
-            sqlx::query("DROP TABLE target_curves")
-                .execute(&pool)
-                .await?;
-        }
-
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS target_curves (
                 config_key TEXT NOT NULL,
@@ -198,6 +202,15 @@ impl SweepSqliteWriter {
                 PRIMARY KEY (config_key, players, target)
             ) WITHOUT ROWID, STRICT",
         )
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO meta(key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(MP_SWEEP_SCHEMA_META_KEY)
+        .bind(MP_SWEEP_SCHEMA_VERSION.to_string())
         .execute(&pool)
         .await?;
 
@@ -278,6 +291,14 @@ impl SweepSqliteWriter {
         run_passive_checkpoint: bool,
     ) -> StoreResult<PublishSummary> {
         validate_snapshot_finite(configs, surrogates, target_curves)?;
+        let expected_schema = MP_SWEEP_SCHEMA_VERSION.to_string();
+        for (k, v) in meta {
+            if *k == MP_SWEEP_SCHEMA_META_KEY && *v != expected_schema {
+                return Err(StoreError::Validation(format!(
+                    "refusing to overwrite meta.{MP_SWEEP_SCHEMA_META_KEY} with '{v}' (expected '{expected_schema}')"
+                )));
+            }
+        }
         self.publish_seq += 1;
         let seq = self.publish_seq;
 
@@ -345,8 +366,10 @@ impl SweepSqliteWriter {
         for chunk in dirty_configs.chunks(200) {
             let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
                 "INSERT INTO configs(
-                    key, id, label, board, turn_order, hazards, void_rule, hazard_move, luck,
-                    sanctuary_slot, sanctuary_mode, know_how_override, command, deck_exhaustion, target_seg,
+                    key, id, label, board, hazard_move, fresh_hex, goal_swap,
+                    sanctuary_slot, sanctuary_mode, luck, philosophy_mode,
+                    command, stealth_mode, charm_mode, chapters_mode,
+                    side_hustle_mode, greed_reinvention, target_seg,
                     source, coherent, ok_all, joint_pareto_std, avg_n,
                     eb246, eb5, raw_ai, coalition, joint_score, joint_score_5p,
                     loss_pct, ded, teach_min, acq_score, batch_seq,
@@ -358,16 +381,19 @@ impl SweepSqliteWriter {
                     .push_bind(&c.id)
                     .push_bind(&c.label)
                     .push_bind(&c.board)
-                    .push_bind(&c.turn_order)
-                    .push_bind(&c.hazards)
-                    .push_bind(&c.void_rule)
                     .push_bind(&c.hazard_move)
-                    .push_bind(&c.luck)
+                    .push_bind(&c.fresh_hex)
+                    .push_bind(&c.goal_swap)
                     .push_bind(&c.sanctuary_slot)
                     .push_bind(&c.sanctuary_mode)
-                    .push_bind(&c.know_how_override)
+                    .push_bind(&c.luck)
+                    .push_bind(&c.philosophy_mode)
                     .push_bind(&c.command)
-                    .push_bind(&c.deck_exhaustion)
+                    .push_bind(&c.stealth_mode)
+                    .push_bind(&c.charm_mode)
+                    .push_bind(&c.chapters_mode)
+                    .push_bind(&c.side_hustle_mode)
+                    .push_bind(&c.greed_reinvention)
                     .push_bind(&c.target_seg)
                     .push_bind(c.source)
                     .push_bind(c.coherent)
@@ -535,6 +561,11 @@ impl SweepSqliteWriter {
                 .execute(&mut *tx)
                 .await?;
         }
+        sqlx::query(upsert_meta_sql)
+            .bind(MP_SWEEP_SCHEMA_META_KEY)
+            .bind(expected_schema)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(upsert_meta_sql)
             .bind("publishSeq")
             .bind(seq.to_string())

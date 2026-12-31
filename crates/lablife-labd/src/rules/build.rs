@@ -77,7 +77,7 @@ pub(crate) fn parse_and_rank_rules_rows(
 
     let frontier_keys = compute_pareto_frontier_keys_typed(&records);
     let mut pinned = frontier_keys.clone();
-    for board in ["open", "pm18", "pm9"] {
+    for board in ["open", "pm18"] {
         pinned.extend(compute_pareto_frontier_keys_typed(
             records.iter().filter(|r| r.axes.board == board),
         ));

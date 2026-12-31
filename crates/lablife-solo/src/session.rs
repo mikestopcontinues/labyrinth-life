@@ -97,9 +97,7 @@ impl SoloReplay {
                 self.target_points
             )));
         }
-        let expected_hint =
-            RulesetSpec::try_from_config(&RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config))
-                .map_err(|e| SoloError::InvalidReplay(e.to_string()))?;
+        let expected_hint = RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config);
         if self.mp_ruleset_hint != expected_hint {
             return Err(SoloError::InvalidReplay(
                 "mp_ruleset_hint does not match SoloConfig".into(),
@@ -210,9 +208,7 @@ impl SoloSession {
 
     /// Exports a self-contained, JSON-serializable `SoloReplay` reproducing this session bit-for-bit.
     pub fn to_replay(&self) -> Result<SoloReplay, SoloError> {
-        let mp_hint = RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config);
-        let spec = RulesetSpec::try_from_config(&mp_hint)
-            .map_err(|e| SoloError::InvalidReplay(e.to_string()))?;
+        let spec = RulesetToSoloAdapter::to_mp_ruleset_hint(&self.config);
         let replay = SoloReplay {
             ruleset_schema_version: RULESET_SCHEMA_VERSION,
             seed: self.seed.clone(),

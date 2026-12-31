@@ -243,7 +243,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       if (!active?.explorer) return [];
       return sess
         .getStealthShortcuts(active.explorer.pos, {
-          allowRevisitCard: s.ruleset.stealthAllowRevisitCard,
+          stealthMode: s.ruleset.stealth,
         })
         .map((sc) => ({
           pos: sc.dest,
@@ -334,8 +334,34 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
     const power = s.phase.pending.power;
 
     if (power === 'know-how') {
+      const sancAct = options
+        .legalActions()
+        .find(
+          (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
+            a.type === 'power-sanctuary' &&
+            a.target.kind === 'card' &&
+            a.target.cardId === s.board[key]?.cardId,
+        );
+      if (sancAct) {
+        options.dispatch(sancAct);
+        return;
+      }
       options.dispatch({ type: 'power-know-how', cardKey: key });
       return;
+    }
+    if (power === 'luck' || power === 'philosophy') {
+      const sancAct = options
+        .legalActions()
+        .find(
+          (a): a is Extract<GameAction, { type: 'power-sanctuary' }> =>
+            a.type === 'power-sanctuary' &&
+            a.target.kind === 'card' &&
+            a.target.cardId === s.board[key]?.cardId,
+        );
+      if (sancAct) {
+        options.dispatch(sancAct);
+        return;
+      }
     }
     if (power === 'logic') {
       setSelectedBoardKey1(key);
@@ -397,8 +423,9 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
       options.dispatch({ type: 'discard-hand-card', cardId });
       return;
     }
-    if (s.phase.kind === 'resolve-power' && s.phase.pending.power === 'philosophy') {
-      options.dispatch({ type: 'power-philosophy', newGoalCardId: cardId });
+    if (s.phase.kind === 'pick-goal-from-hand') {
+      if (s.phase.disallowCardId === cardId) return;
+      options.dispatch({ type: 'pick-goal-from-hand', cardId });
       return;
     }
     setSelectedHandCardId(cardId);

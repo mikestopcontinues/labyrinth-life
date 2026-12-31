@@ -1,4 +1,4 @@
-import { CANONICAL_ONLINE_RULESET, createGame, hexToPixel, type GameState } from '@lablife/engine';
+import { CANONICAL_RULESET, createGame, hexToPixel, type GameState } from '@lablife/engine';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@lablife/ui', () => import('@lablife/contract'));
@@ -42,7 +42,7 @@ describe('tileCorridorGeometry', () => {
         { name: 'P1', control: 'human', color: '#e05347' },
         { name: 'P2', control: 'easy', color: '#2d7dd2' },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
     const card = base.cardsById[1]!;
     const board: GameState['board'] = {

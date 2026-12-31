@@ -1,24 +1,16 @@
 use super::placement::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::powers::finish_after_power;
-use super::turn_flow::{finish_advance_turn, finish_or_trim_hand};
-use super::{
-    is_command_penalty_shielded, is_player_warded, move_scorer_id, shares_power_with_goal,
-};
+use super::turn_flow::finish_or_trim_hand;
+use super::{move_scorer_id, shares_power_with_goal};
 use crate::graph::{HexFootprint, StepOutcome, step_explorer};
 use crate::types::{
-    ActiveMoveContext, AfterMove, ExhaustionResume, ExplorerState, FreshHexMode, GameOverReason,
-    GamePhase, GameState, HazardMoveMode, HexCoord, OverdriveMode, PlayerId, PlayerState,
-    STEPS_PER_MOVE,
+    ActiveMoveContext, AfterMove, ExplorerState, FreshHexMode, GameOverReason, GamePhase,
+    GameState, HazardMoveMode, HexCoord, MATCH_POINTS, MISMATCH_POINTS, PlayerId, PlayerState,
+    STEPS_PER_MOVE, TurnResume,
 };
 
-pub(super) fn adjust_score(
-    player: &mut PlayerState,
-    delta: i16,
-    turn: u32,
-    allow_negative: bool,
-) -> i16 {
-    let raw = player.score.saturating_add(delta);
-    let next = if allow_negative { raw } else { raw.max(0) };
+pub(super) fn adjust_score(player: &mut PlayerState, delta: i16, turn: u32) -> i16 {
+    let next = player.score.saturating_add(delta).max(0);
     let applied = next.saturating_sub(player.score);
     player.score = next;
     if applied != 0 {
@@ -27,61 +19,36 @@ pub(super) fn adjust_score(
     applied
 }
 
-/// Applies a raw score delta to `scorer_id` with Ward / Command-PositionalOnly negative-delta
-/// shielding, turn telemetry accounting, and (when `count_move_gain` is true) positive-gain
-/// telemetry + Chapter milestone pivot marking.
-pub(super) fn apply_shielded_score_delta(
+pub(super) fn apply_score_delta(
     state: &mut GameState,
     scorer_id: PlayerId,
-    target_player_id: PlayerId,
     raw_delta: i16,
     count_move_gain: bool,
 ) -> i16 {
-    let delta = if (is_player_warded(state, scorer_id)
-        || is_command_penalty_shielded(state, target_player_id))
-        && raw_delta < 0
-    {
-        0
-    } else {
-        raw_delta
-    };
     if scorer_id == state.active_player_index {
-        state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(delta);
-        if count_move_gain && delta > 0 {
+        state.turn_raw_score_delta = state.turn_raw_score_delta.saturating_add(raw_delta);
+        if count_move_gain && raw_delta > 0 {
             state.turn_scored_positive = true;
             state.telemetry.self_move_gain_pts = state
                 .telemetry
                 .self_move_gain_pts
-                .saturating_add(u32::from(delta.unsigned_abs()));
+                .saturating_add(u32::from(raw_delta.unsigned_abs()));
         }
-    } else if delta < 0 {
+    } else if raw_delta < 0 {
         state.telemetry.command_damage_pts = state
             .telemetry
             .command_damage_pts
-            .saturating_add(u32::from(delta.unsigned_abs()));
+            .saturating_add(u32::from(raw_delta.unsigned_abs()));
     }
-    let allow_neg = state.ruleset.allow_negative_scores;
     let turn = state.turn;
-    adjust_score(
-        &mut state.players[scorer_id as usize],
-        delta,
-        turn,
-        allow_neg,
-    );
-    if count_move_gain && delta > 0 {
+    adjust_score(&mut state.players[scorer_id as usize], raw_delta, turn);
+    if count_move_gain && raw_delta > 0 {
         super::chapters::mark_pending_chapter_pivot(state, scorer_id);
     }
-    delta
+    raw_delta
 }
 
-/// Scores entering `coord` for `scorer_id` (matching Goal powers against `FreshHex` rules, else
-/// `mismatch_points`) and applies the shielded delta with move-gain telemetry and chapter pivots.
-pub(super) fn score_entered_card(
-    state: &mut GameState,
-    scorer_id: PlayerId,
-    target_player_id: PlayerId,
-    coord: HexCoord,
-) {
+pub(super) fn score_entered_card(state: &mut GameState, scorer_id: PlayerId, coord: HexCoord) {
     let Some(placed) = state.board.get(&coord) else {
         return;
     };
@@ -89,19 +56,19 @@ pub(super) fn score_entered_card(
     let matches =
         shares_power_with_goal(state, &state.players[scorer_id as usize], entered_card_id);
     let raw_delta = if matches {
-        if state.ruleset.fresh_hex_mode == FreshHexMode::Off {
-            state.effective_match_points()
+        if state.ruleset.fresh_hex == FreshHexMode::Off {
+            MATCH_POINTS
         } else if state.turn_scored_coords.contains(&(scorer_id, coord)) {
             state.telemetry.same_turn_rescore_blocked += 1;
             0
         } else {
             state.turn_scored_coords.push((scorer_id, coord));
-            state.effective_match_points()
+            MATCH_POINTS
         }
     } else {
-        state.ruleset.mismatch_points
+        MISMATCH_POINTS
     };
-    apply_shielded_score_delta(state, scorer_id, target_player_id, raw_delta, true);
+    apply_score_delta(state, scorer_id, raw_delta, true);
 }
 
 pub(super) fn record_completed_turn_telemetry(state: &mut GameState) {
@@ -128,52 +95,19 @@ pub(super) fn end_in_draw(state: &mut GameState, reason: GameOverReason) {
     };
 }
 
-pub(super) fn check_overdrive_victory(state: &mut GameState) -> bool {
-    if state.ruleset.overdrive_mode != OverdriveMode::LowerTargetByTwo
-        || !state.is_overdrive_active()
-        || matches!(state.phase, GamePhase::GameOver { .. })
-    {
-        return false;
-    }
-    let target = state.effective_target_points();
-    let active = state.active_player_index;
-    let mut best: Option<(i16, bool, PlayerId)> = None;
-    for p in &state.players {
-        let score = super::twin::effective_team_score(state, p.id);
-        if score < target || (p.id != active && !state.ruleset.command_can_win_on_other_turn) {
-            continue;
-        }
-        let cand = (score, p.id == active, p.id);
-        let better = best.is_none_or(|(bs, ba, bid)| {
-            cand.0 > bs || (cand.0 == bs && ((cand.1 && !ba) || (cand.1 == ba && cand.2 < bid)))
-        });
-        if better {
-            best = Some(cand);
-        }
-    }
-    best.is_some_and(|(_, _, winner)| check_victory_after_score(state, winner))
-}
-
 fn check_victory_inner(
     state: &mut GameState,
     player_id: PlayerId,
     record_turn_telemetry: bool,
 ) -> bool {
-    if super::twin::effective_team_score(state, player_id) < state.effective_target_points() {
-        return false;
-    }
-    if player_id != state.active_player_index && !state.ruleset.command_can_win_on_other_turn {
-        return false;
-    }
-    if state.ruleset.last_lap_finale {
-        state.final_round_triggered = true;
+    if state.players[player_id as usize].score < state.effective_target_points() {
         return false;
     }
     if record_turn_telemetry {
         record_completed_turn_telemetry(state);
     }
     state.phase = GamePhase::GameOver {
-        winner_ids: super::twin::winning_seats_for_seat(state, player_id),
+        winner_ids: vec![player_id],
         reason: GameOverReason::TargetReached,
     };
     true
@@ -197,7 +131,7 @@ pub(super) fn start_move_for_active_steps(state: &mut GameState, steps: u8, afte
     let active = state.active_player_index;
     state.telemetry.total_move_turns += 1;
     let mut init_scored = HexFootprint::new();
-    if state.ruleset.fresh_hex_mode != FreshHexMode::Off {
+    if state.ruleset.fresh_hex != FreshHexMode::Off {
         for &(pid, c) in &state.turn_scored_coords {
             if pid == active {
                 init_scored.record(c);
@@ -208,10 +142,7 @@ pub(super) fn start_move_for_active_steps(state: &mut GameState, steps: u8, afte
         .explorer
         .and_then(|ex| best_safe_full_path_delta(state, active, ex, steps, init_scored));
     state.move_start_had_safe_path = best_safe.is_some();
-    state.move_start_had_safe_neg_path = state.ruleset.dead_end_penalty == 0
-        && state.ruleset.mismatch_points < 0
-        && (state.players[active as usize].score > 0 || state.ruleset.allow_negative_scores)
-        && best_safe.is_some_and(|d| d < 0);
+    state.move_start_had_safe_neg_path = false;
     state.phase = GamePhase::Move(ActiveMoveContext {
         target_player_id: active,
         controller_player_id: active,
@@ -223,29 +154,16 @@ pub(super) fn start_move_for_active_steps(state: &mut GameState, steps: u8, afte
 pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
     state.move_start_had_safe_path = false;
     state.move_start_had_safe_neg_path = false;
-    if state.paused_move.is_none()
-        && !matches!(mv.after_move, AfterMove::FinishPower { .. })
-        && mv.controller_player_id == mv.target_player_id
-        && let Some(greed_depth) = state.deferred_greed_depth.take()
-    {
-        state.turn_moved = true;
-        // Player already drew 1 refill card when pausing mid-stride; draw the 1 Greed bonus card now.
-        super::market::enter_draft_market_or_draw(
-            state,
-            ExhaustionResume::GreedBonus { greed_depth },
-        );
-        return;
-    }
     match mv.after_move {
         AfterMove::PlayCard => {
             state.turn_moved = true;
             if state.turn_played_card {
-                finish_or_trim_hand(state, ExhaustionResume::EndTurn);
+                finish_or_trim_hand(state, TurnResume::EndTurn);
                 return;
             }
             let active_idx = state.active_player_index as usize;
             if state.players[active_idx].hand.is_empty() {
-                super::market::enter_draft_market_or_draw(state, ExhaustionResume::EndTurn);
+                super::turn_flow::draw_card_for_active(state, TurnResume::EndTurn);
                 return;
             }
             let hand = state.players[active_idx].hand.clone();
@@ -254,7 +172,7 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
                     end_in_draw(state, GameOverReason::DeadlockTie);
                     return;
                 }
-                super::market::enter_draft_market_or_draw(state, ExhaustionResume::EndTurn);
+                super::turn_flow::draw_card_for_active(state, TurnResume::EndTurn);
                 return;
             }
             state.phase = GamePhase::PlayCard {
@@ -268,28 +186,24 @@ pub(super) fn finish_move_phase(state: &mut GameState, mv: ActiveMoveContext) {
             greed_depth,
         } => {
             state.turn_moved = true;
-            super::phase_handlers::enter_choose_power_or_skip(
-                state,
+            state.phase = GamePhase::ChoosePower {
                 played_card_id,
                 is_greed_bonus,
                 greed_depth,
-            );
+                side_hustle_chain: None,
+            };
         }
         AfterMove::FinishPower { is_greed_bonus } => finish_after_power(state, is_greed_bonus),
         AfterMove::EndTurn => {
             state.turn_moved = true;
-            finish_or_trim_hand(state, ExhaustionResume::EndTurn);
+            finish_or_trim_hand(state, TurnResume::EndTurn);
         }
-        AfterMove::ChapterPivotEndTurn => finish_advance_turn(state),
+        AfterMove::ChapterPivotEndTurn => super::turn_flow::finish_advance_turn(state),
     }
 }
 
-pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext, is_void: bool) {
-    let should_ricochet = match state.ruleset.hazard_move_mode {
-        HazardMoveMode::StopOnHazard => false,
-        HazardMoveMode::Ricochet => true,
-        HazardMoveMode::RicochetWallsStopVoid => !is_void,
-    };
+pub(super) fn finish_hazard_step(state: &mut GameState, mv: ActiveMoveContext) {
+    let should_ricochet = state.ruleset.hazard_move == HazardMoveMode::Ricochet;
     if should_ricochet && mv.steps_remaining > 1 {
         state.phase = GamePhase::Move(ActiveMoveContext {
             steps_remaining: mv.steps_remaining - 1,
@@ -311,7 +225,7 @@ pub(super) fn finish_valid_step(
 
     let scorer_id = move_scorer_id(state, mv);
     if let Some(coord) = entered_coord {
-        score_entered_card(state, scorer_id, mv.target_player_id, coord);
+        score_entered_card(state, scorer_id, coord);
     }
 
     if check_victory_after_score(state, scorer_id) {
@@ -339,8 +253,8 @@ fn best_safe_full_path_delta(
         return Some(0);
     }
     let player = &state.players[player_id as usize];
-    let playmat = state.ruleset.effective_playmat_spec();
-    let fresh_hex = state.ruleset.fresh_hex_mode != FreshHexMode::Off;
+    let playmat = state.effective_playmat_spec();
+    let fresh_hex = state.ruleset.fresh_hex != FreshHexMode::Off;
     let step_gain = |entered: Option<HexCoord>, next_scored: &mut HexFootprint| -> i16 {
         entered.map_or(0, |c| {
             let Some(placed) = state.board.get(&c) else {
@@ -353,10 +267,10 @@ fn best_safe_full_path_delta(
                     if fresh_hex {
                         next_scored.record(c);
                     }
-                    state.effective_match_points()
+                    MATCH_POINTS
                 }
             } else {
-                state.ruleset.mismatch_points
+                MISMATCH_POINTS
             }
         })
     };

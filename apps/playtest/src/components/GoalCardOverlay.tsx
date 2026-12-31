@@ -1,4 +1,5 @@
-import type { PlayerState, RulesetConfig } from '@lablife/engine';
+import type { RulesetSpec } from '@lablife/contract';
+import type { PlayerState } from '@lablife/engine';
 import {
   CardSvg,
   Dialog,
@@ -8,6 +9,7 @@ import {
   SeatDot,
 } from '@lablife/ui';
 import { X } from '@lucide/solid';
+import { For, Show } from 'solid-js';
 import type { TableCardView } from '../controllers/tableSessionAdapter';
 import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
 import styles from './GoalCardOverlay.module.css';
@@ -15,8 +17,9 @@ import styles from './GoalCardOverlay.module.css';
 export type GoalCardOverlayProps = {
   readonly player: PlayerState;
   readonly card: TableCardView;
+  readonly knownHandCards?: readonly TableCardView[];
   readonly targetPoints: number;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onClose: () => void;
@@ -84,6 +87,19 @@ export function GoalCardOverlay(props: GoalCardOverlayProps) {
           />
           <span>{power1Copy().blurb}</span>
         </div>
+        <Show when={(props.knownHandCards?.length ?? 0) > 0}>
+          <div class={styles.knownHandNote} data-known-hand-count={props.knownHandCards?.length}>
+            <strong>Known hand (peeked):</strong>{' '}
+            <For each={props.knownHandCards}>
+              {(kc, idx) => (
+                <span>
+                  {idx() > 0 ? ', ' : ''}
+                  {kc.roleName.replace(/\s+/g, ' ').trim()} ({kc.powers[0]}/{kc.powers[1]})
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
       </div>
     </Dialog>
   );

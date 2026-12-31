@@ -4,26 +4,25 @@ import { computeBoardWeightSplit, computeSweepStats, sweepConfigDraftEqual } fro
 
 const SMALL_VALID_CONFIG: SweepConfig = {
   schemaVersion: 1,
-  updatedAt: '2026-12-27T00:00:00Z',
+  updatedAt: '2026-12-31T00:00:00Z',
   updatedBy: 'test',
   axes: {
     board: ['open'],
-    turn_order: ['choice'],
-    hazards: ['physical-only'],
-    void_rule: ['optional-swap'],
     hazard_move: ['stop'],
-    luck: ['draw3-keep3'],
-    sanctuary_slot: ['none'],
-    sanctuary_mode: ['perim-only'],
-    know_how_override: ['remove-only'],
-    command: ['canon5'],
-    deck_exhaustion: ['reshuffle'],
-    move_steps: ['5'],
-    power_use: ['mandatory'],
     fresh_hex: ['off'],
-    goal_swap: ['blind-top'],
+    goal_swap: ['draw2-pick1'],
+    sanctuary_slot: ['none'],
+    sanctuary_mode: ['self-or-perim'],
+    luck: ['draw3-keep3'],
+    philosophy_mode: ['discard-blind-top'],
+    command: ['canon5'],
+    stealth_mode: ['white-only'],
+    charm_mode: ['flip-only'],
+    chapters_mode: ['off'],
+    side_hustle_mode: ['off'],
+    greed_reinvention: ['on'],
   },
-  targetRange: { min: 12, max: 28, coarseStep: 3 },
+  targetRange: { min: 12, max: 34, coarseStep: 3 },
   constraints: { requireCoherent: true },
   sampler: { maxCellN: 120, frontierAlpha: 0.55, openWeight: 0.8, batchGames: 1900 },
 };
@@ -34,20 +33,19 @@ describe('sweepStats validation, guardrails, board weights, and draft equality',
       ...SMALL_VALID_CONFIG,
       axes: {
         board: [],
-        turn_order: [],
-        hazards: [],
-        void_rule: [],
         hazard_move: [],
-        luck: [],
-        sanctuary_slot: [],
-        sanctuary_mode: [],
-        know_how_override: [],
-        command: [],
-        deck_exhaustion: [],
-        move_steps: [],
-        power_use: [],
         fresh_hex: [],
         goal_swap: [],
+        sanctuary_slot: [],
+        sanctuary_mode: [],
+        luck: [],
+        philosophy_mode: [],
+        command: [],
+        stealth_mode: [],
+        charm_mode: [],
+        chapters_mode: [],
+        side_hustle_mode: [],
+        greed_reinvention: [],
       },
       targetRange: { min: 2, max: 55, coarseStep: 3 },
     });
@@ -55,75 +53,34 @@ describe('sweepStats validation, guardrails, board weights, and draft equality',
     expect(emptyAxes.validationErrors).toEqual(
       expect.arrayContaining([
         'Select at least 1 board.',
-        'Select at least 1 turn structure.',
-        'Select at least 1 move-steps value.',
-        'Select at least 1 power-activation mode.',
-        'Select at least 1 hazard profile.',
-        'Select at least 1 Void goal rule.',
-        'Select at least 1 Fresh-hex scoring mode.',
         'Select at least 1 hazard movement rule.',
         'Select at least 1 Sanctuary slot.',
         'Select at least 1 Command rule.',
-        'Select at least 1 empty-deck rule.',
         'Minimum target must be an integer between 3 and 50.',
         'Maximum target must be an integer between 3 and 50.',
       ]),
     );
 
-    // Conditional validation errors when optional-swap / sanctuary / know-how / luck are active
+    // Conditional validation errors when sanctuary / luck / philosophy are active
     const conditionalErrors = computeSweepStats({
       ...SMALL_VALID_CONFIG,
       axes: {
         ...SMALL_VALID_CONFIG.axes,
-        void_rule: ['optional-swap'],
-        goal_swap: [],
-        sanctuary_slot: ['deviance'],
+        sanctuary_slot: ['know-how'],
         sanctuary_mode: [],
-        know_how_override: [],
-        luck: ['sanctuary'],
+        luck: [],
+        philosophy_mode: [],
       },
       targetRange: { min: 10.5, max: 20.5, coarseStep: 3 },
     });
     expect(conditionalErrors.validationErrors).toEqual(
       expect.arrayContaining([
-        'Select at least 1 Void goal swap mode when Optional goal swap is enabled.',
-        'Select at least 1 non-Sanctuary Luck rework.',
         'Select at least 1 Sanctuary scope when Sanctuary replaces a power.',
-        'Select at least 1 Know-How rule when Know-How remains in the deck.',
+        'Select at least 1 non-Sanctuary Luck variant.',
         'Minimum target must be an integer between 3 and 50.',
         'Maximum target must be an integer between 3 and 50.',
       ]),
     );
-  });
-
-  it('reports an error when all selected Hazard x Void x Market combinations are incoherent', () => {
-    const zeroPairsVoid = computeSweepStats({
-      ...SMALL_VALID_CONFIG,
-      axes: {
-        ...SMALL_VALID_CONFIG.axes,
-        hazards: ['canonical'],
-        void_rule: ['optional-swap'],
-      },
-      constraints: { requireCoherent: true },
-    });
-    expect(zeroPairsVoid.hazardVoidPairs).toBe(0);
-    expect(zeroPairsVoid.excludedIncoherentPairs).toBe(1);
-    expect(zeroPairsVoid.validationErrors).toContain(
-      'All selected Hazard × Void × Market combinations are incoherent. Enable Auto-replace, Draw-2-pick-1, or Blind Deck.',
-    );
-
-    const zeroPairsMarket = computeSweepStats({
-      ...SMALL_VALID_CONFIG,
-      axes: {
-        ...SMALL_VALID_CONFIG.axes,
-        void_rule: ['optional-swap'],
-        goal_swap: ['crossroads3'],
-        market_mode: ['open-3'],
-      },
-    });
-    expect(zeroPairsMarket.hazardVoidPairs).toBe(0);
-    expect(zeroPairsMarket.excludedIncoherentPairs).toBe(1);
-    expect(zeroPairsMarket.validationErrors.length).toBeGreaterThan(0);
   });
 
   it('defaults omitted optional axes and hits all 4 guardrail levels (ok, caution, heavy, massive)', () => {
@@ -131,65 +88,56 @@ describe('sweepStats validation, guardrails, board weights, and draft equality',
       ...SMALL_VALID_CONFIG,
       axes: {
         board: ['open'],
-        turn_order: ['choice'],
-        hazards: ['physical-only'],
-        void_rule: ['optional-swap'],
         hazard_move: ['stop'],
-        luck: ['draw3-keep3'],
         sanctuary_slot: ['none'],
-        sanctuary_mode: ['perim-only'],
-        know_how_override: ['remove-only'],
+        sanctuary_mode: ['self-or-perim'],
+        luck: ['draw3-keep3'],
         command: ['canon5'],
-        deck_exhaustion: ['reshuffle'],
       },
     });
     expect(omittedOptional.totalConfigs).toBe(1);
     expect(omittedOptional.guardrail).toBe('ok');
     expect(omittedOptional.validationErrors).toEqual([]);
 
-    // Build exact config counts across guardrail boundaries:
-    // Base factor with 2 boards x 3 turns x 2 hazMove x 3 luck x 4 sanctuary(deviance: 2 sm x 2 kh) x 3 cmd x 2 deck x 2 powerUse x 3 freshHex = 5184 -> caution (> 5000)
+    // Base factor: 2 bd × 2 hm × 2 fh × 3 gs × (4 sm × 3 lk × 2 ph = 24) × 3 cm × 3 ca = 5,184 -> caution (> 5,000)
     const cautionCfg: SweepConfig = {
       ...SMALL_VALID_CONFIG,
       axes: {
         ...SMALL_VALID_CONFIG.axes,
-        board: ['open', 'pm9'],
-        turn_order: ['choice', 'move-first', 'play-then-move'],
+        board: ['open', 'pm18'],
         hazard_move: ['stop', 'ricochet'],
+        fresh_hex: ['off', 'once-per-turn'],
+        goal_swap: ['blind-top', 'draw2-pick1', 'draw1-pick-hand'],
+        sanctuary_slot: ['know-how'],
+        sanctuary_mode: ['self-or-perim', 'self-and-perim', 'card-only', 'self-or-card'],
         luck: ['draw3-keep3', 'draw2-keep3', 'replace-hand'],
-        sanctuary_slot: ['deviance'],
-        sanctuary_mode: ['perim-only', 'self-and-perim'],
-        know_how_override: ['remove-only', 'remove-and-draw'],
-        command: ['canon5', 'pos5', 'hijack3'],
-        deck_exhaustion: ['reshuffle', 'no-reshuffle-sd'],
-        power_use: ['mandatory', 'optional'],
-        fresh_hex: ['off', 'once-per-turn', 'exclude-turn-start'],
+        philosophy_mode: ['discard-blind-top', 'keep-goal-hand'],
+        command: ['canon5', 'canon3', 'hijack3'],
+        charm_mode: ['flip-only', 'peek-and-swap', 'flip-and-peek'],
       },
     };
     const cautionStats = computeSweepStats(cautionCfg);
     expect(cautionStats.totalConfigs).toBe(5_184);
     expect(cautionStats.guardrail).toBe('caution');
 
-    // Multiply by 3 boards + 2 chapters -> 5184 * 3 / 2 * 2 = 15,552 -> heavy (> 15,000, <= 30,000)
+    // Multiply by 3 chapters -> 15,552 -> heavy (> 15,000, <= 30,000)
     const heavyStats = computeSweepStats({
       ...cautionCfg,
       axes: {
         ...cautionCfg.axes,
-        board: ['open', 'pm18', 'pm9'],
-        chapters_mode: ['off', 'midlife-50'],
+        chapters_mode: ['off', 'midlife-50', 'late-twist-66'],
       },
     });
     expect(heavyStats.totalConfigs).toBe(15_552);
     expect(heavyStats.guardrail).toBe('heavy');
 
-    // Multiply by 2 last_lap_finale -> 31,104 -> massive (> 30,000)
+    // Multiply by 2 greed_reinvention -> 31,104 -> massive (> 30,000)
     const massiveStats = computeSweepStats({
       ...cautionCfg,
       axes: {
         ...cautionCfg.axes,
-        board: ['open', 'pm18', 'pm9'],
-        chapters_mode: ['off', 'midlife-50'],
-        last_lap_finale: ['off', 'on'],
+        chapters_mode: ['off', 'midlife-50', 'late-twist-66'],
+        greed_reinvention: ['off', 'on'],
       },
     });
     expect(massiveStats.totalConfigs).toBe(31_104);
@@ -198,28 +146,24 @@ describe('sweepStats validation, guardrails, board weights, and draft equality',
 
   it('computes board weight splits for empty, single, non-open, and mixed open+playmat selections', () => {
     expect(computeBoardWeightSplit([], 0.8)).toEqual([]);
-    expect(computeBoardWeightSplit(['pm9'], 0.8)).toEqual([{ board: 'pm9', pct: 100 }]);
+    expect(computeBoardWeightSplit(['pm18'], 0.8)).toEqual([{ board: 'pm18', pct: 100 }]);
     expect(computeBoardWeightSplit(['open'], 0.8)).toEqual([{ board: 'open', pct: 100 }]);
-    expect(computeBoardWeightSplit(['pm18', 'pm9'], 0.8)).toEqual([
-      { board: 'pm18', pct: 50 },
-      { board: 'pm9', pct: 50 },
-    ]);
-    expect(computeBoardWeightSplit(['open', 'pm9'], 0.75)).toEqual([
+    expect(computeBoardWeightSplit(['open', 'pm18'], 0.75)).toEqual([
       { board: 'open', pct: 75 },
-      { board: 'pm9', pct: 25 },
+      { board: 'pm18', pct: 25 },
     ]);
   });
 
   it('checks sweepConfigDraftEqual ignoring array order, metadata, and omitted default optionals', () => {
     const reordered: SweepConfig = {
       ...DEFAULT_SWEEP_CONFIG,
-      updatedAt: '2026-12-28T12:00:00Z',
+      updatedAt: '2026-12-31T12:00:00Z',
       updatedBy: 'another-user',
       axes: {
         ...DEFAULT_SWEEP_CONFIG.axes,
         board: [...DEFAULT_SWEEP_CONFIG.axes.board].toReversed(),
         luck: [...DEFAULT_SWEEP_CONFIG.axes.luck].toReversed(),
-        market_mode: [...(DEFAULT_SWEEP_CONFIG.axes.market_mode ?? [])].toReversed(),
+        stealth_mode: [...(DEFAULT_SWEEP_CONFIG.axes.stealth_mode ?? [])].toReversed(),
       },
     };
     expect(sweepConfigDraftEqual(DEFAULT_SWEEP_CONFIG, reordered)).toBe(true);
@@ -229,15 +173,14 @@ describe('sweepStats validation, guardrails, board weights, and draft equality',
       ...SMALL_VALID_CONFIG,
       axes: {
         ...SMALL_VALID_CONFIG.axes,
-        market_mode: ['blind-deck'],
+        fresh_hex: ['off'],
+        goal_swap: ['draw2-pick1'],
+        philosophy_mode: ['discard-blind-top'],
+        stealth_mode: ['white-only'],
+        charm_mode: ['flip-only'],
         chapters_mode: ['off'],
         side_hustle_mode: ['off'],
-        greed_reinvention: ['off'],
-        last_lap_finale: ['off'],
-        mid_stride_play: ['off'],
-        creativity_mode: ['board-only'],
-        faith_mode: ['own-goal-only'],
-        two_player_mode: ['standard'],
+        greed_reinvention: ['on'],
       },
     };
     expect(sweepConfigDraftEqual(SMALL_VALID_CONFIG, withExplicitDefaults)).toBe(true);

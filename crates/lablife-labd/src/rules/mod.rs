@@ -52,13 +52,20 @@ pub async fn load_rules_meta_header_cached(
     let Some(db_path) = safe_resolve(&cfg.data_dir, MP_SQLITE_FILENAME) else {
         return Ok(RulesMetaHeader::default());
     };
-    let Some((_, _, _, meta)) = cache
+    let Some((_, _, _, Some(meta))) = cache
         .pools
         .open_consistent(&db_path, 4, |cp| async move {
             let mut tx = cp.pool.begin().await?;
+            if let Err(err) = SweepSqliteReader::verify_schema_version(&mut tx).await {
+                tracing::warn!(
+                    error = %err,
+                    "MP sweep DB schema incompatible with v13; omitting header"
+                );
+                return Ok(None);
+            }
             let meta = read_sweep_meta_exec(&mut tx).await?;
             tx.commit().await?;
-            Ok(meta)
+            Ok(Some(meta))
         })
         .await?
     else {

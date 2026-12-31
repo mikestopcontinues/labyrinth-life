@@ -91,7 +91,7 @@ export function useRulesLandscapeState() {
       requireGatePass: requireGatePass(),
       maxDeadEndDodge: null,
       boardFilter: boardFilter(),
-      turnOrderFilter: searchParams.turn ?? 'all',
+      hazardMoveFilter: searchParams.hazardMove ?? 'all',
       minAvgN: Number.isFinite(parsedMinN) && parsedMinN > 0 ? parsedMinN : 0,
     };
   });
@@ -123,7 +123,7 @@ export function useRulesLandscapeState() {
     if (!k) return false;
     const isSqliteMp = data().sourceFile === 'mp-sweep.sqlite';
     const segs = k.split('|').length;
-    return index().byKey.has(k) || (isSqliteMp && segs === 25);
+    return index().byKey.has(k) || (isSqliteMp && segs === 15);
   }
 
   function onPopState() {
@@ -205,7 +205,7 @@ export function useRulesLandscapeState() {
           requireCoherent: f.requireCoherent,
           requireGatePass: f.requireGatePass,
           maxDeadEndDodge: f.maxDeadEndDodge,
-          turnOrderFilter: f.turnOrderFilter,
+          hazardMoveFilter: f.hazardMoveFilter,
           minAvgN: f.minAvgN,
         },
       });
@@ -557,7 +557,7 @@ export function useRulesLandscapeState() {
       epoch: searchParams.epoch,
       delta: searchParams.delta,
       board: searchParams.board,
-      turn: searchParams.turn,
+      hazardMove: searchParams.hazardMove,
       minN: searchParams.minN,
     });
   }

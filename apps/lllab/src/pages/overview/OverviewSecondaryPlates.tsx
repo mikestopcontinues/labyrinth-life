@@ -120,17 +120,17 @@ export function OverviewSecondaryPlates(props: OverviewSecondaryPlatesProps) {
                     </For>
                   </Cluster>
                 </DefinitionItem>
-                <DefinitionItem label="Turn Order">
+                <DefinitionItem label="Hazard Move">
                   <Cluster gap="xs">
-                    <For each={props.data.sweep.config.axes.turn_order}>
-                      {(t) => <Badge>{formatAxisValue('turn_order', t)}</Badge>}
+                    <For each={props.data.sweep.config.axes.hazard_move}>
+                      {(m) => <Badge>{formatAxisValue('hazard_move', m)}</Badge>}
                     </For>
                   </Cluster>
                 </DefinitionItem>
-                <DefinitionItem label="Hazards">
+                <DefinitionItem label="Sanctuary Slot">
                   <Cluster gap="xs">
-                    <For each={props.data.sweep.config.axes.hazards}>
-                      {(h) => <Badge>{formatCompactAxisValue('hazards', h)}</Badge>}
+                    <For each={props.data.sweep.config.axes.sanctuary_slot}>
+                      {(s) => <Badge>{formatCompactAxisValue('sanctuary_slot', s)}</Badge>}
                     </For>
                   </Cluster>
                 </DefinitionItem>

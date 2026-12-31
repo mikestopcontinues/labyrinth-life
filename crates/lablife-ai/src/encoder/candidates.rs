@@ -1,16 +1,11 @@
 use super::MAX_CANDIDATE_ACTIONS;
 use crate::heuristic::prune_candidate_indices;
 use lablife_rules::engine::{get_acting_player_index, get_legal_actions};
-use lablife_rules::types::{ConnectivityMode, GameAction, GamePhase, GameState};
+use lablife_rules::types::{GameAction, GamePhase, GameState};
 
 /// Deterministic, stratified high-recall candidate action selector (up to `MAX_CANDIDATE_ACTIONS = 64`).
 pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<GameAction> {
-    let raw_limit = if state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly {
-        360
-    } else {
-        120
-    };
-    let raw = get_legal_actions(state, raw_limit);
+    let raw = get_legal_actions(state, 360);
     if raw.len() <= MAX_CANDIDATE_ACTIONS {
         return raw;
     }
@@ -19,7 +14,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
     let mut det_rng = 0x9E37_79B9u32 ^ state.turn.wrapping_mul(0x85EB_CA6B);
 
     let mut selected = Vec::with_capacity(MAX_CANDIDATE_ACTIONS);
-    // Stack bitmask over `raw` indices (6 * 64 = 384 >= raw_limit = 360) — zero heap allocation!
     let mut seen_idx = [0u64; 6];
     let mark_idx = |seen: &mut [u64; 6], idx: usize| -> bool {
         let word = idx >> 6;
@@ -37,10 +31,12 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
     for (idx, &a) in raw.iter().enumerate() {
         if matches!(
             a,
-            GameAction::UseAvatarAbility
-                | GameAction::ChooseTurnOrder { .. }
+            GameAction::ChooseTurnOrder { .. }
                 | GameAction::GreedReinventGoal { .. }
-                | GameAction::PauseMoveToPlay
+                | GameAction::CharmSwapCards {
+                    own_card_id: None,
+                    target_card_id: None
+                }
         ) && mark_idx(&mut seen_idx, idx)
         {
             selected.push(a);
@@ -51,8 +47,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         state.phase,
         GamePhase::PlayCard { .. } | GamePhase::SetupPlace { .. }
     ) {
-        // `get_legal_actions` emits all placements for each hand card contiguously.
-        // Track contiguous ranges on the stack (up to 8 hand cards); fall back only if non-contiguous.
         let mut ranges = [(0u16, 0usize, 0usize); 8];
         let mut n_ranges = 0usize;
         let mut contiguous = true;
@@ -166,7 +160,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         }
     }
 
-    // Stack bitmask for CardId < 256 (standard deck is 1..=120)
     let mut seen_cards = [0u64; 4];
     let mut extra_seen_cards: Vec<lablife_core::CardId> = Vec::new();
     let mut mark_card = |cid: lablife_core::CardId| -> bool {
@@ -193,10 +186,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         | GameAction::PowerCreativity {
             hand_card_id: card_id,
             ..
-        }
-        | GameAction::PowerCreativityMarket {
-            hand_card_id: card_id,
-            ..
         } = a
         {
             mark_card(card_id);
@@ -209,10 +198,6 @@ pub fn get_candidate_actions(state: &GameState, _rng_state: &mut u32) -> Vec<Gam
         if let GameAction::PlayCard { card_id, .. }
         | GameAction::SetupPlace { card_id, .. }
         | GameAction::PowerCreativity {
-            hand_card_id: card_id,
-            ..
-        }
-        | GameAction::PowerCreativityMarket {
             hand_card_id: card_id,
             ..
         } = a

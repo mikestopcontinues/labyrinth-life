@@ -1,3 +1,4 @@
+use super::canaries::evaluate_canaries;
 use super::snapshot_bgg::run_stage4_and_stage5;
 use super::snapshot_mc::run_stage3_mc;
 use super::snapshot_plan::build_snapshot_plan;
@@ -254,6 +255,23 @@ pub(super) async fn compute_and_publish(
             "updatedAt": now_iso,
         });
 
+        let canary_report = evaluate_canaries(ctx.measured, ctx.mechanic_totals);
+        if !canary_report.healthy {
+            let first_msg = canary_report
+                .alerts
+                .first()
+                .map_or("unknown", |a| a.message.as_str());
+            eprintln!(
+                "[iter {}] WARNING: canary alert (non_finite={} fizzle={} dead={} skew={} stall={}): {first_msg}",
+                ctx.iteration,
+                canary_report.non_finite_count,
+                canary_report.high_fizzle_count,
+                canary_report.dead_mechanic_count,
+                canary_report.high_seat_skew_count,
+                canary_report.high_stall_count,
+            );
+        }
+
         let sweep_status = serde_json::json!({
             "status": if ctx.status == "seeding" { "running" } else { ctx.status },
             "configUpdatedAt": ctx.sweep_cfg.updated_at,
@@ -268,6 +286,7 @@ pub(super) async fn compute_and_publish(
             "gamesPerSec": round_n(ctx.last_games_per_sec, 100.0),
             "lastBatchSummary": ctx.last_batch_summary,
             "warning": ctx.last_config_warning,
+            "canaries": canary_report,
             "updatedAt": now_iso,
         });
 
@@ -388,7 +407,14 @@ pub(super) async fn compute_and_publish(
         let canonical_meta_cfg = ctx.space.canonical_sweep_config_for_meta();
         let manifest_info = lookup_manifest_model_info(&ctx.cfg.checkpoint);
         let mut meta_entries: Vec<(&str, String)> = vec![
-            ("schemaVersion", "3".to_owned()),
+            (
+                "schemaVersion",
+                lablife_store::mp::MP_SWEEP_SCHEMA_VERSION.to_string(),
+            ),
+            (
+                "projectionVersion",
+                lablife_audience::PROJECTION_VERSION.to_owned(),
+            ),
             ("epoch", "mp-bayesian".to_owned()),
             ("model", ctx.cfg.model_label.clone()),
             ("encoder_hash", lablife_ai::encoder::MP_ENCODER_HASH.to_string()),
@@ -495,7 +521,7 @@ pub(super) async fn compute_and_publish(
     let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
     let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
-        "[iter {}] RUST sqlite publish #{seq} ({}, {}, pool={pool_len}, rows={}, dirty={}/{}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{} PM9:{}) | games={} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
+        "[iter {}] RUST sqlite publish #{seq} ({}, {}, pool={pool_len}, rows={}, dirty={}/{}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{}) | games={} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
         ctx.iteration,
         ctx.status,
         if is_lazy_mode { "LAZY" } else { "EXACT" },
@@ -505,7 +531,6 @@ pub(super) async fn compute_and_publish(
         surrogate_rows.len(),
         measured_by_board[&BoardId::Open],
         measured_by_board[&BoardId::Pm18],
-        measured_by_board[&BoardId::Pm9],
         ctx.total_games,
         headline_board.label(),
         best_j_ci90[0],

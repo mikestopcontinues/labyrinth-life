@@ -16,17 +16,18 @@ import {
 import { DEFAULT_SWEEP_CONFIG } from './sweep';
 
 describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
-  it('validates a 25-segment RulesPayload with Wave-A/B axes, bayesianRun, targetPosteriors, and surrogate N=0 row', () => {
+  it('validates a 15-segment RulesPayload with 14 v13 axes, bayesianRun, targetPosteriors, and surrogate N=0 row', () => {
     const sampleSurrogateId = 'surrogate-sample-1';
+    const topKey =
+      'open|stop|once-per-turn|draw2-pick1|know-how|self-or-perim|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|three-act-33-66|luck-only|on|opt';
     const sampleRules = {
       ready: true,
       epoch: 'mp' as const,
       availableEpochs: ['mp' as const],
-      generatedAt: '2026-12-27T09:00:00.000Z',
-      model: 'alphazero-generalist-v12.llnn',
+      generatedAt: '2026-12-31T09:00:00.000Z',
+      model: 'alphazero-generalist-v13.llnn',
       sourceFile: 'mp-sweep.sqlite',
-      topPeakKey:
-        'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+      topPeakKey: topKey,
       activeSweepConfig: DEFAULT_SWEEP_CONFIG,
       bayesianRun: {
         status: 'running' as const,
@@ -40,42 +41,35 @@ describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
         paretoFrontierCount: 9,
         topJoint5: 91.42,
         topJoint5Ci90: [90.1, 92.7] as [number, number],
-        topConfigKey:
-          'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+        topConfigKey: topKey,
         acquisitionMix: { lucbFrac: 0.85, coverageFrac: 0.15 },
-        updatedAt: '2026-12-27T09:00:00.000Z',
+        updatedAt: '2026-12-31T09:00:00.000Z',
       },
       records: [
         {
-          key: 'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+          key: topKey,
           id: 'mp-top-1',
-          label: 'Open · Physical-only · Self-only · Open Market (3)',
+          label: 'Open · Stop · Know-How · Canon 5',
           tags: ['mp'],
           coherent: true,
           okAll: true,
           axes: {
             board: 'open',
-            turn_order: 'choice',
-            hazards: 'physical-only',
-            void_rule: 'optional-swap',
             hazard_move: 'stop',
-            luck: 'draw3-keep3',
+            fresh_hex: 'once-per-turn',
+            goal_swap: 'draw2-pick1',
             sanctuary_slot: 'know-how',
-            sanctuary_mode: 'self-only',
+            sanctuary_mode: 'self-or-perim',
+            luck: 'draw3-keep3',
+            philosophy_mode: '',
             command: 'canon5',
-            rules_weight: 2,
-            know_how_override: '',
-            deck_exhaustion: 'reshuffle',
-            target_offset: 0,
-            market_mode: 'open-3',
+            stealth_mode: 'white-only',
+            charm_mode: 'flip-only',
             chapters_mode: 'three-act-33-66',
             side_hustle_mode: 'luck-only',
             greed_reinvention: 'on',
-            last_lap_finale: 'on',
-            mid_stride_play: 'on',
-            creativity_mode: 'board-or-market',
-            faith_mode: 'table-goal-fallback',
-            two_player_mode: 'twin-explorers-sum',
+            rules_weight: 2,
+            target_offset: 0,
           },
           ai: {
             raw: 87.2,
@@ -173,17 +167,20 @@ describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
           okAll: true,
           axes: {
             board: 'open',
-            turn_order: 'choice',
-            hazards: 'physical-only',
-            void_rule: 'auto-replace',
-            hazard_move: 'ricochet-walls-stop-void',
-            luck: 'draw2-keep3',
+            hazard_move: 'ricochet',
+            fresh_hex: 'off',
+            goal_swap: 'blind-top',
             sanctuary_slot: 'none',
             sanctuary_mode: 'none',
-            command: 'pos5',
+            luck: 'draw2-keep3',
+            philosophy_mode: 'keep-goal-hand',
+            command: 'canon3',
+            stealth_mode: 'local-teleport',
+            charm_mode: 'flip-only',
+            chapters_mode: 'off',
+            side_hustle_mode: 'off',
+            greed_reinvention: 'off',
             rules_weight: 2,
-            know_how_override: 'remove-and-draw',
-            deck_exhaustion: 'reshuffle',
             target_offset: 0,
           },
           ai: {
@@ -288,18 +285,20 @@ describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
     });
     expect(parsedNullVer.snapshotVersion).toBeNull();
     expect(parsed.bayesianRun?.activeGridSize).toBe(540);
-    expect(parsed.records[0]?.key.split('|')).toHaveLength(25);
-    expect(parsed.records[0]?.axes.market_mode).toBe('open-3');
+    expect(parsed.records[0]?.key.split('|')).toHaveLength(15);
+    expect(parsed.records[0]?.axes.chapters_mode).toBe('three-act-33-66');
     expect(parsed.records[0]?.bayes?.source).toBe('measured');
     expect(parsed.records[1]?.bayes?.source).toBe('surrogate');
     expect(parsed.initialDetails[sampleSurrogateId]?.targetPosteriors?.[0]?.modeTarget).toBe(22);
-    expect(readAxisValue(parsed.records[0]!.axes, 'know_how_override')).toBe('default');
-    expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe('Self');
-    expect(formatAxisValue('side_hustle_mode', parsed.records[0]!.axes.side_hustle_mode!)).toBe(
-      'Luck follow-up',
+    expect(readAxisValue(parsed.records[0]!.axes, 'philosophy_mode')).toBe('discard-blind-top');
+    expect(formatAxisValue('sanctuary_mode', parsed.records[0]!.axes.sanctuary_mode)).toBe(
+      'Self or Perimeter',
     );
-    expect(formatAxisValue('know_how_override', parsed.records[1]!.axes.know_how_override!)).toBe(
-      'Remove & draw',
+    expect(formatAxisValue('side_hustle_mode', parsed.records[0]!.axes.side_hustle_mode!)).toBe(
+      'Luck Only',
+    );
+    expect(formatAxisValue('philosophy_mode', parsed.records[1]!.axes.philosophy_mode!)).toBe(
+      'Keep Goal in Hand',
     );
 
     const applied = v.parse(AppliedTargetOverridesSchema, {
@@ -337,7 +336,7 @@ describe('MP Streaming Bayesian & API Valibot schema contracts', () => {
           topJoint5: 91.42,
           topJoint5Ci90: [90.1, 92.7],
           bestConfigKey:
-            'open|choice|physical-only|optional-swap|stop|draw3-keep3|know-how|self-only|canon5|||5|optional|once-per-turn|draw2-pick1|open-3|three-act-33-66|luck-only|on|on|on|board-or-market|table-goal-fallback|twin-explorers-sum|opt',
+            'open|stop|once-per-turn|draw2-pick1|know-how|self-or-perim|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|three-act-33-66|luck-only|on|opt',
           configsEvaluated: 128,
           activeGridSize: 540,
           promotedCount: 9,

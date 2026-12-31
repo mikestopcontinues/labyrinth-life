@@ -1,7 +1,7 @@
 import {
   encodeCompactRulesetParams,
   resolveAxisOptionOrDefault,
-  resolveCoupledRulesetAxes,
+  resolveCoupledDefenseAxes,
   type AxisId,
 } from '@lablife/contract';
 import { ownLookup } from './narrow';
@@ -142,45 +142,44 @@ export function buildPlaytestHref(
   origin?: string,
 ): string {
   const baseClean = resolvePlaytestBase(origin);
-
-  const coupled = resolveCoupledRulesetAxes(axes);
-  const twoPlayerMode = resolveAxisOptionOrDefault('two_player_mode', axes.two_player_mode);
+  const defense = resolveCoupledDefenseAxes({
+    sanctuary_slot: axes.sanctuary_slot,
+    sanctuary_mode: axes.sanctuary_mode,
+    luck: axes.luck,
+    philosophy_mode: axes.philosophy_mode || undefined,
+  });
 
   const overrides: Partial<Record<AxisId, string>> = {
     board: axes.board,
-    'turn-order': axes.turn_order,
-    'power-use': resolveAxisOptionOrDefault('power_use', axes.power_use),
-    hazards: axes.hazards,
-    'void-rule': axes.void_rule,
-    'goal-swap': coupled.goal_swap,
-    'fresh-hex': resolveAxisOptionOrDefault('fresh_hex', axes.fresh_hex),
     'hazard-move': axes.hazard_move,
-    'sanctuary-slot': coupled.sanctuary_slot,
+    'fresh-hex': resolveAxisOptionOrDefault('fresh_hex', axes.fresh_hex || undefined),
+    'goal-swap': resolveAxisOptionOrDefault('goal_swap', axes.goal_swap || undefined),
+    'sanctuary-slot': defense.sanctuary_slot,
     command: axes.command,
-    'deck-exhaustion': resolveAxisOptionOrDefault('deck_exhaustion', axes.deck_exhaustion),
-    market: coupled.market_mode,
-    chapters: resolveAxisOptionOrDefault('chapters_mode', axes.chapters_mode),
-    'side-hustle': resolveAxisOptionOrDefault('side_hustle_mode', axes.side_hustle_mode),
-    'greed-reinvention': resolveAxisOptionOrDefault('greed_reinvention', axes.greed_reinvention),
-    'last-lap': resolveAxisOptionOrDefault('last_lap_finale', axes.last_lap_finale),
-    'mid-stride': resolveAxisOptionOrDefault('mid_stride_play', axes.mid_stride_play),
-    creativity: coupled.creativity_mode,
-    faith: resolveAxisOptionOrDefault('faith_mode', axes.faith_mode),
-    'two-player-mode': twoPlayerMode,
+    stealth: resolveAxisOptionOrDefault('stealth_mode', axes.stealth_mode || undefined),
+    charm: resolveAxisOptionOrDefault('charm_mode', axes.charm_mode || undefined),
+    chapters: resolveAxisOptionOrDefault('chapters_mode', axes.chapters_mode || undefined),
+    'side-hustle': resolveAxisOptionOrDefault(
+      'side_hustle_mode',
+      axes.side_hustle_mode || undefined,
+    ),
+    'greed-reinvention': resolveAxisOptionOrDefault(
+      'greed_reinvention',
+      axes.greed_reinvention || undefined,
+    ),
   };
 
-  if (coupled.sanctuary_slot !== 'luck') {
-    overrides.luck = coupled.luck;
+  if (defense.sanctuary_slot !== 'none') {
+    overrides['sanctuary-mode'] = defense.sanctuary_mode;
   }
-  if (coupled.know_how_override !== '') {
-    overrides['know-how-override'] = coupled.know_how_override;
+  if (defense.sanctuary_slot !== 'luck') {
+    overrides.luck = defense.luck;
   }
-  if (coupled.sanctuary_slot !== 'none') {
-    overrides['sanctuary-mode'] = coupled.sanctuary_mode;
+  if (defense.sanctuary_slot !== 'philosophy') {
+    overrides.philosophy = defense.philosophy_mode;
   }
 
-  const isTwin2p = twoPlayerMode !== 'standard';
-  const targetSlot = isTwin2p ? activeTargets?.[0] : activeTargets?.[1];
+  const targetSlot = activeTargets?.[1];
   const validTarget =
     targetSlot !== undefined && targetSlot >= 3 && targetSlot <= 100 ? targetSlot : undefined;
 
@@ -192,10 +191,6 @@ export function buildPlaytestHref(
     },
     { defaultKit: 'kit1', omitDefaultKit: true },
   );
-
-  if (isTwin2p) {
-    params.set('players', '2');
-  }
 
   const query = params.toString();
   return query.length > 0 ? `${baseClean}/play?${query}` : `${baseClean}/play`;

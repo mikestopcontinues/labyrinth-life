@@ -4,29 +4,19 @@ export interface FixtureConfigSpec {
   readonly label: string;
   readonly tags: readonly string[];
   readonly board: string;
-  readonly turnOrder: string;
-  readonly hazards: string;
-  readonly voidRule: string;
   readonly hazardMove: string;
-  readonly luck: string;
-  readonly sanctuarySlot: string;
-  readonly sanctuaryMode: string;
-  readonly command: string;
-  readonly knowHowOverride: string;
-  readonly deckExhaustion: string;
-  readonly moveSteps: string;
-  readonly powerUse: string;
   readonly freshHex: string;
   readonly goalSwap: string;
-  readonly marketMode?: string;
-  readonly chaptersMode?: string;
-  readonly sideHustleMode?: string;
-  readonly greedReinvention?: string;
-  readonly lastLapFinale?: string;
-  readonly midStridePlay?: string;
-  readonly creativityMode?: string;
-  readonly faithMode?: string;
-  readonly twoPlayerMode?: string;
+  readonly sanctuarySlot: string;
+  readonly sanctuaryMode: string;
+  readonly luck: string;
+  readonly philosophyMode: string;
+  readonly command: string;
+  readonly stealthMode: string;
+  readonly charmMode: string;
+  readonly chaptersMode: string;
+  readonly sideHustleMode: string;
+  readonly greedReinvention: string;
   readonly rulesWeight: number;
   readonly eb246: number;
   readonly eb5: number;
@@ -45,43 +35,47 @@ export interface FixtureConfigSpec {
   readonly fairness?: number;
 }
 
-const WAVE_TAIL = 'blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|opt';
-const WAVE_B_TAIL =
-  'open-3|three-act-33-66|luck-only|on|on|on|board-or-market|own-goal-only|twin-explorers-sum|opt';
-
 export const FIXTURE_KEYS = {
-  globalBest: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  bestAi: `pm18|play-then-move|physical-only|auto-replace|stop|top-deck-power|none|none|canon3|remove-only|no-reshuffle-sd|5|optional|once-per-turn|blind-top|${WAVE_TAIL}`,
-  bestBgg: `pm9|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-and-perim|canon3|||5|mandatory|off|draw2-pick1|${WAVE_B_TAIL}`,
-  neighborMoveFirst: `open|move-first|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  neighborPowerMandatory: `open|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  neighborStopHit: `open|choice|physical-only|optional-swap|stop|draw3-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  pm9Secondary: `pm9|choice|physical-only|optional-swap|ricochet|draw3-keep3|none|none|hijack3|remove-only||5|mandatory|off|blind-top|${WAVE_TAIL}`,
-  highSampleOpen: `open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|hijack3|remove-only||5|optional|once-per-turn|crossroads3|${WAVE_TAIL}`,
-  unmeasuredV10: `pm18|play-then-move|all-three|optional-swap|ricochet|top-deck-power|none|none|hijack3|remove-only||5|optional|exclude-turn-start|crossroads3|${WAVE_TAIL}`,
+  globalBest:
+    'open|ricochet|once-per-turn|draw2-pick1|none|none|draw3-keep3|discard-blind-top|hijack3|white-only|flip-only|off|off|on|opt',
+  bestAi:
+    'pm18|stop|once-per-turn|blind-top|none|none|replace-hand|discard-blind-top|canon3|white-only|flip-only|off|off|on|opt',
+  bestBgg:
+    'pm18|stop|off|draw2-pick1|know-how|self-and-perim|draw2-keep3|discard-blind-top|canon3|white-only|flip-only|three-act-33-66|luck-only|on|opt',
+  neighborFreshOff:
+    'open|ricochet|off|draw2-pick1|none|none|draw3-keep3|discard-blind-top|hijack3|white-only|flip-only|off|off|on|opt',
+  neighborStealthLocal:
+    'open|ricochet|once-per-turn|draw2-pick1|none|none|draw3-keep3|discard-blind-top|hijack3|local-teleport|flip-only|off|off|on|opt',
+  neighborStopHit:
+    'open|stop|once-per-turn|draw2-pick1|none|none|draw3-keep3|discard-blind-top|hijack3|white-only|flip-only|off|off|on|opt',
+  pm18Secondary:
+    'pm18|ricochet|off|blind-top|none|none|draw3-keep3|discard-blind-top|hijack3|white-only|flip-only|off|off|on|opt',
+  highSampleOpen:
+    'open|ricochet|once-per-turn|draw2-pick1|none|none|draw2-keep3|discard-blind-top|hijack3|white-only|flip-only|off|off|on|opt',
+  unmeasuredV13:
+    'pm18|ricochet|once-per-turn|draw1-pick-hand|none|none|draw3-keep3|keep-goal-hand|hijack3|local-teleport|peek-and-swap|midlife-50|greed-only|on|opt',
 } as const;
 
 export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
   {
     key: FIXTURE_KEYS.globalBest,
     id: 'e2e-open-best',
-    label: 'Open · choice · physical-only · optional-swap · hijack3 · T* 34/28/24/21/19',
-    tags: ['v9', 'W3'],
+    label: 'Open · ricochet · hijack3 · T* 34/28/24/21/19',
+    tags: ['v13', 'W3'],
     board: 'open',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
     hazardMove: 'ricochet',
-    luck: 'draw3-keep3',
+    freshHex: 'once-per-turn',
+    goalSwap: 'draw2-pick1',
     sanctuarySlot: 'none',
     sanctuaryMode: 'none',
+    luck: 'draw3-keep3',
+    philosophyMode: 'discard-blind-top',
     command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'optional',
-    freshHex: 'once-per-turn',
-    goalSwap: 'crossroads3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 6,
     eb246: 88.8,
     eb5: 89.6,
@@ -102,23 +96,22 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
   {
     key: FIXTURE_KEYS.bestAi,
     id: 'e2e-pm18-ai',
-    label: 'PM18 · play-then-move · physical-only · auto-replace · canon3 · T* 32/26/22/20/18',
-    tags: ['v9'],
+    label: 'PM18 · stop · replace-hand · canon3 · T* 32/26/22/20/18',
+    tags: ['v13'],
     board: 'pm18',
-    turnOrder: 'play-then-move',
-    hazards: 'physical-only',
-    voidRule: 'auto-replace',
     hazardMove: 'stop',
-    luck: 'top-deck-power',
-    sanctuarySlot: 'none',
-    sanctuaryMode: 'none',
-    command: 'canon3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: 'no-reshuffle-sd',
-    moveSteps: '5',
-    powerUse: 'optional',
     freshHex: 'once-per-turn',
     goalSwap: 'blind-top',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    luck: 'replace-hand',
+    philosophyMode: 'discard-blind-top',
+    command: 'canon3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 5,
     eb246: 90.4,
     eb5: 90.1,
@@ -138,33 +131,23 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
   },
   {
     key: FIXTURE_KEYS.bestBgg,
-    id: 'e2e-pm9-bgg',
-    label: 'PM9 · choice · physical-only · optional-swap · canon3 · T* 28/24/21/18/16',
-    tags: ['v9'],
-    board: 'pm9',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
+    id: 'e2e-pm18-bgg',
+    label: 'PM18 · stop · Know-How Sanctuary · Three-Act · T* 28/24/21/18/16',
+    tags: ['v13'],
+    board: 'pm18',
     hazardMove: 'stop',
-    luck: 'draw2-keep3',
-    sanctuarySlot: 'know-how',
-    sanctuaryMode: 'self-and-perim',
-    command: 'canon3',
-    knowHowOverride: '',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'mandatory',
     freshHex: 'off',
     goalSwap: 'draw2-pick1',
-    marketMode: 'open-3',
+    sanctuarySlot: 'know-how',
+    sanctuaryMode: 'self-and-perim',
+    luck: 'draw2-keep3',
+    philosophyMode: 'discard-blind-top',
+    command: 'canon3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
     chaptersMode: 'three-act-33-66',
     sideHustleMode: 'luck-only',
     greedReinvention: 'on',
-    lastLapFinale: 'on',
-    midStridePlay: 'on',
-    creativityMode: 'board-or-market',
-    faithMode: 'own-goal-only',
-    twoPlayerMode: 'twin-explorers-sum',
     rulesWeight: 4,
     eb246: 83.2,
     eb5: 84.1,
@@ -183,25 +166,24 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     fairness: 94.0,
   },
   {
-    key: FIXTURE_KEYS.neighborMoveFirst,
-    id: 'e2e-open-mf',
-    label: 'Open · move-first · physical-only · optional-swap · hijack3 · T* 32/26/22/20/18',
-    tags: ['v9'],
+    key: FIXTURE_KEYS.neighborFreshOff,
+    id: 'e2e-open-fh-off',
+    label: 'Open · ricochet · fresh-hex off · hijack3 · T* 32/26/22/20/18',
+    tags: ['v13'],
     board: 'open',
-    turnOrder: 'move-first',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
     hazardMove: 'ricochet',
-    luck: 'draw3-keep3',
+    freshHex: 'off',
+    goalSwap: 'draw2-pick1',
     sanctuarySlot: 'none',
     sanctuaryMode: 'none',
+    luck: 'draw3-keep3',
+    philosophyMode: 'discard-blind-top',
     command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'optional',
-    freshHex: 'once-per-turn',
-    goalSwap: 'crossroads3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 5,
     eb246: 85.1,
     eb5: 85.6,
@@ -214,25 +196,24 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     optimalTargets: [32, 26, 22, 20, 18],
   },
   {
-    key: FIXTURE_KEYS.neighborPowerMandatory,
-    id: 'e2e-open-pow-mand',
-    label: 'Open · choice · physical-only · optional-swap · mandatory power · T* 34/28/24/21/19',
-    tags: ['v9'],
+    key: FIXTURE_KEYS.neighborStealthLocal,
+    id: 'e2e-open-stealth',
+    label: 'Open · ricochet · local-teleport · hijack3 · T* 34/28/24/21/19',
+    tags: ['v13'],
     board: 'open',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
     hazardMove: 'ricochet',
-    luck: 'draw3-keep3',
+    freshHex: 'once-per-turn',
+    goalSwap: 'draw2-pick1',
     sanctuarySlot: 'none',
     sanctuaryMode: 'none',
+    luck: 'draw3-keep3',
+    philosophyMode: 'discard-blind-top',
     command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'mandatory',
-    freshHex: 'once-per-turn',
-    goalSwap: 'crossroads3',
+    stealthMode: 'local-teleport',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 5,
     eb246: 87.2,
     eb5: 87.8,
@@ -247,23 +228,22 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
   {
     key: FIXTURE_KEYS.neighborStopHit,
     id: 'e2e-open-stop',
-    label: 'Open · choice · physical-only · optional-swap · stop · T* 33/27/23/20/18',
-    tags: ['v9'],
+    label: 'Open · stop · hijack3 · T* 33/27/23/20/18',
+    tags: ['v13'],
     board: 'open',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
     hazardMove: 'stop',
-    luck: 'draw3-keep3',
+    freshHex: 'once-per-turn',
+    goalSwap: 'draw2-pick1',
     sanctuarySlot: 'none',
     sanctuaryMode: 'none',
+    luck: 'draw3-keep3',
+    philosophyMode: 'discard-blind-top',
     command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'optional',
-    freshHex: 'once-per-turn',
-    goalSwap: 'crossroads3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 5,
     eb246: 86.4,
     eb5: 86.9,
@@ -276,25 +256,24 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
     optimalTargets: [33, 27, 23, 20, 18],
   },
   {
-    key: FIXTURE_KEYS.pm9Secondary,
-    id: 'e2e-pm9-sec',
-    label: 'PM9 · choice · physical-only · optional-swap · hijack3 · T* 26/22/19/17/15',
-    tags: ['v9'],
-    board: 'pm9',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
+    key: FIXTURE_KEYS.pm18Secondary,
+    id: 'e2e-pm18-sec',
+    label: 'PM18 · ricochet · blind-top · hijack3 · T* 26/22/19/17/15',
+    tags: ['v13'],
+    board: 'pm18',
     hazardMove: 'ricochet',
-    luck: 'draw3-keep3',
-    sanctuarySlot: 'none',
-    sanctuaryMode: 'none',
-    command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'mandatory',
     freshHex: 'off',
     goalSwap: 'blind-top',
+    sanctuarySlot: 'none',
+    sanctuaryMode: 'none',
+    luck: 'draw3-keep3',
+    philosophyMode: 'discard-blind-top',
+    command: 'hijack3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 4,
     eb246: 82.0,
     eb5: 82.4,
@@ -309,23 +288,22 @@ export const FIXTURE_CONFIGS: readonly FixtureConfigSpec[] = [
   {
     key: FIXTURE_KEYS.highSampleOpen,
     id: 'e2e-open-d2k3',
-    label: 'Open · choice · physical-only · optional-swap · draw2-keep3 · T* 34/28/24/21/19',
-    tags: ['v9'],
+    label: 'Open · ricochet · draw2-keep3 · hijack3 · T* 34/28/24/21/19',
+    tags: ['v13'],
     board: 'open',
-    turnOrder: 'choice',
-    hazards: 'physical-only',
-    voidRule: 'optional-swap',
     hazardMove: 'ricochet',
-    luck: 'draw2-keep3',
+    freshHex: 'once-per-turn',
+    goalSwap: 'draw2-pick1',
     sanctuarySlot: 'none',
     sanctuaryMode: 'none',
+    luck: 'draw2-keep3',
+    philosophyMode: 'discard-blind-top',
     command: 'hijack3',
-    knowHowOverride: 'remove-only',
-    deckExhaustion: '',
-    moveSteps: '5',
-    powerUse: 'optional',
-    freshHex: 'once-per-turn',
-    goalSwap: 'crossroads3',
+    stealthMode: 'white-only',
+    charmMode: 'flip-only',
+    chaptersMode: 'off',
+    sideHustleMode: 'off',
+    greedReinvention: 'on',
     rulesWeight: 6,
     eb246: 87.8,
     eb5: 88.2,

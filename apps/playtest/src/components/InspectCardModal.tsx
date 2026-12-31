@@ -1,4 +1,4 @@
-import type { RulesetConfig } from '@lablife/engine';
+import type { RulesetSpec } from '@lablife/contract';
 import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
 import { Show } from 'solid-js';
 import type { TableCardView } from '../controllers/tableSessionAdapter';
@@ -8,7 +8,7 @@ import ui from './ui.module.css';
 
 export type InspectCardModalProps = {
   readonly card: TableCardView;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly subtitle?: string;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;

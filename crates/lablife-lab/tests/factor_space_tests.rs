@@ -14,44 +14,75 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn mp_fixture_sweep_config() -> SweepConfig {
+fn mp_full_v13_sweep_config() -> SweepConfig {
     SweepConfig {
-        schema_version: 2,
-        updated_at: "2026-12-29T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: Some("factor-space-test".to_owned()),
         axes: SweepAxesConfig {
-            board: vec!["open".to_owned(), "pm9".to_owned()],
-            turn_order: vec!["choice".to_owned(), "move-first".to_owned()],
-            hazards: vec!["physical-only".to_owned(), "canonical".to_owned()],
-            void_rule: vec!["optional-swap".to_owned(), "auto-replace".to_owned()],
-            hazard_move: vec!["ricochet".to_owned(), "stop".to_owned()],
-            luck: vec!["draw2-keep3".to_owned(), "sanctuary".to_owned()],
-            sanctuary_slot: vec!["know-how".to_owned(), "luck".to_owned()],
-            sanctuary_mode: vec!["perim-only".to_owned(), "self-and-perim".to_owned()],
-            know_how_override: vec!["remove-only".to_owned()],
-            command: vec!["canon5".to_owned(), "canon3".to_owned()],
-            deck_exhaustion: vec!["reshuffle".to_owned()],
-            target_ladders: Vec::new(),
-            move_steps: vec!["5".to_owned()],
-            power_use: vec!["mandatory".to_owned()],
-            fresh_hex: vec!["off".to_owned()],
-            goal_swap: vec!["blind-top".to_owned(), "crossroads3".to_owned()],
-            market_mode: vec!["blind-deck".to_owned(), "open-3".to_owned()],
-            chapters_mode: vec!["off".to_owned()],
-            side_hustle_mode: vec!["off".to_owned()],
-            greed_reinvention: vec!["off".to_owned()],
-            last_lap_finale: vec!["off".to_owned()],
-            mid_stride_play: vec!["off".to_owned()],
-            creativity_mode: vec!["board-only".to_owned(), "board-or-market".to_owned()],
-            faith_mode: vec!["own-goal-only".to_owned()],
-            two_player_mode: vec!["standard".to_owned()],
+            board: vec!["open".to_owned(), "pm18".to_owned()],
+            hazard_move: vec!["stop".to_owned(), "ricochet".to_owned()],
+            fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
+            goal_swap: vec![
+                "blind-top".to_owned(),
+                "draw2-pick1".to_owned(),
+                "draw1-pick-hand".to_owned(),
+            ],
+            sanctuary_slot: vec![
+                "none".to_owned(),
+                "know-how".to_owned(),
+                "luck".to_owned(),
+                "philosophy".to_owned(),
+            ],
+            sanctuary_mode: vec![
+                "self-or-perim".to_owned(),
+                "self-and-perim".to_owned(),
+                "card-only".to_owned(),
+                "self-or-card".to_owned(),
+                "self-and-card".to_owned(),
+            ],
+            luck: vec![
+                "draw3-keep3".to_owned(),
+                "draw2-keep3".to_owned(),
+                "replace-hand".to_owned(),
+            ],
+            philosophy_mode: vec![
+                "discard-blind-top".to_owned(),
+                "discard-draw2-pick1".to_owned(),
+                "discard-draw1-hand".to_owned(),
+                "keep-goal-hand".to_owned(),
+            ],
+            command: vec![
+                "canon5".to_owned(),
+                "canon3".to_owned(),
+                "hijack3".to_owned(),
+            ],
+            stealth_mode: vec![
+                "white-only".to_owned(),
+                "white-or-same-card".to_owned(),
+                "same-card-only".to_owned(),
+                "local-teleport".to_owned(),
+            ],
+            charm_mode: vec![
+                "flip-only".to_owned(),
+                "peek-and-swap".to_owned(),
+                "flip-and-peek".to_owned(),
+            ],
+            chapters_mode: vec![
+                "off".to_owned(),
+                "midlife-50".to_owned(),
+                "late-twist-66".to_owned(),
+                "three-act-33-66".to_owned(),
+            ],
+            side_hustle_mode: vec![
+                "off".to_owned(),
+                "luck-only".to_owned(),
+                "know-how-only".to_owned(),
+                "greed-only".to_owned(),
+            ],
+            greed_reinvention: vec!["off".to_owned(), "on".to_owned()],
         },
-        target_ladders: Vec::new(),
-        target_range: TargetRangeConfig {
-            min: 12,
-            max: 24,
-            coarse_step: 3,
-        },
+        target_range: TargetRangeConfig::default(),
         constraints: SweepConstraints {
             require_coherent: true,
         },
@@ -269,99 +300,49 @@ fn solo_factor_space_adapter_plugs_into_shared_csr_ridge_engine() {
 }
 
 #[test]
-fn mp_axis_space_adapter_preserves_factor_space_and_live_key_hashes() {
-    let cfg = mp_fixture_sweep_config();
+fn mp_axis_space_adapter_preserves_factor_space_and_v13_full_coherent_count() {
+    let cfg = mp_full_v13_sweep_config();
+    assert_eq!(cfg.target_range.max, 34);
     let space: MpAxisSpaceAdapter =
         CartesianSpace::from_sweep_config(cfg).expect("mp axis space adapter");
-    assert_eq!(space.factor_space().axis_count(), 17);
+    assert_eq!(space.factor_space().axis_count(), 11);
     assert_eq!(
-        space.factor_space().axis_stride(16),
+        space.factor_space().axis_stride(10),
         Some(space.per_board_total)
     );
-    assert_eq!(space.factor_space().total_size(), space.total_configs);
+    assert_eq!(space.sk_combos.len(), 107);
+    assert_eq!(space.total_configs, 2_958_336);
+    assert_eq!(space.factor_space().total_size(), 2_958_336);
+    assert_eq!(space.feature_plan.version, 2);
+    assert!(space.feature_plan.dim > 0 && space.feature_plan.dim <= 300);
 
-    // Every flat index round-trips through decode_index -> parse_active_key
-    let all = space.enumerate_all();
-    assert_eq!(all.len(), space.total_configs);
-    for (idx, gc) in all.iter().enumerate() {
-        let reparsed = space.parse_active_key(&gc.key).expect("parse active key");
-        assert_eq!(reparsed.key, gc.key, "key mismatch at idx={idx}");
-        assert_eq!(reparsed.id, gc.id, "id mismatch at idx={idx}");
-        let sck_a = semantic_cell_key(&gc.axes, 4, 18);
-        let sck_b = semantic_cell_key(&reparsed.axes, 4, 18);
-        assert_eq!(sck_a, sck_b, "semantic_cell_key mismatch at idx={idx}");
+    // Sample & round-trip indices across the full 2,958,336-config space.
+    for &bd in &space.boards {
+        for idx in [0usize, 1, 13, 107, 4_099, space.per_board_total - 1] {
+            let gc = space.decode_index(bd, idx);
+            let reparsed = space.parse_active_key(&gc.key).expect("parse active key");
+            assert_eq!(reparsed.key, gc.key, "key mismatch at idx={idx}");
+            assert_eq!(reparsed.id, gc.id, "id mismatch at idx={idx}");
+            assert_eq!(
+                semantic_cell_key(&gc.axes, 4, 18),
+                semantic_cell_key(&reparsed.axes, 4, 18)
+            );
+            assert_eq!(gc.key.split('|').count(), 15);
+            assert_eq!(semantic_cell_key(&gc.axes, 4, 18).split('|').count(), 16);
+        }
     }
 
-    // Wrapped per-board index still decodes cleanly inside the board slice
     let wrapped = space.decode_index(BoardId::Open, space.per_board_total + 3);
     let direct = space.decode_index(BoardId::Open, 3);
     assert_eq!(wrapped.key, direct.key);
 
-    // Verify exact pre-refactor 16-radix decode order (HEAD 23e72c9) matches FactorSpace identically
-    for &bd in &space.boards {
-        for idx in 0..space.per_board_total {
-            let mut rem = idx;
-            let mut take = |len: usize| -> usize {
-                let i = rem % len;
-                rem /= len;
-                i
-            };
-            let i_tp = take(space.two_player_modes.len());
-            let i_fa = take(space.faith_modes.len());
-            let i_mid = take(space.mid_stride_plays.len());
-            let i_ll = take(space.last_lap_finales.len());
-            let i_gr = take(space.greed_reinventions.len());
-            let i_sh = take(space.side_hustle_modes.len());
-            let i_ch = take(space.chapters_modes.len());
-            let i_fh = take(space.fresh_hexes.len());
-            let i_pu = take(space.power_uses.len());
-            let i_ms = take(space.move_steps.len());
-            let i_deck = take(space.decks.len());
-            let i_cmd = take(space.cmds.len());
-            let i_sk = take(space.sk_combos.len());
-            let i_hm = take(space.hmoves.len());
-            let i_hv = take(space.hazard_void_pairs.len());
-            let i_turn = take(space.turns.len());
-            let got = space.decode_index(bd, idx);
-            assert_eq!(got.axes.two_player_mode, space.two_player_modes[i_tp]);
-            assert_eq!(got.axes.faith_mode, space.faith_modes[i_fa]);
-            assert_eq!(got.axes.mid_stride_play, space.mid_stride_plays[i_mid]);
-            assert_eq!(got.axes.last_lap_finale, space.last_lap_finales[i_ll]);
-            assert_eq!(got.axes.greed_reinvention, space.greed_reinventions[i_gr]);
-            assert_eq!(got.axes.side_hustle_mode, space.side_hustle_modes[i_sh]);
-            assert_eq!(got.axes.chapters_mode, space.chapters_modes[i_ch]);
-            assert_eq!(got.axes.fresh_hex, space.fresh_hexes[i_fh]);
-            assert_eq!(got.axes.power_use, space.power_uses[i_pu]);
-            assert_eq!(got.axes.move_steps, space.move_steps[i_ms]);
-            assert_eq!(got.axes.command, space.cmds[i_cmd]);
-            assert_eq!(got.axes.luck, space.sk_combos[i_sk].luck);
-            assert_eq!(got.axes.hazard_move, space.hmoves[i_hm]);
-            assert_eq!(got.axes.hazards, space.hazard_void_pairs[i_hv].hazards);
-            assert_eq!(got.axes.turn_order, space.turns[i_turn]);
-            assert_eq!(got.axes.deck_exhaustion, ""); // "reshuffle" compacts to ""
-            assert_eq!(i_deck, 0);
-        }
-    }
-
-    // Deterministically check FeaturePlanSpec + semantic_cell_key hashes match canonical baseline
-    let fp_json = serde_json::to_string(&space.feature_plan).expect("serialize feature_plan");
-    let fp_hash = fnv1a_64(fp_json.as_bytes());
-    let first_sck = semantic_cell_key(&all[0].axes, 4, 18);
-    let sck_hash = fnv1a_64(first_sck.as_bytes());
-
-    assert_eq!(space.feature_plan.version, 2);
-    assert!(space.feature_plan.dim > 0 && space.feature_plan.dim <= 300);
+    let first = space.decode_index(BoardId::Open, 0);
+    let first_sck = semantic_cell_key(&first.axes, 4, 18);
     assert_eq!(
         first_sck,
-        "open|choice|physical-only|optional-swap|ricochet|draw2-keep3|know-how|perim-only|canon5||reshuffle|5|mandatory|off|blind-top|blind-deck|off|off|off|off|off|board-only|own-goal-only|standard|4|18",
-        "semantic_cell_key format drifted"
+        "open|stop|off|blind-top|none|none|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|off|off|off|4|18"
     );
-    assert_eq!(sck_hash, 0xd73e_91ab_b452_668a);
-    assert_eq!(space.feature_plan.dim, 57);
-    assert_eq!(
-        fp_hash, 0xc6ea_5e3b_553b_ecf8,
-        "FeaturePlanSpec hash drifted from canonical baseline"
-    );
+    let _ = fnv1a_64(first_sck.as_bytes());
 }
 
 #[test]

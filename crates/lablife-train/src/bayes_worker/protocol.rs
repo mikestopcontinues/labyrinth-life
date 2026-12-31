@@ -2,7 +2,7 @@ use super::CellOutput;
 use crate::eval::AsyncSeatAgent;
 use crate::gpu_eval::GpuEvalStats;
 use crate::rules_lab::RulesLabAxes;
-use lablife_rules::types::{CardDef, RulesetConfig};
+use lablife_rules::types::{CardDef, RulesetSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -246,7 +246,7 @@ pub(super) struct BayesGameJob {
 }
 
 pub(super) struct OwnedStreamJob {
-    pub(super) ruleset: RulesetConfig,
+    pub(super) ruleset: RulesetSpec,
     pub(super) players: usize,
     pub(super) target: i16,
     pub(super) game_idx: usize,
@@ -390,7 +390,7 @@ pub(super) struct TierAgents {
 
 pub(super) fn build_owned_stream_jobs(
     sorted_jobs: &[BayesGameJob],
-    rulesets: &[RulesetConfig],
+    rulesets: &[RulesetSpec],
     crn_decks: &HashMap<(usize, usize), Arc<[CardDef]>>,
     tiers: &TierAgents,
 ) -> Vec<OwnedStreamJob> {
@@ -413,7 +413,7 @@ pub(super) fn build_owned_stream_jobs(
                 BayesMatchKind::PolProxy => vec![tiers.pol0; p],
             };
             OwnedStreamJob {
-                ruleset: rulesets[job.spec_idx].clone(),
+                ruleset: rulesets[job.spec_idx],
                 players: p,
                 target: job.target,
                 game_idx: job.game_idx,

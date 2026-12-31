@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use lablife_ai::heuristic::choose_ai_action;
 use lablife_ai::mcts::run_mcts_with_session_async;
 use lablife_rules::engine::get_acting_player_index;
-use lablife_rules::types::{GamePhase, Power, RulesetConfig};
+use lablife_rules::types::{GamePhase, Power, RulesetSpec};
 
 /// Async single-game runner driving cooperative GPU fibers (identical CRN seeding, rotation,
 /// telemetry, and scoring logic to `run_arena_match`!).
@@ -14,7 +14,7 @@ pub async fn play_single_arena_game_async<E: ArenaModelEvaluator>(
     agents: &[AsyncSeatAgent],
     eval: &E,
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     power_subset: Option<&[Power]>,
     g: usize,
 ) -> Result<SingleGameStats> {
@@ -39,7 +39,7 @@ pub async fn play_single_arena_game_async_ex<E: ArenaModelEvaluator>(
     agents: &[AsyncSeatAgent],
     eval: &E,
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     power_subset: Option<&[Power]>,
     cached_deck: Option<std::sync::Arc<[lablife_rules::types::CardDef]>>,
     g: usize,

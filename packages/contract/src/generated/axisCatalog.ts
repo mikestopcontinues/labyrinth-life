@@ -4,29 +4,24 @@ import type { AxisCatalog, AxisId, AxisSpec } from './types';
 export const AXIS_CATALOG: AxisCatalog = {
   "groups": [
     {
-      "id": "turn-setup",
-      "label": "Turn & Setup",
-      "description": "Turn sequence, opening hand size, mid-stride flow, and endgame cadence."
+      "id": "table-playmat",
+      "label": "Table & Play Mat",
+      "description": "Open unbounded tabletop vs. 37-hex Play Mat with 18 full rim loops."
     },
     {
       "id": "movement-hazards",
       "label": "Movement & Hazards",
-      "description": "Explorer steps, dead-ends, voids, goal swaps, and fresh-hex scoring."
+      "description": "Dead-end/void bounces, fresh-hex bonus, and Void goal swap draws."
     },
     {
       "id": "powers",
       "label": "Powers",
-      "description": "Power variants, Sanctuary protection, Side Hustle, and optional power use."
+      "description": "Sanctuary slot/scope, Luck, Philosophy, Command, Stealth, Charm, Side Hustle, and Greed."
     },
     {
       "id": "scoring-endgame",
       "label": "Scoring & Endgame",
-      "description": "Match/hazard points, Chapters milestones, Open Market, and deck exhaustion."
-    },
-    {
-      "id": "table-playmat",
-      "label": "Table & Play Mat",
-      "description": "Open table vs. 37-hex Play Mat, rim loops, radius limits, and maze connectivity."
+      "description": "Chapters proportional Goal milestones (physical-only hazards baked in)."
     }
   ],
   "axes": [
@@ -36,228 +31,28 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "board",
       "group": "table-playmat",
       "sweepGroup": "turn",
-      "label": "Board",
+      "label": "Board Topology",
       "shortLabel": "Board",
-      "description": "Open tabletop expansion vs. 37-hex bounded Play Mat with rim loops.",
+      "description": "Open unbounded table vs. bounded 37-hex Play Mat (18 full rim loops).",
       "defaultValue": "open",
       "rulesDefault": "open",
       "optionalInSweep": false,
       "options": [
         {
           "value": "open",
-          "label": "Open table",
-          "compactLabel": "Open",
-          "hint": "unbounded hex grid",
-          "description": "Unbounded tabletop expansion.",
+          "label": "Open Table",
+          "hint": "Unbounded",
+          "description": "Unbounded hex grid with no perimeter rim.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
           "value": "pm18",
-          "label": "Play Mat · 18 loops",
-          "compactLabel": "PM18",
-          "hint": "37 hexes · 18 rim U-turns",
-          "description": "37-hex mat with 18 smooth rim loops.",
+          "label": "Playmat (18 Loops)",
+          "hint": "PM18",
+          "description": "Radius-3 37-hex mat with 18 rim U-turn loops.",
           "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "pm9",
-          "label": "Play Mat · 9 loops",
-          "compactLabel": "PM9",
-          "hint": "37 hexes · 9 alternating U-turns",
-          "description": "37-hex mat with 9 alternating rim loops.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        }
-      ]
-    },
-    {
-      "id": "turn-order",
-      "shortKey": "to",
-      "sweepKey": "turn_order",
-      "group": "turn-setup",
-      "sweepGroup": "turn",
-      "label": "Turn order",
-      "shortLabel": "Turn",
-      "description": "Order of moving your explorer and playing a card each turn.",
-      "defaultValue": "choice",
-      "rulesDefault": "move-first",
-      "optionalInSweep": false,
-      "options": [
-        {
-          "value": "choice",
-          "label": "Choice",
-          "hint": "pick phase order each turn",
-          "description": "Pick Move-then-Play or Play-then-Move every turn.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "choice-per-turn"
-          ]
-        },
-        {
-          "value": "move-first",
-          "label": "Move → Play → Power",
-          "hint": "fixed sequence",
-          "description": "Move your explorer first, then play a card.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": [
-            "move-then-play"
-          ]
-        },
-        {
-          "value": "play-then-move",
-          "label": "Play → Power → Move",
-          "hint": "fixed sequence",
-          "description": "Play a card and power before moving.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": [
-            "play-first"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "power-use",
-      "shortKey": "pu",
-      "sweepKey": "power_use",
-      "group": "powers",
-      "sweepGroup": "turn",
-      "label": "Power activation",
-      "shortLabel": "Power",
-      "description": "Whether using a power on a played card is mandatory or optional.",
-      "defaultValue": "mandatory",
-      "rulesDefault": "mandatory",
-      "optionalInSweep": true,
-      "options": [
-        {
-          "value": "mandatory",
-          "label": "Mandatory power",
-          "hint": "must activate when legal",
-          "description": "Must choose one of the played card's two powers.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "optional",
-          "label": "Optional power",
-          "hint": "may skip activation",
-          "description": "May decline both powers on a played card.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        }
-      ]
-    },
-    {
-      "id": "fresh-hex",
-      "shortKey": "fh",
-      "sweepKey": "fresh_hex",
-      "group": "movement-hazards",
-      "sweepGroup": "turn",
-      "label": "Fresh-hex scoring",
-      "shortLabel": "Fresh hex",
-      "description": "Whether re-entering the same card in one turn can score again.",
-      "defaultValue": "off",
-      "rulesDefault": "off",
-      "optionalInSweep": true,
-      "options": [
-        {
-          "value": "off",
-          "label": "Re-score hexes",
-          "hint": "hexes may re-score",
-          "description": "Every card entry during movement scores normally.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "once-per-turn",
-          "label": "Once / turn",
-          "hint": "max 1 score per hex/turn",
-          "description": "Each card scores positive points at most once/turn.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "exclude-turn-start",
-          "label": "Exclude start",
-          "hint": "starting hex cannot score",
-          "description": "Once per hex/turn, excluding starting hex.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": [
-            "exclude-start"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "hazards",
-      "shortKey": "hz",
-      "sweepKey": "hazards",
-      "group": "scoring-endgame",
-      "sweepGroup": "hazards",
-      "label": "Hazard penalties",
-      "shortLabel": "Hazards",
-      "description": "Match, mismatch, dead-end, and void point values.",
-      "defaultValue": "physical-only",
-      "rulesDefault": "canonical",
-      "optionalInSweep": false,
-      "options": [
-        {
-          "value": "physical-only",
-          "label": "Walls & Void",
-          "compactLabel": "0 / −1 / −1",
-          "hint": "0 / −1 / −1",
-          "description": "Physical zero-mismatch scoring (0 mismatch, −1 dead-end wall, −1 void).",
-          "vector": "0 / −1 / −1",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "phys0"
-          ]
-        },
-        {
-          "value": "canonical",
-          "label": "Mismatch & Walls",
-          "compactLabel": "−1 / −1 / 0",
-          "hint": "−1 / −1 / 0",
-          "description": "Classic hazard penalties (−1 mismatch, −1 dead-end wall, 0 void).",
-          "vector": "−1 / −1 / 0",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": [
-            "canon"
-          ]
-        },
-        {
-          "value": "mismatch-only",
-          "label": "Mismatch",
-          "compactLabel": "−1 / 0 / 0",
-          "hint": "−1 / 0 / 0",
-          "description": "Only non-matching cards penalize (−1 mismatch, 0 wall, 0 void).",
-          "vector": "−1 / 0 / 0",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "all-three",
-          "label": "Mismatch, Walls, & Void",
-          "compactLabel": "−1 / −1 / −1",
-          "hint": "−1 / −1 / −1",
-          "description": "All three hazards penalize (−1 mismatch, −1 wall, −1 void).",
-          "vector": "−1 / −1 / −1",
-          "sweepCore": false,
           "inSweep": true,
           "aliases": []
         }
@@ -269,9 +64,9 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "hazard_move",
       "group": "movement-hazards",
       "sweepGroup": "hazards",
-      "label": "Hazard movement",
-      "shortLabel": "Movement",
-      "description": "How movement behaves when hitting a dead-end wall or open void.",
+      "label": "Hazard Movement",
+      "shortLabel": "Hazard Move",
+      "description": "Explorer movement behavior when encountering a wall or void boundary.",
       "defaultValue": "stop",
       "rulesDefault": "stop",
       "optionalInSweep": false,
@@ -279,36 +74,17 @@ export const AXIS_CATALOG: AxisCatalog = {
         {
           "value": "stop",
           "label": "Stop",
-          "compactLabel": "Stop / Stop",
-          "hint": "Stop / Stop",
-          "description": "Reorient and end remaining steps immediately.",
-          "vector": "Stop / Stop",
+          "hint": "Ends move",
+          "description": "Movement stops on hitting a wall or void edge.",
           "sweepCore": true,
           "inSweep": true,
-          "aliases": [
-            "stop-on-hazard"
-          ]
-        },
-        {
-          "value": "ricochet-walls-stop-void",
-          "label": "Bounce Walls",
-          "compactLabel": "Bounce / Stop",
-          "hint": "Bounce / Stop",
-          "description": "Ricochet off walls, stop on voids.",
-          "vector": "Bounce / Stop",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "ricochet-wall"
-          ]
+          "aliases": []
         },
         {
           "value": "ricochet",
           "label": "Bounce Both",
-          "compactLabel": "Bounce / Bounce",
-          "hint": "Bounce / Bounce",
-          "description": "Bounce back and continue spending remaining steps.",
-          "vector": "Bounce / Bounce",
+          "hint": "Ricochet",
+          "description": "Explorer bounces off walls and voids and continues moving.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -316,45 +92,34 @@ export const AXIS_CATALOG: AxisCatalog = {
       ]
     },
     {
-      "id": "void-rule",
-      "shortKey": "vr",
-      "sweepKey": "void_rule",
+      "id": "fresh-hex",
+      "shortKey": "fh",
+      "sweepKey": "fresh_hex",
       "group": "movement-hazards",
-      "sweepGroup": "void",
-      "label": "Void goal rule",
-      "shortLabel": "Void",
-      "description": "What happens to your Goal card when stepping into the Void.",
-      "defaultValue": "optional-swap",
-      "rulesDefault": "auto-replace",
-      "optionalInSweep": false,
+      "sweepGroup": "turn",
+      "label": "Fresh Hex Bonus",
+      "shortLabel": "Fresh Hex",
+      "description": "Bonus point granted for stepping onto a newly visited hex.",
+      "defaultValue": "off",
+      "rulesDefault": "off",
+      "optionalInSweep": true,
       "options": [
         {
-          "value": "optional-swap",
-          "label": "Optional swap",
-          "hint": "may cycle goal in Void",
-          "description": "Choose whether to keep or swap your Goal.",
+          "value": "off",
+          "label": "Off",
+          "hint": "No bonus",
+          "description": "No fresh-hex exploration bonus.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "auto-replace",
-          "label": "Auto-replace",
-          "hint": "always draw a new goal",
-          "description": "Always discard and replace your Goal.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "replace-goal"
-          ]
-        },
-        {
-          "value": "keep-goal",
-          "label": "Always keep goal",
-          "hint": "never change goal in Void",
-          "description": "Reorient without changing your Goal.",
+          "value": "once-per-turn",
+          "label": "Once per Turn",
+          "hint": "+1/turn",
+          "description": "Award +1 the first time you visit a fresh hex each turn.",
           "sweepCore": false,
-          "inSweep": false,
+          "inSweep": true,
           "aliases": []
         }
       ]
@@ -365,243 +130,39 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "goal_swap",
       "group": "movement-hazards",
       "sweepGroup": "void",
-      "label": "Void goal swap",
-      "shortLabel": "Goal swap",
-      "description": "How a replacement Goal card is selected when swapping.",
-      "defaultValue": "blind-top",
-      "rulesDefault": "blind-top",
+      "label": "Void Goal Swap",
+      "shortLabel": "Void Swap",
+      "description": "Replacement draw when optionally swapping your Goal after hitting a Void edge.",
+      "defaultValue": "draw2-pick1",
+      "rulesDefault": "draw2-pick1",
       "optionalInSweep": true,
       "options": [
         {
           "value": "blind-top",
-          "label": "Blind top (1)",
-          "hint": "draw top goal blindly",
-          "description": "Draw the top deck card as your new Goal.",
+          "label": "Blind Top",
+          "hint": "Top card",
+          "description": "Replace your Goal blindly with the top card of the draw pile.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
           "value": "draw2-pick1",
-          "label": "Draw 2, pick 1",
-          "hint": "peek 2 goals, keep 1",
-          "description": "Reveal 2 cards, keep 1 as Goal, discard the other.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "crossroads3",
-          "label": "Crossroads (3)",
-          "hint": "choose 1 of 3 goals (blind deck only)",
-          "description": "Draft from a shared 3-card face-up display.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        }
-      ]
-    },
-    {
-      "id": "deck-exhaustion",
-      "shortKey": "de",
-      "sweepKey": "deck_exhaustion",
-      "group": "scoring-endgame",
-      "sweepGroup": "endgame",
-      "label": "Empty deck",
-      "shortLabel": "Empty deck",
-      "description": "What happens when the draw pile runs empty.",
-      "defaultValue": "reshuffle",
-      "rulesDefault": "reshuffle",
-      "optionalInSweep": false,
-      "options": [
-        {
-          "value": "reshuffle",
-          "label": "Reshuffle",
-          "hint": "shuffle discard into deck",
-          "description": "Reshuffle discard pile first, then enter Sudden Death if both empty.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "reshuffle-sd",
-            "reshuffle-then-sudden-death"
-          ]
-        },
-        {
-          "value": "reshuffle-discard",
-          "label": "Reshuffle discard (draw)",
-          "hint": "reshuffle discard; tie if all empty",
-          "description": "Reshuffle discard pile; end in a draw if deck, discard, and hands all empty.",
-          "sweepCore": false,
-          "inSweep": false,
-          "aliases": []
-        },
-        {
-          "value": "no-reshuffle-sd",
-          "label": "Sudden Death",
-          "hint": "empty deck triggers endgame",
-          "description": "No reshuffle; empty deck starts Sudden Death immediately.",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "sudden-death-only",
-          "label": "Immediate Sudden Death",
-          "hint": "empty deck starts Sudden Death",
-          "description": "Discards stay out; enter Sudden Death immediately when draw pile empties.",
-          "sweepCore": false,
-          "inSweep": false,
-          "aliases": []
-        },
-        {
-          "value": "no-reshuffle-draw",
-          "label": "No reshuffle (draw)",
-          "hint": "play remaining hands then draw",
-          "description": "Discards stay out; play remaining hands and end in a tie when empty.",
-          "sweepCore": false,
-          "inSweep": false,
-          "aliases": []
-        }
-      ]
-    },
-    {
-      "id": "luck",
-      "shortKey": "lk",
-      "sweepKey": "luck",
-      "group": "powers",
-      "sweepGroup": "powers",
-      "label": "Luck",
-      "shortLabel": "Luck",
-      "description": "Card-cycling behavior of Luck (when not assigned Sanctuary).",
-      "defaultValue": "draw3-keep3",
-      "rulesDefault": "replace-hand",
-      "optionalInSweep": false,
-      "powerSwatch": "luck",
-      "options": [
-        {
-          "value": "draw3-keep3",
-          "label": "Draw 3, keep 3",
-          "hint": "draw 3, trim to 3",
-          "description": "Draw 3 cards then trim hand down to 3.",
-          "powerSwatch": "luck",
+          "label": "Draw 2, Pick 1",
+          "hint": "2→1 (disc)",
+          "description": "Draw 2 cards, pick 1 as your new Goal, and discard the other.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "draw2-keep3",
-          "label": "Draw 2, keep 3",
-          "hint": "draw 2, trim to 3",
-          "description": "Draw 2 cards then trim hand down to 3.",
-          "powerSwatch": "luck",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "replace-hand",
-          "label": "Replace hand",
-          "hint": "discard hand, draw 3",
-          "description": "Discard entire hand and draw 3 fresh cards.",
-          "powerSwatch": "luck",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "discard-draw",
-            "discard-and-draw"
-          ]
-        },
-        {
-          "value": "top-deck-power",
-          "label": "Top-deck power",
-          "hint": "flip top card, use either power",
-          "description": "Reveal top deck card and use either of its powers.",
-          "powerSwatch": "luck",
+          "value": "draw1-pick-hand",
+          "label": "Draw 1, Pick Hand",
+          "hint": "1→hand",
+          "description": "Draw 1 card into hand, then set any hand card as your new Goal.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
-        },
-        {
-          "value": "sanctuary",
-          "label": "Sanctuary",
-          "hint": "Luck becomes Sanctuary",
-          "description": "Luck becomes the Sanctuary protection power.",
-          "powerSwatch": "luck",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        }
-      ]
-    },
-    {
-      "id": "command",
-      "shortKey": "cm",
-      "sweepKey": "command",
-      "group": "powers",
-      "sweepGroup": "powers",
-      "label": "Command",
-      "shortLabel": "Command",
-      "description": "Who picks forks and scores points during Command movement.",
-      "defaultValue": "canon5",
-      "rulesDefault": "canon5",
-      "optionalInSweep": false,
-      "powerSwatch": "command",
-      "options": [
-        {
-          "value": "canon5",
-          "label": "Canonical (5)",
-          "hint": "target scores & hazards apply · 5 steps",
-          "description": "Move target 5 steps; target scores matches and suffers hazards normally.",
-          "powerSwatch": "command",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "canonical"
-          ]
-        },
-        {
-          "value": "pos5",
-          "label": "Positional (5)",
-          "hint": "target scores matches; penalties waived · 5 steps",
-          "description": "Move target 5 steps; target still scores Goal matches, while negative score deltas (mismatches, walls, and voids) are waived.",
-          "powerSwatch": "command",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "canon3",
-          "label": "Canonical (3)",
-          "hint": "target scores & hazards apply · 3 steps",
-          "description": "Move target 3 steps; target scores matches and suffers hazards normally.",
-          "powerSwatch": "command",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "pos3",
-          "label": "Positional (3)",
-          "hint": "target scores matches; penalties waived · 3 steps",
-          "description": "Move target 3 steps; target still scores Goal matches, while negative score deltas (mismatches, walls, and voids) are waived.",
-          "powerSwatch": "command",
-          "sweepCore": false,
-          "inSweep": true,
-          "aliases": [
-            "positional-3"
-          ]
-        },
-        {
-          "value": "hijack3",
-          "label": "Hijack (3)",
-          "hint": "move opponent 3 · caster claims matches",
-          "description": "Caster moves target 3 steps and claims matches against the caster's Goal.",
-          "powerSwatch": "command",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "hijack-3"
-          ]
         }
       ]
     },
@@ -611,18 +172,18 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "sanctuary_slot",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Sanctuary",
+      "label": "Sanctuary Slot",
       "shortLabel": "Sanctuary",
-      "description": "Which power (if any) serves as Sanctuary protection.",
-      "defaultValue": "deviance",
-      "rulesDefault": "none",
+      "description": "Selects which single power (if any) becomes Sanctuary.",
+      "defaultValue": "know-how",
+      "rulesDefault": "know-how",
       "optionalInSweep": false,
       "options": [
         {
           "value": "none",
-          "label": "No Sanctuary",
-          "hint": "keep all 16 base powers",
-          "description": "All printed sabotage powers remain active.",
+          "label": "None",
+          "hint": "No slot",
+          "description": "All powers keep their primary effect; no Sanctuary slot.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -630,9 +191,8 @@ export const AXIS_CATALOG: AxisCatalog = {
         {
           "value": "know-how",
           "label": "Know-How",
-          "hint": "swap out Know-How",
-          "description": "Know-How protects; Deviance swaps cards.",
-          "powerSwatch": "know-how",
+          "hint": "KH→Sanc",
+          "description": "Know-How becomes Sanctuary.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -640,20 +200,18 @@ export const AXIS_CATALOG: AxisCatalog = {
         {
           "value": "luck",
           "label": "Luck",
-          "hint": "swap out Luck (clears TrimHand)",
-          "description": "Luck protects; Deviance swaps & Know-How removes.",
-          "powerSwatch": "luck",
+          "hint": "Lk→Sanc",
+          "description": "Luck becomes Sanctuary.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "deviance",
-          "label": "Deviance",
-          "hint": "swap out Deviance",
-          "description": "Deviance protects; Know-How removes cards.",
-          "powerSwatch": "deviance",
-          "sweepCore": true,
+          "value": "philosophy",
+          "label": "Philosophy",
+          "hint": "Ph→Sanc",
+          "description": "Philosophy becomes Sanctuary.",
+          "sweepCore": false,
           "inSweep": true,
           "aliases": []
         }
@@ -665,47 +223,38 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "sanctuary_mode",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Sanctuary scope",
-      "shortLabel": "Scope",
-      "description": "What Sanctuary protects until your next turn.",
-      "defaultValue": "perim-inhab",
-      "rulesDefault": "none",
+      "label": "Sanctuary Scope",
+      "shortLabel": "Sanc Scope",
+      "description": "Protection scope granted by an active Sanctuary slot.",
+      "defaultValue": "self-or-perim",
+      "rulesDefault": "self-or-perim",
       "optionalInSweep": false,
       "options": [
         {
           "value": "none",
-          "label": "Off",
-          "hint": "no Sanctuary active",
-          "description": "Sanctuary is inactive because no power slot holds Sanctuary.",
+          "label": "None",
+          "hint": "Inactive",
+          "description": "Used when sanctuary_slot is none.",
           "sweepCore": false,
           "inSweep": false,
           "aliases": []
         },
         {
-          "value": "self-only",
-          "label": "Self",
-          "hint": "explorer immune to Charm/Command",
-          "description": "Protects your explorer from sabotage.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "perim-only",
-          "label": "Ring",
-          "hint": "7-card perimeter shield",
-          "description": "Protects the 7-card perimeter around your explorer.",
+          "value": "self-or-perim",
+          "label": "Self or Perimeter",
+          "hint": "S | P",
+          "description": "Choose self sabotage immunity or perimeter shield.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": [
-            "perimeter-only"
+            "self-or-perimeter"
           ]
         },
         {
           "value": "self-and-perim",
-          "label": "Self & Ring",
-          "hint": "explorer + 7-card perimeter",
-          "description": "Protects both your explorer and the 7-card perimeter.",
+          "label": "Self & Perimeter",
+          "hint": "S + P",
+          "description": "Grant both self immunity and perimeter shield.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": [
@@ -713,247 +262,184 @@ export const AXIS_CATALOG: AxisCatalog = {
           ]
         },
         {
-          "value": "perim-inhab",
-          "label": "Ring & Pawns",
-          "hint": "7-card perimeter & explorers on it",
-          "description": "Protects 7-card ring and explorers on it.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "perimeter-and-inhabitants"
-          ]
-        },
-        {
-          "value": "self-or-perim",
-          "label": "Self or Ring",
-          "hint": "pick explorer or 7-card ring",
-          "description": "Choose explorer immunity or 7-card perimeter shield.",
+          "value": "card-only",
+          "label": "Card Only",
+          "hint": "1 Card",
+          "description": "Shield one unshielded placed board card (tile only).",
           "sweepCore": false,
           "inSweep": true,
-          "aliases": [
-            "self-or-perimeter"
-          ]
+          "aliases": []
+        },
+        {
+          "value": "self-or-card",
+          "label": "Self or Card",
+          "hint": "S | C",
+          "description": "Choose self immunity or shielding one unshielded board card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "self-and-card",
+          "label": "Self & Card",
+          "hint": "S + C",
+          "description": "Grant self immunity and shield one unshielded board card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
         }
       ]
     },
     {
-      "id": "know-how-override",
-      "shortKey": "kh",
-      "sweepKey": "know_how_override",
+      "id": "luck",
+      "shortKey": "lk",
+      "sweepKey": "luck",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Know-How",
-      "shortLabel": "Know-How",
-      "description": "Card removal behavior of Know-How when not Sanctuary.",
-      "defaultValue": "remove-only",
-      "rulesDefault": "remove-only",
+      "label": "Luck Variant",
+      "shortLabel": "Luck",
+      "description": "Hand-refresh behavior when Luck is not holding Sanctuary.",
+      "defaultValue": "draw3-keep3",
+      "rulesDefault": "draw3-keep3",
       "optionalInSweep": false,
-      "powerSwatch": "know-how",
+      "powerSwatch": "luck",
       "options": [
         {
-          "value": "default",
-          "label": "Standard",
-          "hint": "slot-dependent default",
-          "description": "Uses slot default (Remove + Draw under Deviance Sanctuary, Remove Only otherwise).",
+          "value": "draw3-keep3",
+          "label": "Draw 3, Keep 3",
+          "hint": "D3K3",
+          "description": "Draw 3 cards and keep 3 total.",
+          "sweepCore": true,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "draw2-keep3",
+          "label": "Draw 2, Keep 3",
+          "hint": "D2K3",
+          "description": "Draw 2 cards and keep 3 total.",
+          "sweepCore": true,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "replace-hand",
+          "label": "Replace Hand",
+          "hint": "Discard+3",
+          "description": "Discard your hand and draw a fresh hand.",
+          "sweepCore": true,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "sanctuary",
+          "label": "Sanctuary",
+          "hint": "Slot=Lk",
+          "description": "Sentinel when sanctuary_slot is luck.",
           "sweepCore": false,
           "inSweep": false,
           "aliases": []
-        },
-        {
-          "value": "remove-only",
-          "label": "Remove only",
-          "hint": "remove a tile, no draw",
-          "description": "Discard one uninhabited maze card.",
-          "powerSwatch": "know-how",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "remove-and-draw",
-          "label": "Remove & draw",
-          "hint": "remove a tile and draw 1",
-          "description": "Discard one uninhabited card and draw a card.",
-          "powerSwatch": "know-how",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
         }
       ]
     },
     {
-      "id": "mid-stride",
-      "shortKey": "ms",
-      "sweepKey": "mid_stride_play",
-      "group": "turn-setup",
-      "sweepGroup": "turn",
-      "label": "Mid-stride play",
-      "shortLabel": "Mid-stride",
-      "description": "Pause once at any step 0..=5 of your move to play a card and power, then resume walking.",
-      "defaultValue": "off",
-      "rulesDefault": "off",
+      "id": "philosophy",
+      "shortKey": "ph",
+      "sweepKey": "philosophy_mode",
+      "group": "powers",
+      "sweepGroup": "powers",
+      "label": "Philosophy Variant",
+      "shortLabel": "Philosophy",
+      "description": "Goal-swap effect when Philosophy is not holding Sanctuary.",
+      "defaultValue": "discard-blind-top",
+      "rulesDefault": "discard-blind-top",
       "optionalInSweep": true,
+      "powerSwatch": "philosophy",
       "options": [
         {
-          "value": "off",
-          "label": "Full phase",
-          "hint": "finish move before playing card",
-          "description": "Complete Move and Play as separate turn phases.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "false"
-          ]
-        },
-        {
-          "value": "on",
-          "label": "Mid-Stride Play",
-          "hint": "play card & power mid-move",
-          "description": "Pause mid-move at any step 0..=5 to play your card.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "true"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "two-player-mode",
-      "shortKey": "tp",
-      "sweepKey": "two_player_mode",
-      "group": "turn-setup",
-      "sweepGroup": "turn",
-      "label": "2P mode",
-      "shortLabel": "2P mode",
-      "description": "Standard 1-explorer 2P vs. Twin Explorers (2 explorers per player on 4 interleaved seats).",
-      "defaultValue": "standard",
-      "rulesDefault": "standard",
-      "optionalInSweep": true,
-      "options": [
-        {
-          "value": "standard",
-          "label": "Standard 2P",
-          "hint": "1 pawn per player",
-          "description": "1 explorer per player.",
+          "value": "discard-blind-top",
+          "label": "Discard, Blind Top",
+          "hint": "Blind",
+          "description": "Discard your Goal and draw the top card blindly.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "twin-explorers-min",
-          "label": "Twin Explorers (Min)",
-          "hint": "2 pawns · min score",
-          "description": "2 explorers per player; win when both reach target.",
+          "value": "discard-draw2-pick1",
+          "label": "Discard, Draw 2 Pick 1",
+          "hint": "2→1 (disc)",
+          "description": "Discard Goal, draw 2, keep 1 as Goal, discard the other.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "twin-explorers-sum",
-          "label": "Twin Explorers (Sum)",
-          "hint": "2 pawns · sum score",
-          "description": "2 explorers per player; win on combined team score.",
-          "sweepCore": true,
+          "value": "discard-draw1-hand",
+          "label": "Discard, Draw 1 Hand",
+          "hint": "1→hand",
+          "description": "Discard Goal, draw 1 into hand, pick a new Goal from hand.",
+          "sweepCore": false,
           "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "keep-goal-hand",
+          "label": "Keep Goal in Hand",
+          "hint": "Swap hand",
+          "description": "Take your old Goal into hand and choose a different hand card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "sanctuary",
+          "label": "Sanctuary",
+          "hint": "Slot=Ph",
+          "description": "Sentinel when sanctuary_slot is philosophy.",
+          "sweepCore": false,
+          "inSweep": false,
           "aliases": []
         }
       ]
     },
     {
-      "id": "market",
-      "shortKey": "mk",
-      "sweepKey": "market_mode",
-      "group": "scoring-endgame",
-      "sweepGroup": "void",
-      "label": "Open market",
-      "shortLabel": "Market",
-      "description": "Face-up replacement market with Zero-Click Conveyor auto-flush.",
-      "defaultValue": "blind-deck",
-      "rulesDefault": "blind-deck",
-      "optionalInSweep": true,
-      "options": [
-        {
-          "value": "blind-deck",
-          "label": "Blind deck",
-          "hint": "draw top card blindly",
-          "description": "Draw replacement card blindly from top of deck.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "open-2",
-          "label": "Open Market (2)",
-          "hint": "2 face-up draft cards",
-          "description": "Draft from 2 face-up cards or blind deck top.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "open2"
-          ]
-        },
-        {
-          "value": "open-3",
-          "label": "Open Market (3)",
-          "hint": "3 face-up draft cards",
-          "description": "Draft from 3 face-up cards or blind deck top.",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "open3"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "side-hustle",
-      "shortKey": "sh",
-      "sweepKey": "side_hustle_mode",
+      "id": "command",
+      "shortKey": "cm",
+      "sweepKey": "command",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Side hustle",
-      "shortLabel": "Side hustle",
-      "description": "Grant the played card's other power as a free follow-up for one designated power.",
-      "defaultValue": "off",
-      "rulesDefault": "off",
-      "optionalInSweep": true,
+      "label": "Command Variant",
+      "shortLabel": "Command",
+      "description": "Step budget and hijack scoring for the Command power.",
+      "defaultValue": "hijack3",
+      "rulesDefault": "hijack3",
+      "optionalInSweep": false,
+      "powerSwatch": "command",
       "options": [
         {
-          "value": "off",
-          "label": "Off",
-          "hint": "at most one power per played card",
-          "description": "Every card grants at most one power.",
+          "value": "canon5",
+          "label": "Canonical 5",
+          "hint": "5 steps",
+          "description": "Move an opponent up to 5 steps with normal scoring.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "luck-only",
-          "label": "Luck follow-up",
-          "hint": "Luck also unlocks paired power",
-          "description": "Using Luck also unlocks the card's paired power.",
-          "powerSwatch": "luck",
+          "value": "canon3",
+          "label": "Canonical 3",
+          "hint": "3 steps",
+          "description": "Move an opponent up to 3 steps with normal scoring.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "know-how-only",
-          "label": "Know-How follow-up",
-          "hint": "Know-How also unlocks paired power",
-          "description": "Using Know-How also unlocks the card's paired power.",
-          "powerSwatch": "know-how",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": []
-        },
-        {
-          "value": "greed-only",
-          "label": "Greed follow-up",
-          "hint": "Greed also unlocks paired power",
-          "description": "Using Greed also unlocks the card's paired power.",
-          "powerSwatch": "greed",
+          "value": "hijack3",
+          "label": "Hijack 3",
+          "hint": "3+hijack",
+          "description": "Move an opponent up to 3 steps and claim positive score.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -961,75 +447,51 @@ export const AXIS_CATALOG: AxisCatalog = {
       ]
     },
     {
-      "id": "greed-reinvention",
-      "shortKey": "gr",
-      "sweepKey": "greed_reinvention",
+      "id": "stealth",
+      "shortKey": "st",
+      "sweepKey": "stealth_mode",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Greed reinvention",
-      "shortLabel": "Greed+",
-      "description": "Allow Greed's bonus play to swap a hand card directly into your Goal.",
-      "defaultValue": "off",
-      "rulesDefault": "off",
+      "label": "Stealth Variant",
+      "shortLabel": "Stealth",
+      "description": "Shortcut or teleport scope for the Stealth power.",
+      "defaultValue": "white-only",
+      "rulesDefault": "white-only",
       "optionalInSweep": true,
-      "powerSwatch": "greed",
+      "powerSwatch": "stealth",
       "options": [
         {
-          "value": "off",
-          "label": "Standard Greed",
-          "hint": "bonus card play onto maze only",
-          "description": "Greed bonus play must place a maze card.",
-          "powerSwatch": "greed",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "false"
-          ]
-        },
-        {
-          "value": "on",
-          "label": "Greed Reinvention",
-          "hint": "bonus play may swap a hand card into Goal",
-          "description": "Greed bonus play may swap a hand card into your Goal.",
-          "powerSwatch": "greed",
-          "sweepCore": true,
-          "inSweep": true,
-          "aliases": [
-            "true"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "creativity",
-      "shortKey": "cr",
-      "sweepKey": "creativity_mode",
-      "group": "powers",
-      "sweepGroup": "powers",
-      "label": "Creativity source",
-      "shortLabel": "Creativity",
-      "description": "Whether Creativity can swap a hand card with the Open Market as well as the board.",
-      "defaultValue": "board-only",
-      "rulesDefault": "board-only",
-      "optionalInSweep": true,
-      "powerSwatch": "creativity",
-      "options": [
-        {
-          "value": "board-only",
-          "label": "Board only",
-          "hint": "swap hand card with board card",
-          "description": "Swap a hand card with an uninhabited board card.",
-          "powerSwatch": "creativity",
+          "value": "white-only",
+          "label": "Whitespace Only",
+          "hint": "White",
+          "description": "Shortcut across adjacent whitespace gaps.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "board-or-market",
-          "label": "Board or Market",
-          "hint": "swap hand card with board or Open Market",
-          "description": "Swap a hand card with a board card or Open Market card.",
-          "powerSwatch": "creativity",
+          "value": "white-or-same-card",
+          "label": "White or Same Card",
+          "hint": "White/Card",
+          "description": "Whitespace shortcut if available, else jump on same card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "same-card-only",
+          "label": "Same Card Only",
+          "hint": "Same card",
+          "description": "Teleport to another space on your current card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "local-teleport",
+          "label": "Local Teleport",
+          "hint": "Card+adj",
+          "description": "Teleport within your card or any adjacent card.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
@@ -1037,35 +499,42 @@ export const AXIS_CATALOG: AxisCatalog = {
       ]
     },
     {
-      "id": "faith",
-      "shortKey": "fa",
-      "sweepKey": "faith_mode",
+      "id": "charm",
+      "shortKey": "ca",
+      "sweepKey": "charm_mode",
       "group": "powers",
       "sweepGroup": "powers",
-      "label": "Faith fallback",
-      "shortLabel": "Faith",
-      "description": "Whether Faith can fall back to another player's Goal when your own Goal has no live power.",
-      "defaultValue": "own-goal-only",
-      "rulesDefault": "own-goal-only",
+      "label": "Charm Variant",
+      "shortLabel": "Charm",
+      "description": "Opponent-disruption behavior for the Charm power.",
+      "defaultValue": "flip-only",
+      "rulesDefault": "flip-only",
       "optionalInSweep": true,
-      "powerSwatch": "faith",
+      "powerSwatch": "charm",
       "options": [
         {
-          "value": "own-goal-only",
-          "label": "Own goal only",
-          "hint": "channel power from your own Goal card",
-          "description": "Channel a power from your own Goal card.",
-          "powerSwatch": "faith",
+          "value": "flip-only",
+          "label": "Flip Only",
+          "hint": "Flip",
+          "description": "Flip an opponent's explorer direction.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
         },
         {
-          "value": "table-goal-fallback",
-          "label": "Table fallback",
-          "hint": "fallback to another player’s Goal if yours cannot fire",
-          "description": "Fall back to any live table Goal if your own Goal cannot fire.",
-          "powerSwatch": "faith",
+          "value": "peek-and-swap",
+          "label": "Peek & Swap",
+          "hint": "Peek+swap",
+          "description": "Inspect opponent's hand and optionally swap 1 card (replaces flip).",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "flip-and-peek",
+          "label": "Flip & Peek",
+          "hint": "Flip+peek",
+          "description": "Flip opponent's direction and inspect their hand.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
@@ -1078,18 +547,18 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "chapters_mode",
       "group": "scoring-endgame",
       "sweepGroup": "endgame",
-      "label": "Chapters of life",
+      "label": "Chapters Milestones",
       "shortLabel": "Chapters",
-      "description": "Proportional one-way milestone Goal pivots across the score race.",
+      "description": "One-way proportional Goal pivots across the score track.",
       "defaultValue": "off",
       "rulesDefault": "off",
       "optionalInSweep": true,
       "options": [
         {
           "value": "off",
-          "label": "No chapters",
-          "hint": "single goal all game",
-          "description": "No milestone Goal pivots.",
+          "label": "Off",
+          "hint": "No pivots",
+          "description": "No automatic milestone pivots.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -1097,50 +566,102 @@ export const AXIS_CATALOG: AxisCatalog = {
         {
           "value": "midlife-50",
           "label": "Midlife (50%)",
-          "hint": "1 goal twist at 50% of target",
-          "description": "One Goal pivot at 50% of target score.",
-          "sweepCore": true,
+          "hint": "50%",
+          "description": "One Goal pivot at 50% of target.",
+          "sweepCore": false,
           "inSweep": true,
           "aliases": []
         },
         {
           "value": "late-twist-66",
-          "label": "Late twist (66%)",
-          "hint": "1 goal twist at 66% of target",
-          "description": "One Goal pivot at 66% of target score.",
+          "label": "Late Twist (66%)",
+          "hint": "66%",
+          "description": "One Goal pivot at 66% of target.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
         },
         {
           "value": "three-act-33-66",
-          "label": "Three Acts (33%/66%)",
-          "hint": "2 goal twists at 33% and 66%",
-          "description": "Two Goal pivots at 33% and 66% of target.",
-          "sweepCore": true,
+          "label": "Three-Act (33% & 66%)",
+          "hint": "33/66%",
+          "description": "Two symmetric Goal pivots at 33% and 66% of target.",
+          "sweepCore": false,
           "inSweep": true,
           "aliases": []
         }
       ]
     },
     {
-      "id": "last-lap",
-      "shortKey": "ll",
-      "sweepKey": "last_lap_finale",
-      "group": "turn-setup",
-      "sweepGroup": "endgame",
-      "label": "Last lap finale",
-      "shortLabel": "Last lap",
-      "description": "Reverse explorer setup order plus equal-turns final round with earliest-seat tiebreak.",
+      "id": "side-hustle",
+      "shortKey": "sh",
+      "sweepKey": "side_hustle_mode",
+      "group": "powers",
+      "sweepGroup": "powers",
+      "label": "Side Hustle",
+      "shortLabel": "Side Hustle",
+      "description": "Optional free follow-up granting the played card's other power.",
       "defaultValue": "off",
       "rulesDefault": "off",
       "optionalInSweep": true,
       "options": [
         {
           "value": "off",
-          "label": "Sudden win",
-          "hint": "game ends immediately at target",
-          "description": "First player to reach target points wins immediately.",
+          "label": "Off",
+          "hint": "Single power",
+          "description": "Cards trigger only one power.",
+          "sweepCore": true,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "luck-only",
+          "label": "Luck Only",
+          "hint": "+Luck",
+          "description": "Luck also allows triggering the card's other power.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "know-how-only",
+          "label": "Know-How Only",
+          "hint": "+KH",
+          "description": "Know-How also allows triggering the card's other power.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        },
+        {
+          "value": "greed-only",
+          "label": "Greed Only",
+          "hint": "+Greed",
+          "description": "Greed also allows triggering the card's other power after bonus.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
+        }
+      ]
+    },
+    {
+      "id": "greed-reinvention",
+      "shortKey": "gr",
+      "sweepKey": "greed_reinvention",
+      "group": "powers",
+      "sweepGroup": "powers",
+      "label": "Greed Reinvention",
+      "shortLabel": "Greed Swap",
+      "description": "Allows a Greed bonus play to swap a hand card directly into your Goal.",
+      "defaultValue": "on",
+      "rulesDefault": "on",
+      "optionalInSweep": true,
+      "powerSwatch": "greed",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "hint": "No swap",
+          "description": "Greed bonus plays strictly onto the board.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": [
@@ -1149,14 +670,13 @@ export const AXIS_CATALOG: AxisCatalog = {
         },
         {
           "value": "on",
-          "label": "Last Lap Finale",
-          "hint": "finish equal turns in final round",
-          "description": "Finish the round so all seats take equal turns.",
+          "label": "On",
+          "hint": "Goal swap",
+          "description": "Greed bonus may swap a hand card into your Goal.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": [
-            "true",
-            "earliest-tie"
+            "true"
           ]
         }
       ]
@@ -1167,8 +687,7 @@ export const AXIS_CATALOG: AxisCatalog = {
 export const AXIS_OPTION_VALUES = {
   "board": [
     "open",
-    "pm18",
-    "pm9"
+    "pm18"
   ],
   "chapters_mode": [
     "off",
@@ -1176,37 +695,24 @@ export const AXIS_OPTION_VALUES = {
     "late-twist-66",
     "three-act-33-66"
   ],
+  "charm_mode": [
+    "flip-only",
+    "peek-and-swap",
+    "flip-and-peek"
+  ],
   "command": [
     "canon5",
-    "pos5",
     "canon3",
-    "pos3",
     "hijack3"
-  ],
-  "creativity_mode": [
-    "board-only",
-    "board-or-market"
-  ],
-  "deck_exhaustion": [
-    "reshuffle",
-    "reshuffle-discard",
-    "no-reshuffle-sd",
-    "sudden-death-only",
-    "no-reshuffle-draw"
-  ],
-  "faith_mode": [
-    "own-goal-only",
-    "table-goal-fallback"
   ],
   "fresh_hex": [
     "off",
-    "once-per-turn",
-    "exclude-turn-start"
+    "once-per-turn"
   ],
   "goal_swap": [
     "blind-top",
     "draw2-pick1",
-    "crossroads3"
+    "draw1-pick-hand"
   ],
   "greed_reinvention": [
     "off",
@@ -1214,57 +720,34 @@ export const AXIS_OPTION_VALUES = {
   ],
   "hazard_move": [
     "stop",
-    "ricochet-walls-stop-void",
     "ricochet"
-  ],
-  "hazards": [
-    "physical-only",
-    "canonical",
-    "mismatch-only",
-    "all-three"
-  ],
-  "know_how_override": [
-    "default",
-    "remove-only",
-    "remove-and-draw"
-  ],
-  "last_lap_finale": [
-    "off",
-    "on"
   ],
   "luck": [
     "draw3-keep3",
     "draw2-keep3",
     "replace-hand",
-    "top-deck-power",
     "sanctuary"
   ],
-  "market_mode": [
-    "blind-deck",
-    "open-2",
-    "open-3"
-  ],
-  "mid_stride_play": [
-    "off",
-    "on"
-  ],
-  "power_use": [
-    "mandatory",
-    "optional"
+  "philosophy_mode": [
+    "discard-blind-top",
+    "discard-draw2-pick1",
+    "discard-draw1-hand",
+    "keep-goal-hand",
+    "sanctuary"
   ],
   "sanctuary_mode": [
     "none",
-    "self-only",
-    "perim-only",
+    "self-or-perim",
     "self-and-perim",
-    "perim-inhab",
-    "self-or-perim"
+    "card-only",
+    "self-or-card",
+    "self-and-card"
   ],
   "sanctuary_slot": [
     "none",
     "know-how",
     "luck",
-    "deviance"
+    "philosophy"
   ],
   "side_hustle_mode": [
     "off",
@@ -1272,28 +755,18 @@ export const AXIS_OPTION_VALUES = {
     "know-how-only",
     "greed-only"
   ],
-  "turn_order": [
-    "choice",
-    "move-first",
-    "play-then-move"
-  ],
-  "two_player_mode": [
-    "standard",
-    "twin-explorers-min",
-    "twin-explorers-sum"
-  ],
-  "void_rule": [
-    "optional-swap",
-    "auto-replace",
-    "keep-goal"
+  "stealth_mode": [
+    "white-only",
+    "white-or-same-card",
+    "same-card-only",
+    "local-teleport"
   ]
 } as const;
 
 export const SWEEP_AXIS_OPTION_VALUES = {
   "board": [
     "open",
-    "pm18",
-    "pm9"
+    "pm18"
   ],
   "chapters_mode": [
     "off",
@@ -1301,34 +774,24 @@ export const SWEEP_AXIS_OPTION_VALUES = {
     "late-twist-66",
     "three-act-33-66"
   ],
+  "charm_mode": [
+    "flip-only",
+    "peek-and-swap",
+    "flip-and-peek"
+  ],
   "command": [
     "canon5",
-    "pos5",
     "canon3",
-    "pos3",
     "hijack3"
-  ],
-  "creativity_mode": [
-    "board-only",
-    "board-or-market"
-  ],
-  "deck_exhaustion": [
-    "reshuffle",
-    "no-reshuffle-sd"
-  ],
-  "faith_mode": [
-    "own-goal-only",
-    "table-goal-fallback"
   ],
   "fresh_hex": [
     "off",
-    "once-per-turn",
-    "exclude-turn-start"
+    "once-per-turn"
   ],
   "goal_swap": [
     "blind-top",
     "draw2-pick1",
-    "crossroads3"
+    "draw1-pick-hand"
   ],
   "greed_reinvention": [
     "off",
@@ -1336,55 +799,31 @@ export const SWEEP_AXIS_OPTION_VALUES = {
   ],
   "hazard_move": [
     "stop",
-    "ricochet-walls-stop-void",
     "ricochet"
-  ],
-  "hazards": [
-    "physical-only",
-    "canonical",
-    "mismatch-only",
-    "all-three"
-  ],
-  "know_how_override": [
-    "remove-only",
-    "remove-and-draw"
-  ],
-  "last_lap_finale": [
-    "off",
-    "on"
   ],
   "luck": [
     "draw3-keep3",
     "draw2-keep3",
-    "replace-hand",
-    "top-deck-power",
-    "sanctuary"
+    "replace-hand"
   ],
-  "market_mode": [
-    "blind-deck",
-    "open-2",
-    "open-3"
-  ],
-  "mid_stride_play": [
-    "off",
-    "on"
-  ],
-  "power_use": [
-    "mandatory",
-    "optional"
+  "philosophy_mode": [
+    "discard-blind-top",
+    "discard-draw2-pick1",
+    "discard-draw1-hand",
+    "keep-goal-hand"
   ],
   "sanctuary_mode": [
-    "self-only",
-    "perim-only",
+    "self-or-perim",
     "self-and-perim",
-    "perim-inhab",
-    "self-or-perim"
+    "card-only",
+    "self-or-card",
+    "self-and-card"
   ],
   "sanctuary_slot": [
     "none",
     "know-how",
     "luck",
-    "deviance"
+    "philosophy"
   ],
   "side_hustle_mode": [
     "off",
@@ -1392,19 +831,11 @@ export const SWEEP_AXIS_OPTION_VALUES = {
     "know-how-only",
     "greed-only"
   ],
-  "turn_order": [
-    "choice",
-    "move-first",
-    "play-then-move"
-  ],
-  "two_player_mode": [
-    "standard",
-    "twin-explorers-min",
-    "twin-explorers-sum"
-  ],
-  "void_rule": [
-    "optional-swap",
-    "auto-replace"
+  "stealth_mode": [
+    "white-only",
+    "white-or-same-card",
+    "same-card-only",
+    "local-teleport"
   ]
 } as const;
 
@@ -1417,8 +848,7 @@ export const AXIS_BY_SWEEP_KEY: Readonly<Record<SweepAxisKey, AxisSpec>> = Objec
 export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string, string>>>> = {
   "board": {
     "open": "open",
-    "pm18": "pm18",
-    "pm9": "pm9"
+    "pm18": "pm18"
   },
   "chapters": {
     "late-twist-66": "late-twist-66",
@@ -1426,42 +856,23 @@ export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string
     "off": "off",
     "three-act-33-66": "three-act-33-66"
   },
+  "charm": {
+    "flip-and-peek": "flip-and-peek",
+    "flip-only": "flip-only",
+    "peek-and-swap": "peek-and-swap"
+  },
   "command": {
     "canon3": "canon3",
     "canon5": "canon5",
-    "canonical": "canon5",
-    "hijack-3": "hijack3",
-    "hijack3": "hijack3",
-    "pos3": "pos3",
-    "pos5": "pos5",
-    "positional-3": "pos3"
-  },
-  "creativity": {
-    "board-only": "board-only",
-    "board-or-market": "board-or-market"
-  },
-  "deck-exhaustion": {
-    "no-reshuffle-draw": "no-reshuffle-draw",
-    "no-reshuffle-sd": "no-reshuffle-sd",
-    "reshuffle": "reshuffle",
-    "reshuffle-discard": "reshuffle-discard",
-    "reshuffle-sd": "reshuffle",
-    "reshuffle-then-sudden-death": "reshuffle",
-    "sudden-death-only": "sudden-death-only"
-  },
-  "faith": {
-    "own-goal-only": "own-goal-only",
-    "table-goal-fallback": "table-goal-fallback"
+    "hijack3": "hijack3"
   },
   "fresh-hex": {
-    "exclude-start": "exclude-turn-start",
-    "exclude-turn-start": "exclude-turn-start",
     "off": "off",
     "once-per-turn": "once-per-turn"
   },
   "goal-swap": {
     "blind-top": "blind-top",
-    "crossroads3": "crossroads3",
+    "draw1-pick-hand": "draw1-pick-hand",
     "draw2-pick1": "draw2-pick1"
   },
   "greed-reinvention": {
@@ -1472,74 +883,36 @@ export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string
   },
   "hazard-move": {
     "ricochet": "ricochet",
-    "ricochet-wall": "ricochet-walls-stop-void",
-    "ricochet-walls-stop-void": "ricochet-walls-stop-void",
-    "stop": "stop",
-    "stop-on-hazard": "stop"
-  },
-  "hazards": {
-    "all-three": "all-three",
-    "canon": "canonical",
-    "canonical": "canonical",
-    "mismatch-only": "mismatch-only",
-    "phys0": "physical-only",
-    "physical-only": "physical-only"
-  },
-  "know-how-override": {
-    "default": "default",
-    "remove-and-draw": "remove-and-draw",
-    "remove-only": "remove-only"
-  },
-  "last-lap": {
-    "earliest-tie": "on",
-    "false": "off",
-    "off": "off",
-    "on": "on",
-    "true": "on"
+    "stop": "stop"
   },
   "luck": {
-    "discard-and-draw": "replace-hand",
-    "discard-draw": "replace-hand",
     "draw2-keep3": "draw2-keep3",
     "draw3-keep3": "draw3-keep3",
     "replace-hand": "replace-hand",
-    "sanctuary": "sanctuary",
-    "top-deck-power": "top-deck-power"
+    "sanctuary": "sanctuary"
   },
-  "market": {
-    "blind-deck": "blind-deck",
-    "open-2": "open-2",
-    "open-3": "open-3",
-    "open2": "open-2",
-    "open3": "open-3"
-  },
-  "mid-stride": {
-    "false": "off",
-    "off": "off",
-    "on": "on",
-    "true": "on"
-  },
-  "power-use": {
-    "mandatory": "mandatory",
-    "optional": "optional"
+  "philosophy": {
+    "discard-blind-top": "discard-blind-top",
+    "discard-draw1-hand": "discard-draw1-hand",
+    "discard-draw2-pick1": "discard-draw2-pick1",
+    "keep-goal-hand": "keep-goal-hand",
+    "sanctuary": "sanctuary"
   },
   "sanctuary-mode": {
+    "card-only": "card-only",
     "none": "none",
-    "perim-inhab": "perim-inhab",
-    "perim-only": "perim-only",
-    "perimeter-and-inhabitants": "perim-inhab",
-    "perimeter-only": "perim-only",
+    "self-and-card": "self-and-card",
     "self-and-perim": "self-and-perim",
     "self-and-perimeter": "self-and-perim",
-    "self-only": "self-only",
+    "self-or-card": "self-or-card",
     "self-or-perim": "self-or-perim",
     "self-or-perimeter": "self-or-perim"
   },
   "sanctuary-slot": {
-    "deviance": "deviance",
     "know-how": "know-how",
     "luck": "luck",
-    "none": "none"
+    "none": "none",
+    "philosophy": "philosophy"
   },
   "side-hustle": {
     "greed-only": "greed-only",
@@ -1547,319 +920,11 @@ export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string
     "luck-only": "luck-only",
     "off": "off"
   },
-  "turn-order": {
-    "choice": "choice",
-    "choice-per-turn": "choice",
-    "move-first": "move-first",
-    "move-then-play": "move-first",
-    "play-first": "play-then-move",
-    "play-then-move": "play-then-move"
-  },
-  "two-player-mode": {
-    "standard": "standard",
-    "twin-explorers-min": "twin-explorers-min",
-    "twin-explorers-sum": "twin-explorers-sum"
-  },
-  "void-rule": {
-    "auto-replace": "auto-replace",
-    "keep-goal": "keep-goal",
-    "optional-swap": "optional-swap",
-    "replace-goal": "auto-replace"
-  }
-};
-
-export const AXIS_OPTION_WIRE_PATCHES: Readonly<
-  Record<SweepAxisKey, Readonly<Record<string, Readonly<Record<string, string | number | boolean | null>>>>>
-> = {
-  "board": {
-    "open": {
-      "boardRadiusLimit": null,
-      "infinitePlaymat": false
-    },
-    "pm18": {
-      "boardRadiusLimit": 3,
-      "infinitePlaymat": true,
-      "playmatRimMode": "full18-loops"
-    },
-    "pm9": {
-      "boardRadiusLimit": 3,
-      "infinitePlaymat": true,
-      "playmatRimMode": "half9-loops"
-    }
-  },
-  "chapters_mode": {
-    "late-twist-66": {
-      "chaptersMode": "late-twist-66"
-    },
-    "midlife-50": {
-      "chaptersMode": "midlife-50"
-    },
-    "off": {
-      "chaptersMode": "off"
-    },
-    "three-act-33-66": {
-      "chaptersMode": "three-act-33-66"
-    }
-  },
-  "command": {
-    "canon3": {
-      "commandMode": "canonical",
-      "commandSteps": 3
-    },
-    "canon5": {
-      "commandMode": "canonical",
-      "commandSteps": 5
-    },
-    "hijack3": {
-      "commandMode": "hijack-score",
-      "commandSteps": 3
-    },
-    "pos3": {
-      "commandMode": "positional-only",
-      "commandSteps": 3
-    },
-    "pos5": {
-      "commandMode": "positional-only",
-      "commandSteps": 5
-    }
-  },
-  "creativity_mode": {
-    "board-only": {
-      "creativityMode": "board-only"
-    },
-    "board-or-market": {
-      "creativityMode": "board-or-market"
-    }
-  },
-  "deck_exhaustion": {
-    "no-reshuffle-draw": {
-      "deckExhaustionMode": "no-reshuffle-draw"
-    },
-    "no-reshuffle-sd": {
-      "deckExhaustionMode": "sudden-death-only"
-    },
-    "reshuffle": {
-      "deckExhaustionMode": "reshuffle-then-sudden-death"
-    },
-    "reshuffle-discard": {
-      "deckExhaustionMode": "reshuffle-discard"
-    },
-    "sudden-death-only": {
-      "deckExhaustionMode": "sudden-death-only"
-    }
-  },
-  "faith_mode": {
-    "own-goal-only": {
-      "faithMode": "own-goal-only"
-    },
-    "table-goal-fallback": {
-      "faithMode": "table-goal-fallback"
-    }
-  },
-  "fresh_hex": {
-    "exclude-turn-start": {
-      "freshHexMode": "exclude-turn-start"
-    },
-    "off": {
-      "freshHexMode": "off"
-    },
-    "once-per-turn": {
-      "freshHexMode": "once-per-turn"
-    }
-  },
-  "goal_swap": {
-    "blind-top": {
-      "goalSwapMode": "blind-top"
-    },
-    "crossroads3": {
-      "goalSwapMode": "crossroads3"
-    },
-    "draw2-pick1": {
-      "goalSwapMode": "draw2-pick1"
-    }
-  },
-  "greed_reinvention": {
-    "off": {
-      "greedReinvention": false
-    },
-    "on": {
-      "greedReinvention": true
-    }
-  },
-  "hazard_move": {
-    "ricochet": {
-      "hazardMoveMode": "ricochet"
-    },
-    "ricochet-walls-stop-void": {
-      "hazardMoveMode": "ricochet-walls-stop-void"
-    },
-    "stop": {
-      "hazardMoveMode": "stop-on-hazard"
-    }
-  },
-  "hazards": {
-    "all-three": {
-      "deadEndPenalty": -1,
-      "mismatchPoints": -1,
-      "voidPoints": -1
-    },
-    "canonical": {
-      "deadEndPenalty": -1,
-      "mismatchPoints": -1,
-      "voidPoints": 0
-    },
-    "mismatch-only": {
-      "deadEndPenalty": 0,
-      "mismatchPoints": -1,
-      "voidPoints": 0
-    },
-    "physical-only": {
-      "deadEndPenalty": -1,
-      "mismatchPoints": 0,
-      "voidPoints": -1
-    }
-  },
-  "know_how_override": {
-    "default": {},
-    "remove-and-draw": {
-      "knowHowMode": "remove-and-draw"
-    },
-    "remove-only": {
-      "knowHowMode": "remove-only"
-    }
-  },
-  "last_lap_finale": {
-    "off": {
-      "lastLapFinale": false
-    },
-    "on": {
-      "lastLapFinale": true
-    }
-  },
-  "luck": {
-    "draw2-keep3": {
-      "luckMode": "draw2-keep3"
-    },
-    "draw3-keep3": {
-      "luckMode": "draw3-keep3"
-    },
-    "replace-hand": {
-      "luckMode": "discard-and-draw"
-    },
-    "sanctuary": {
-      "luckMode": "sanctuary"
-    },
-    "top-deck-power": {
-      "luckMode": "top-deck-power"
-    }
-  },
-  "market_mode": {
-    "blind-deck": {
-      "marketMode": "blind-deck"
-    },
-    "open-2": {
-      "marketMode": "open2"
-    },
-    "open-3": {
-      "marketMode": "open3"
-    }
-  },
-  "mid_stride_play": {
-    "off": {
-      "midStridePlay": false
-    },
-    "on": {
-      "midStridePlay": true
-    }
-  },
-  "power_use": {
-    "mandatory": {
-      "optionalPower": false
-    },
-    "optional": {
-      "optionalPower": true
-    }
-  },
-  "sanctuary_mode": {
-    "none": {},
-    "perim-inhab": {
-      "sanctuaryMode": "perimeter-and-inhabitants"
-    },
-    "perim-only": {
-      "sanctuaryMode": "perimeter-only"
-    },
-    "self-and-perim": {
-      "sanctuaryMode": "self-and-perimeter"
-    },
-    "self-only": {
-      "sanctuaryMode": "self-only"
-    },
-    "self-or-perim": {
-      "sanctuaryMode": "self-or-perimeter"
-    }
-  },
-  "sanctuary_slot": {
-    "deviance": {
-      "devianceMode": "sanctuary"
-    },
-    "know-how": {
-      "devianceMode": "swap-cards",
-      "knowHowMode": "sanctuary"
-    },
-    "luck": {
-      "devianceMode": "swap-cards",
-      "luckMode": "sanctuary"
-    },
-    "none": {
-      "devianceMode": "swap-cards"
-    }
-  },
-  "side_hustle_mode": {
-    "greed-only": {
-      "sideHustleMode": "greed-only"
-    },
-    "know-how-only": {
-      "sideHustleMode": "know-how-only"
-    },
-    "luck-only": {
-      "sideHustleMode": "luck-only"
-    },
-    "off": {
-      "sideHustleMode": "off"
-    }
-  },
-  "turn_order": {
-    "choice": {
-      "turnOrderMode": "choice-per-turn"
-    },
-    "move-first": {
-      "turnOrderMode": "move-then-play"
-    },
-    "play-then-move": {
-      "turnOrderMode": "play-then-move"
-    }
-  },
-  "two_player_mode": {
-    "standard": {
-      "twoPlayerMode": "standard"
-    },
-    "twin-explorers-min": {
-      "twoPlayerMode": "twin-explorers-min"
-    },
-    "twin-explorers-sum": {
-      "twoPlayerMode": "twin-explorers-sum"
-    }
-  },
-  "void_rule": {
-    "auto-replace": {
-      "voidBehavior": "replace-goal"
-    },
-    "keep-goal": {
-      "voidBehavior": "keep-goal"
-    },
-    "optional-swap": {
-      "voidBehavior": "optional-swap"
-    }
+  "stealth": {
+    "local-teleport": "local-teleport",
+    "same-card-only": "same-card-only",
+    "white-only": "white-only",
+    "white-or-same-card": "white-or-same-card"
   }
 };
 

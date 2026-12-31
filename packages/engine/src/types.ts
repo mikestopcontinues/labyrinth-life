@@ -1,46 +1,68 @@
 import type {
-  AvatarAbility,
-  BoardModifyScope,
+  BoardTopology,
+  ChaptersMode,
+  CharmMode,
+  CommandMode,
+  DefenseSlot,
   Facing,
+  FreshHexMode,
+  GoalSwapMode,
+  HazardMoveMode,
   HexCoord,
-  PlaymatRimMode,
+  LuckMode,
+  PhilosophyMode,
   Portal,
   Power,
   PowerSpec as ContractPowerSpec,
   PowerTone,
-  SanctuaryMode,
+  RulesetSpec,
+  SanctuaryScope,
+  SideHustleMode,
+  StealthMode,
   TileType,
   TurnOrderChoice,
-  TurnOrderMode,
   WireActiveMoveContext,
   WireCardDef,
   WireEngineError,
-  WireExhaustionModeChoice,
-  WireExhaustionResume,
   WireExplorerState,
   WireGameAction,
   WireGameEvent,
   WireGamePhase,
   WireGameState,
+  WireGoalPickResume,
+  WireGoalSwapResume,
   WirePendingPowerContext,
   WirePlacedCard,
   WirePlayerState,
-  WireRulesetConfig,
+  WireSanctuaryTarget,
   WireTilePos,
+  WireTurnResume,
 } from '@lablife/contract';
 
 export type {
-  AvatarAbility,
-  BoardModifyScope,
+  BoardTopology,
+  ChaptersMode,
+  CharmMode,
+  CommandMode,
+  DefenseSlot,
   Facing,
+  FreshHexMode,
+  GoalSwapMode,
+  HazardMoveMode,
   HexCoord,
-  PlaymatRimMode,
+  LuckMode,
+  PhilosophyMode,
   Portal,
-  SanctuaryMode,
+  RulesetSpec,
+  SanctuaryScope,
+  SideHustleMode,
+  StealthMode,
   TileType,
   TurnOrderChoice,
-  TurnOrderMode,
 };
+
+/** Playmat rim loop geometry (Full 18 for MP v13 `pm18`, Half 9 retained for Solo playmat). */
+export type PlaymatRimMode = 'full18-loops' | 'half9-loops';
 
 type DeepReadonly<T> = T extends readonly (infer U)[]
   ? readonly DeepReadonly<U>[]
@@ -148,13 +170,12 @@ export type PlayerConfig = {
 };
 
 type OptionalPlayerStateKeys =
-  | 'avatarAbility'
-  | 'avatarCharges'
-  | 'wardUntilTurn'
+  | 'handKnownBy'
   | 'sabotageImmuneUntilTurn'
   | 'perimeterShieldCoord'
   | 'perimeterShieldUntilTurn'
-  | 'perimeterProtectsInhabitants'
+  | 'shieldedCardId'
+  | 'cardShieldUntilTurn'
   | 'chaptersCompleted';
 
 export type PlayerState = PartialBy<
@@ -168,7 +189,10 @@ export type PlayerState = PartialBy<
 
 export type ActiveMoveContext = DeepReadonly<WireActiveMoveContext>;
 export type PendingPowerContext = DeepReadonly<WirePendingPowerContext>;
-export type ExhaustionResume = DeepReadonly<WireExhaustionResume>;
+export type TurnResume = DeepReadonly<WireTurnResume>;
+export type GoalSwapResume = DeepReadonly<WireGoalSwapResume>;
+export type GoalPickResume = DeepReadonly<WireGoalPickResume>;
+export type SanctuaryTarget = DeepReadonly<WireSanctuaryTarget>;
 export type GamePhase = DeepReadonly<WireGamePhase>;
 export type GameEvent = Readonly<WireGameEvent>;
 export type EngineError = Readonly<WireEngineError>;
@@ -205,90 +229,26 @@ type NarrowWireAction<A> = A extends { type: 'setup-place' }
                   }
                 : A extends { type: 'power-know-how' }
                   ? Omit<DeepReadonly<A>, 'cardKey'> & { readonly cardKey: CoordKey }
-                  : A extends { type: 'choose-exhaustion' }
-                    ? {
-                        readonly type: 'choose-exhaustion';
-                        readonly mode: WireExhaustionModeChoice;
-                      }
-                    : DeepReadonly<A>;
+                  : DeepReadonly<A>;
 
 export type GameAction = NarrowWireAction<WireGameAction>;
-
-type OptionalRulesetKeys =
-  | 'playmatRimMode'
-  | 'overdriveMode'
-  | 'devianceMode'
-  | 'knowHowMode'
-  | 'sanctuaryMode'
-  | 'luckMode'
-  | 'commandMode'
-  | 'voidBehavior'
-  | 'hazardMoveMode'
-  | 'voidPoints'
-  | 'luckDrawCount'
-  | 'turnOrderMode'
-  | 'boardModifyScope'
-  | 'placementScope'
-  | 'sabotageCooldownTurns'
-  | 'avatarSinglePowerGoal'
-  | 'avatarAbilityCharges'
-  | 'optionalPower'
-  | 'freshHexMode'
-  | 'goalSwapMode'
-  | 'greedReinvention'
-  | 'chaptersMode'
-  | 'sideHustleMode'
-  | 'lastLapFinale'
-  | 'midStridePlay'
-  | 'marketMode'
-  | 'creativityMode'
-  | 'faithMode'
-  | 'twoPlayerMode';
-
-export type RulesetConfig = PartialBy<
-  Omit<DeepReadonly<WireRulesetConfig>, 'targetPointsByPlayerCount' | 'disabledPowers'> & {
-    readonly targetPointsByPlayerCount: Readonly<Record<number, number>>;
-    readonly disabledPowers: readonly PowerName[];
-  },
-  OptionalRulesetKeys
->;
 
 type OptionalGameStateKeys =
   | 'reshuffles'
   | 'turnMoved'
   | 'turnPlayedCard'
-  | 'turnUsedAvatar'
   | 'pendingHandTrim'
   | 'bonusMoveSteps'
-  | 'crossroadsCards'
-  | 'marketCards'
-  | 'marketBlindStreak'
   | 'pendingChapterPivots'
-  | 'isTwinExplorers'
   | 'turnScoredCoords'
-  | 'finalRoundTriggered'
-  | 'sideHustleFollowup'
-  | 'pausedMove'
-  | 'deferredGreedDepth';
+  | 'sideHustleFollowup';
 
 export type GameState = PartialBy<
-  Omit<
-    DeepReadonly<WireGameState>,
-    | 'ruleset'
-    | 'cardsById'
-    | 'board'
-    | 'players'
-    | 'sideHustleFollowup'
-    | 'pausedMove'
-    | 'deferredGreedDepth'
-  > & {
-    readonly ruleset: RulesetConfig;
+  Omit<DeepReadonly<WireGameState>, 'cardsById' | 'board' | 'players' | 'sideHustleFollowup'> & {
     readonly cardsById: Readonly<Record<number, CardDef>>;
     readonly board: Readonly<Record<CoordKey, PlacedCard>>;
     readonly players: readonly PlayerState[];
     readonly sideHustleFollowup?: readonly [number, PowerName, number] | null;
-    readonly pausedMove?: ActiveMoveContext | null;
-    readonly deferredGreedDepth?: number | null;
   },
   OptionalGameStateKeys
 >;
@@ -304,5 +264,6 @@ type _WireParityChecks = [
   AssertAssignable<GamePhase, DeepReadonly<WireGamePhase>>,
   AssertAssignable<GameEvent, Readonly<WireGameEvent>>,
   AssertAssignable<EngineError, Readonly<WireEngineError>>,
+  AssertAssignable<SanctuaryTarget, DeepReadonly<WireSanctuaryTarget>>,
 ];
 export type WireParityVerified = _WireParityChecks;

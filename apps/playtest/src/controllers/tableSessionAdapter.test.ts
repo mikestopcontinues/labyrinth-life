@@ -1,4 +1,4 @@
-import { CANONICAL_ONLINE_RULESET, PLAYER_COLORS } from '@lablife/engine';
+import { CANONICAL_RULESET, PLAYER_COLORS } from '@lablife/engine';
 import { describe, expect, it } from 'vitest';
 import { MpTableSessionAdapter, toHandPlayerView, toHistoryViewState } from './tableSessionAdapter';
 
@@ -10,7 +10,7 @@ describe('MpTableSessionAdapter & tabletop view projections', () => {
         { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
         { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
 
     expect(adapter.kind).toBe('multiplayer');
@@ -45,7 +45,7 @@ describe('MpTableSessionAdapter & tabletop view projections', () => {
 
     // Narrow view projections strip multiplayer-only state cleanly
     const histView = toHistoryViewState(initial);
-    expect(histView.rulesetName).toBe(initial.ruleset.name);
+    expect(histView.rulesetName).toBe('v13 · Open Table');
     expect(histView.turn).toBe(initial.turn);
     expect(histView.events).toBe(initial.events);
 

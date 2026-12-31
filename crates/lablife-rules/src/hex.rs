@@ -1,4 +1,20 @@
-use crate::types::{EdgeIdx, HexCoord, PlaymatRimMode, PlaymatSpec};
+use crate::types::{EdgeIdx, HexCoord};
+
+/// Playmat perimeter loop density for graph-layer rim resolution (shared by MP `Playmat18` and
+/// Solo `pm9`/`pm18`; decoupled from `lablife-core`'s MP `RulesetSpec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaymatRimMode {
+    Full18Loops,
+    Half9Loops,
+}
+
+/// Playmat radius + perimeter rim loop specification for graph-layer navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlaymatSpec {
+    pub radius: i16,
+    pub rim_mode: PlaymatRimMode,
+}
 
 pub const INFINITE_PLAYMAT_RADIUS: i16 = 3;
 
@@ -93,7 +109,6 @@ pub struct PlaymatRimExit {
 /// Resolves an outer edge exiting the Infinite Play Mat rim with configurable loop density:
 /// - `Full18Loops`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
 /// - `Half9Loops`: 9 evenly-alternating rim U-turn loops around the perimeter.
-/// - `SixLoops`: 6 centered side-boundary U-turn loops (1 per hex side).
 #[inline]
 pub fn get_playmat_rim_exit_with_spec(
     coord: HexCoord,
@@ -106,13 +121,6 @@ pub fn get_playmat_rim_exit_with_spec(
     let s = -o.q - o.r;
     match spec.rim_mode {
         PlaymatRimMode::Full18Loops => Some(exit),
-        PlaymatRimMode::SixLoops => {
-            // Centered slot on each side of the hex ring has two cube coords with |c| == ring / 2
-            let half = ring / 2;
-            let count_half =
-                (o.q.abs() == half) as u8 + (o.r.abs() == half) as u8 + (s.abs() == half) as u8;
-            if count_half >= 2 { Some(exit) } else { None }
-        }
         PlaymatRimMode::Half9Loops => {
             // Compute exact perimeter slot index 0..(6 * (ring - 1)) around the radius+1 ring.
             // Every side has (ring - 1) side-boundary loops; keeping even global loop indices yields

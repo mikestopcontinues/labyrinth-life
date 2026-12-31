@@ -1,23 +1,15 @@
-import { getPowerThemeMeta } from '@lablife/contract';
-import type {
-  CardDef,
-  CoordKey,
-  GameAction,
-  GameState,
-  PowerName,
-  RulesetConfig,
-} from '@lablife/engine';
+import { getPowerThemeMeta, type RulesetSpec } from '@lablife/contract';
+import type { CardDef, CoordKey, GameAction, GameState, PowerName } from '@lablife/engine';
 import { CardSvg, OUTER_HEX_PATH, PowerPill } from '@lablife/ui';
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
 import styles from './TurnPromptPill.module.css';
-
-export type CreativityMarketAction = Extract<GameAction, { type: 'power-creativity-market' }>;
 
 export type CardChoiceOptionProps = {
   readonly card: CardDef;
   readonly clipId: string;
   readonly ariaLabel?: string;
+  readonly selected?: boolean;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onSelect: () => void;
@@ -30,6 +22,9 @@ export function CardChoiceOption(props: CardChoiceOptionProps) {
         type="button"
         class={styles.cardChoiceBtn}
         aria-label={props.ariaLabel}
+        aria-pressed={
+          props.selected !== undefined ? (props.selected ? 'true' : 'false') : undefined
+        }
         onClick={props.onSelect}
       >
         <CardSvg
@@ -53,7 +48,7 @@ export function CardChoiceOption(props: CardChoiceOptionProps) {
 
 type PowerOptionButtonProps = {
   readonly power: PowerName;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly onSelect: () => void;
 };
 
@@ -74,7 +69,7 @@ function PowerOptionButton(props: PowerOptionButtonProps) {
 }
 
 export type ChoosePowerPanelProps = {
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
   readonly legalActions: readonly GameAction[];
   readonly onDispatch: (action: GameAction) => void;
 };
@@ -112,56 +107,170 @@ export function ChoosePowerPanel(props: ChoosePowerPanelProps) {
   );
 }
 
-export type CreativityMarketPanelProps = {
+export type CharmSwapPanelProps = {
   readonly state: GameState;
-  readonly actions: readonly CreativityMarketAction[];
+  readonly targetPlayerId: number;
+  readonly legalActions: readonly GameAction[];
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onDispatch: (action: GameAction) => void;
 };
 
-export function CreativityMarketPanel(props: CreativityMarketPanelProps) {
+export function CharmSwapPanel(props: CharmSwapPanelProps) {
+  const [pickedOwnId, setPickedOwnId] = createSignal<number | null>(null);
+  const [pickedOppId, setPickedOppId] = createSignal<number | null>(null);
+
+  const actor = () => props.state.players[props.state.activePlayerIndex];
+  const target = () => props.state.players[props.targetPlayerId];
+
+  const canSkip = createMemo(() =>
+    props.legalActions.some(
+      (a) =>
+        a.type === 'charm-swap-cards' &&
+        (a.ownCardId === undefined || a.ownCardId === null) &&
+        (a.targetCardId === undefined || a.targetCardId === null),
+    ),
+  );
+
+  const matchingSwapAction = createMemo(() => {
+    const own = pickedOwnId();
+    const opp = pickedOppId();
+    if (own === null || opp === null) return null;
+    return (
+      props.legalActions.find(
+        (a): a is Extract<GameAction, { type: 'charm-swap-cards' }> =>
+          a.type === 'charm-swap-cards' && a.ownCardId === own && a.targetCardId === opp,
+      ) ?? null
+    );
+  });
+
+  const ownHandIds = createMemo(() => actor()?.hand ?? []);
+  const oppHandIds = createMemo(() => target()?.hand ?? []);
+
   return (
-    <div class={styles.cardChoicePanel} role="dialog" aria-label="Swap hand card with Open Market">
+    <div
+      class={styles.cardChoicePanel}
+      role="dialog"
+      aria-label={`Charm Peek & Swap with ${target()?.name ?? 'opponent'}`}
+    >
       <div class={styles.cardChoiceHeader}>
-        <strong>Creativity — Swap with Open Market (or click a board card)</strong>
-        <span>Exchange your selected hand card directly with a face-up market card.</span>
+        <strong>Charm — Peek &amp; Swap with {target()?.name ?? 'opponent'}</strong>
+        <span>
+          Their hand is revealed below. Select one card from theirs and one from yours to trade, or
+          skip.
+        </span>
       </div>
-      <div class={styles.cardChoiceGrid}>
-        <For each={props.actions}>
-          {(act) => {
-            const card = () => props.state.cardsById[act.marketCardId]!;
+      <div class={styles.cardChoiceGrid} aria-label="Opponent hand">
+        <For each={oppHandIds()}>
+          {(cardId) => {
+            const card = () => props.state.cardsById[cardId]!;
             return (
               <CardChoiceOption
                 card={card()}
-                clipId={`creativity-market-${act.marketCardId}`}
-                ariaLabel={`Swap with market card ${card().roleName.replace(/\s+/g, ' ').trim()}`}
+                clipId={`charm-opp-${cardId}`}
+                selected={pickedOppId() === cardId}
+                ariaLabel={`Take ${card().roleName.replace(/\s+/g, ' ').trim()}`}
                 titleOverrides={props.titleOverrides}
                 blurbOverrides={props.blurbOverrides}
-                onSelect={() => props.onDispatch(act)}
+                onSelect={() => setPickedOppId((prev) => (prev === cardId ? null : cardId))}
               />
             );
           }}
         </For>
       </div>
+      <Show when={ownHandIds().length > 0}>
+        <div class={styles.btnRow} aria-label="Your card to give">
+          <span>Give:</span>
+          <For each={ownHandIds()}>
+            {(cardId) => {
+              const card = () => props.state.cardsById[cardId];
+              const isPicked = () => pickedOwnId() === cardId;
+              return (
+                <button
+                  type="button"
+                  class={isPicked() ? styles.pillPrimaryBtn : styles.pillBtn}
+                  aria-pressed={isPicked() ? 'true' : 'false'}
+                  onClick={() => setPickedOwnId((prev) => (prev === cardId ? null : cardId))}
+                >
+                  {card()?.roleName.replace(/\s+/g, ' ').trim() ?? `#${cardId}`}
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+      <div class={styles.btnRow}>
+        <Show when={matchingSwapAction()}>
+          {(act) => (
+            <button
+              type="button"
+              class={styles.pillPrimaryBtn}
+              onClick={() => props.onDispatch(act())}
+            >
+              Confirm Swap
+            </button>
+          )}
+        </Show>
+        <Show when={canSkip()}>
+          <button
+            type="button"
+            class={styles.pillBtn}
+            onClick={() => props.onDispatch({ type: 'charm-swap-cards' })}
+          >
+            Skip Swap
+          </button>
+        </Show>
+      </div>
     </div>
   );
 }
 
-const formatSanctuaryLabel = (ruleset: RulesetConfig, protectPerimeter: boolean): string => {
-  const sm = ruleset.sanctuaryMode ?? 'self-or-perimeter';
-  if (sm === 'self-and-perimeter') return 'Shield Self + 7-Card Ring';
-  if (sm === 'perimeter-and-inhabitants') return 'Shield 7-Card Ring + Explorers';
-  if (sm === 'self-only') return 'Shield Self';
-  if (sm === 'perimeter-only') return 'Shield 7-Card Ring';
-  return protectPerimeter ? 'Shield 7-Card Ring' : 'Shield Self';
+const formatSanctuaryButtonLabel = (
+  ruleset: RulesetSpec,
+  act: Extract<GameAction, { type: 'power-sanctuary' }>,
+): string => {
+  if (act.target.kind === 'perimeter') {
+    return act.protectSelf ? 'Shield Self + 7-Card Ring' : 'Shield 7-Card Ring';
+  }
+  if (act.target.kind === 'none') {
+    return 'Shield Self';
+  }
+  return act.protectSelf
+    ? `Shield Self + Card #${act.target.cardId}`
+    : `Shield Card #${act.target.cardId}`;
 };
 
-const formatLuckLabel = (ruleset: RulesetConfig): string => {
-  if (ruleset.luckMode === 'top-deck-power') return 'Flip Top Card Power';
-  if (ruleset.luckMode === 'draw2-keep3') return 'Draw 2 (Keep 3)';
-  if (ruleset.luckMode === 'draw3-keep3') return 'Draw 3 (Keep 3)';
-  return `Replace Hand (${ruleset.luckDrawCount ?? 3})`;
+const formatLuckLabel = (ruleset: RulesetSpec): string => {
+  if (ruleset.defense.slot === 'luck') return 'Luck';
+  switch (ruleset.defense.luck) {
+    case 'draw2-keep3':
+      return 'Draw 2 (Keep 3)';
+    case 'draw3-keep3':
+      return 'Draw 3 (Keep 3)';
+    case 'replace-hand':
+      return 'Replace Hand (Draw 3)';
+    default: {
+      const exhaustive: never = ruleset.defense.luck;
+      return exhaustive;
+    }
+  }
+};
+
+const stealthPromptText = (stealth: RulesetSpec['stealth']): string => {
+  switch (stealth) {
+    case 'white-only':
+      return 'Click a highlighted tile across white space, then confirm.';
+    case 'white-or-same-card':
+      return 'Click a whitespace shortcut or same-card tile, then confirm.';
+    case 'same-card-only':
+      return 'Click a highlighted tile on your current card, then confirm.';
+    case 'local-teleport':
+      return 'Click any highlighted tile on your card or an adjacent card, then confirm.';
+    default: {
+      const exhaustive: never = stealth;
+      return exhaustive;
+    }
+  }
 };
 
 export type ResolvePowerPanelProps = {
@@ -171,7 +280,6 @@ export type ResolvePowerPanelProps = {
   readonly selectedHandCardId: number | null;
   readonly selectedBoardKey1: CoordKey | null;
   readonly selectedBoardKey2: CoordKey | null;
-  readonly hasCreativityMarketActions: boolean;
   readonly onDispatch: (action: GameAction) => void;
 };
 
@@ -202,6 +310,13 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
     ),
   );
 
+  const nonCardSanctuaryActions = createMemo(() =>
+    sanctuaryActions().filter((a) => a.target.kind !== 'card'),
+  );
+  const hasCardSanctuaryActions = createMemo(() =>
+    sanctuaryActions().some((a) => a.target.kind === 'card'),
+  );
+
   const lustActions = createMemo(() =>
     props.legalActions.filter(
       (a): a is Extract<GameAction, { type: 'power-lust' }> =>
@@ -213,6 +328,9 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
   const hasGustoAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-gusto'));
   const hasGreedAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-greed'));
   const hasLuckAction = createMemo(() => props.legalActions.some((a) => a.type === 'power-luck'));
+  const hasPhilosophyAction = createMemo(() =>
+    props.legalActions.some((a) => a.type === 'power-philosophy'),
+  );
   const hasLegalActions = createMemo(() => props.legalActions.length > 0);
 
   const onlyFizzle = createMemo(() => {
@@ -268,17 +386,27 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
           </Show>
 
           <Show when={hasSanctuaryActions()}>
-            <For each={sanctuaryActions()}>
+            <For each={nonCardSanctuaryActions()}>
               {(act) => (
                 <button
                   type="button"
                   class={styles.pillPrimaryBtn}
                   onClick={() => props.onDispatch(act)}
                 >
-                  {formatSanctuaryLabel(props.state.ruleset, act.protectPerimeter)}
+                  {formatSanctuaryButtonLabel(props.state.ruleset, act)}
                 </button>
               )}
             </For>
+            <Show when={hasCardSanctuaryActions()}>
+              <span>
+                {nonCardSanctuaryActions().length > 0
+                  ? 'or click an unshielded card on the board to shield it.'
+                  : props.state.ruleset.defense.slot !== 'none' &&
+                      props.state.ruleset.defense.sanctuary === 'self-and-card'
+                    ? 'Click an unshielded card on the board to shield self + that card.'
+                    : 'Click an unshielded card on the board to shield it.'}
+              </span>
+            </Show>
           </Show>
 
           <Show when={props.power === 'luck' && hasLuckAction()}>
@@ -298,6 +426,18 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
               onClick={() => props.onDispatch({ type: 'power-greed' })}
             >
               Draw &amp; Play Another
+            </button>
+          </Show>
+
+          <Show
+            when={props.power === 'philosophy' && hasPhilosophyAction() && !hasSanctuaryActions()}
+          >
+            <button
+              type="button"
+              class={styles.pillPrimaryBtn}
+              onClick={() => props.onDispatch({ type: 'power-philosophy' })}
+            >
+              Swap Goal ({activePowerCopy().blurb})
             </button>
           </Show>
 
@@ -321,7 +461,9 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
               {(act) => {
                 const target = props.state.players[act.targetPlayerId]!;
                 const suffix =
-                  act.type === 'power-charm' && charmHasMultipleFacings() ? ` (${act.facing})` : '';
+                  act.type === 'power-charm' && charmHasMultipleFacings() && act.facing
+                    ? ` (${act.facing})`
+                    : '';
                 return (
                   <button
                     type="button"
@@ -361,16 +503,12 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
             </For>
           </Show>
 
-          <Show when={props.power === 'philosophy'}>
-            <span>Click a card in your hand to make it your new Goal.</span>
-          </Show>
-
           <Show when={props.power === 'know-how' && !hasSanctuaryActions()}>
             <span>Click an uninhabited board card to remove it.</span>
           </Show>
 
           <Show when={props.power === 'stealth'}>
-            <span>Click a highlighted tile across white space, then confirm.</span>
+            <span>{stealthPromptText(props.state.ruleset.stealth)}</span>
           </Show>
 
           <Show when={props.power === 'logic'}>
@@ -389,7 +527,7 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
             </span>
           </Show>
 
-          <Show when={props.power === 'deviance' && !hasSanctuaryActions()}>
+          <Show when={props.power === 'deviance'}>
             <span>
               {props.selectedBoardKey1 && props.selectedBoardKey2
                 ? 'Adjust rotations on the board and confirm swap.'
@@ -403,9 +541,7 @@ export function ResolvePowerPanel(props: ResolvePowerPanelProps) {
             <span>
               {props.selectedBoardKey1
                 ? 'Rotate on the card and confirm exchange.'
-                : props.hasCreativityMarketActions
-                  ? 'Pick a hand card, then swap with a market card or an uninhabited maze card.'
-                  : 'Pick a hand card, then click an uninhabited maze card.'}
+                : 'Pick a hand card, then click an uninhabited maze card.'}
             </span>
           </Show>
         </Show>

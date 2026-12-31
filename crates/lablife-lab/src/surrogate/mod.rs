@@ -38,14 +38,12 @@ pub use hierarchical::{
     fit_hierarchical_ridge_and_project, fit_hierarchical_ridge_from_design,
 };
 pub use keys::{
-    NormalizedAxes, baseline_target_points, effective_chapters_mode, effective_creativity_mode,
-    effective_deck_exhaustion, effective_faith_mode, effective_fresh_hex, effective_goal_swap,
-    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
-    effective_market_mode, effective_mid_stride_play, effective_move_steps, effective_power_use,
-    effective_side_hustle_mode, effective_two_player_mode, format_decoupled_label,
-    format_opt_config_key, full_key, is_zero_void_hazard, parse_config_key_axes,
-    parse_config_key_axes_strict, resolve_auto_targets, resolve_targets, rule_only_key,
-    semantic_cell_key, target_segment_for,
+    NormalizedAxes, baseline_target_points, effective_chapters_mode, effective_charm_mode,
+    effective_fresh_hex, effective_goal_swap, effective_greed_reinvention, effective_luck_mode,
+    effective_philosophy_mode, effective_sanctuary_mode, effective_side_hustle_mode,
+    effective_stealth_mode, format_decoupled_label, format_opt_config_key, full_key,
+    parse_config_key_axes, parse_config_key_axes_strict, resolve_auto_targets, rule_only_key,
+    semantic_cell_key,
 };
 pub use metrics::{
     METRIC_BASE_PRIOR_SD, METRIC_BOUNDS, METRIC_DEFAULTS, METRIC_NAMES, MetricId, MetricVec,
@@ -82,8 +80,8 @@ pub use target_opt::{
 };
 pub use types::{
     BoardId, CARRY_OVER_PER_BOARD, CsrMatrix, EXACT_ENUM_THRESHOLD, FeatureInteractionSpec,
-    FeaturePlanDomains, FeaturePlanSpec, GridConfig, HazardVoidPair, MAX_PERSISTED_SURROGATES,
+    FeaturePlanDomains, FeaturePlanSpec, GridConfig, MAX_PERSISTED_SURROGATES,
     NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD, PLAYERS, PRIMARY_PLAYERS,
     PROBE_TOTAL_BUDGET, RidgeFit, SkCombo, SparseRow, SweepAxesConfig, SweepConfig,
-    SweepConstraints, SweepSamplerConfig, TOP_K_KITS, TargetLadderOption, TargetRangeConfig,
+    SweepConstraints, SweepSamplerConfig, TOP_K_KITS, TargetRangeConfig,
 };

@@ -2,7 +2,7 @@ import { diffAxes, jointScoreValue } from './landscape';
 import { formatCompactAxisValue } from './ruleset';
 import type { JointRecord } from './schemas';
 
-type ShortlistSlotKey = 'open-primary' | 'open-variant' | 'pm18-top' | 'pm9-top' | 'alt';
+type ShortlistSlotKey = 'open-primary' | 'open-variant' | 'pm18-top' | 'pm18-variant' | 'alt';
 
 export interface PlaytestShortlistItem {
   readonly key: string;
@@ -33,10 +33,10 @@ function countAxisDiffs(a: JointRecord, b: JointRecord): number {
 
 function axisDiffRank(axis: string): number {
   if (axis === 'board') return 0;
-  if (axis === 'turn_order') return 1;
-  if (axis === 'market_mode') return 2;
-  if (axis === 'hazards' || axis === 'void_rule') return 3;
-  if (axis === 'sanctuary_slot' || axis === 'command') return 4;
+  if (axis === 'hazard_move') return 1;
+  if (axis === 'sanctuary_slot' || axis === 'sanctuary_mode') return 2;
+  if (axis === 'command' || axis === 'stealth_mode' || axis === 'charm_mode') return 3;
+  if (axis === 'goal_swap' || axis === 'philosophy_mode' || axis === 'luck') return 4;
   if (axis === 'target_offset') return 9;
   return 5;
 }
@@ -121,21 +121,30 @@ export function curatePlaytestShortlist(
     );
   }
 
+  const pm18Pool = pool.filter((r) => r.axes.board === 'pm18');
+  let pm18Top: JointRecord | null = null;
   if (chosen.length < maxItems) {
-    pickBest(
-      pool.filter((r) => r.axes.board === 'pm18'),
+    pm18Top = pickBest(
+      pm18Pool,
       'pm18-top',
       'Mat · 18 Loops',
       'Top bounded Play Mat (18 rim loops)',
     );
   }
 
-  if (chosen.length < maxItems) {
+  if (chosen.length < maxItems && pm18Top) {
+    const basePm = pm18Top;
+    const distinctPm = pm18Pool.filter(
+      (r) => !usedKeys.has(r.key) && countAxisDiffs(basePm, r) >= 2,
+    );
+    const anyPm = pm18Pool.filter((r) => !usedKeys.has(r.key) && countAxisDiffs(basePm, r) >= 1);
     pickBest(
-      pool.filter((r) => r.axes.board === 'pm9'),
-      'pm9-top',
-      'Mat · 9 Loops',
-      'Top compact Play Mat (9 rim loops)',
+      distinctPm.length > 0 ? distinctPm : anyPm,
+      'pm18-variant',
+      'Mat Variant',
+      distinctPm.length > 0
+        ? 'Distinct rules feel on Play Mat (18 loops)'
+        : 'Closest alternative on Play Mat (18 loops)',
     );
   }
 

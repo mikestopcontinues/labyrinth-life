@@ -199,8 +199,6 @@ export function formatAblationBoard(board: string): string {
   switch (board) {
     case 'open':
       return 'Open';
-    case 'pm9':
-      return 'PM9';
     case 'pm18':
       return 'PM18';
     default:

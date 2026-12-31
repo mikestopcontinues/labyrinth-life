@@ -7,12 +7,11 @@
 
 use crate::error::{WorkerError, WorkerResult};
 use lablife_core::{
-    MAX_REPLAY_TARGET_POINTS, MIN_REPLAY_TARGET_POINTS, RulesetConfig, RulesetSpec, Seed,
-    parse_ruleset_value,
+    MAX_REPLAY_TARGET_POINTS, MIN_REPLAY_TARGET_POINTS, RulesetSpec, Seed, parse_ruleset_value,
 };
 use lablife_rules::engine::{
     DEFAULT_TARGET_POINTS, apply_action, apply_action_mut, create_game, get_acting_player_index,
-    get_legal_actions, team_id,
+    get_legal_actions,
 };
 use lablife_rules::types::{EngineError, GameAction, GamePhase, GameState};
 use serde::{Deserialize, Serialize};
@@ -110,22 +109,19 @@ pub fn validate_room_target_points(target_points: i16) -> WorkerResult<i16> {
     Ok(target_points)
 }
 
-/// Parses an optional JSON ruleset (accepting canonical nested `RulesetSpec` or Playtest flat
-/// `WireRulesetConfig`), defaulting to the canonical ruleset when omitted.
+/// Parses an optional canonical `RulesetSpec` v4 JSON payload, defaulting to
+/// `RulesetSpec::canonical()` when omitted (zero legacy flat-config fallback).
 pub fn parse_room_ruleset(raw: Option<Value>) -> WorkerResult<RulesetSpec> {
     match raw {
         Some(value) => parse_ruleset_value(value).map_err(Into::into),
-        None => RulesetSpec::try_from_config(&RulesetConfig::canonical())
-            .map_err(|e| WorkerError::BadRequest(e.to_string())),
+        None => Ok(RulesetSpec::canonical()),
     }
 }
 
-/// Returns the logical human seat (`0..max_players`) currently authorized to act in `state`,
-/// mapping 4-explorer 2P Twin Explorers teams back to seats `0` and `1`.
+/// Returns the human seat (`0..max_players`) currently authorized to act in `state`.
 #[must_use]
 pub fn acting_seat_for_state(state: &GameState) -> Option<u8> {
-    let actor = get_acting_player_index(state)?;
-    Some(team_id(state, actor))
+    get_acting_player_index(state)
 }
 
 fn map_engine_error(err: EngineError) -> WorkerError {
@@ -187,7 +183,7 @@ impl RoomMeta {
             seed.as_str(),
             usize::from(max_players),
             target_points,
-            ruleset.to_config(),
+            ruleset,
             None,
         )
         .map_err(map_engine_error)?;
@@ -254,7 +250,7 @@ impl RoomMeta {
             self.seed.as_str(),
             usize::from(self.max_players),
             self.target_points,
-            self.ruleset.to_config(),
+            self.ruleset,
             None,
         )
         .map_err(|e| WorkerError::Storage(format!("failed to hydrate room game state: {e}")))?;
@@ -412,7 +408,7 @@ impl RoomMeta {
             seed: self.seed.as_str().to_owned(),
             max_players: self.max_players,
             target_points: self.target_points,
-            ruleset: self.ruleset.clone(),
+            ruleset: self.ruleset,
             seats: self.seats.clone(),
             action_seq: self.action_seq,
         }
@@ -441,7 +437,7 @@ impl RoomGameValidator {
             seed_raw.trim(),
             usize::from(max_players),
             target_points,
-            ruleset.to_config(),
+            *ruleset,
             None,
         )
         .map_err(map_engine_error)?;

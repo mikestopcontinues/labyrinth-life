@@ -178,22 +178,7 @@ fn sparse_raw_cell_accumulator_omits_empty_matches_and_prunes_legacy_sidecars() 
     let mut fresh = BayesCellState {
         id: "cfg-2p-scout".to_owned(),
         label: "cfg-2p-scout".to_owned(),
-        axes: RulesLabAxes {
-            board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
-            hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
-            sanctuary_slot: "none".to_owned(),
-            sanctuary_mode: "none".to_owned(),
-            command: "canon5".to_owned(),
-            know_how_override: "remove-only".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
-            target_offset: 0,
-            rules_weight: 0,
-            ..Default::default()
-        },
+        axes: RulesLabAxes::canonical_baseline(),
         acc: RawCellAccumulator::new("cfg-2p-scout".to_owned(), 2, 26),
         var: CellVarStats::default(),
     };

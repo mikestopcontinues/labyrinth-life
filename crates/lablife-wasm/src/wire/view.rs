@@ -1,11 +1,10 @@
 use super::{
-    WireActiveMoveContext, WireCardDef, WireExplorerState, WireGameEvent, WireGamePhase,
-    WireRulesetConfig, state::core_phase_to_wire,
+    WireCardDef, WireExplorerState, WireGameEvent, WireGamePhase, state::core_phase_to_wire,
 };
 use crate::error::WasmResult;
-use lablife_core::{CardId, EdgeIdx};
+use lablife_core::{CardId, EdgeIdx, RulesetSpec};
 use lablife_rules::BoardMap;
-use lablife_rules::types::{AvatarAbility, GameState, HexCoord, PlacedCard, PlayerId, Power};
+use lablife_rules::types::{GameState, HexCoord, PlacedCard, PlayerId, Power};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -101,16 +100,16 @@ pub struct WirePlayerStateView<'a> {
     pub score: i16,
     pub goal_card_id: Option<CardId>,
     pub hand: &'a [CardId],
+    pub hand_known_by: &'a [u8],
     pub explorer: Option<WireExplorerState>,
     pub last_score_change_turn: u32,
-    pub avatar_ability: AvatarAbility,
-    pub avatar_charges: u8,
-    pub ward_until_turn: u32,
     pub sabotage_immune_until_turn: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perimeter_shield_coord: Option<HexCoord>,
     pub perimeter_shield_until_turn: u32,
-    pub perimeter_protects_inhabitants: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shielded_card_id: Option<CardId>,
+    pub card_shield_until_turn: u32,
     pub chapters_completed: u8,
 }
 
@@ -120,7 +119,7 @@ pub struct WirePlayerStateView<'a> {
 pub struct WireGameStateView<'a, E: Serialize> {
     pub seed: &'a str,
     pub rng_state: u32,
-    pub ruleset: &'a WireRulesetConfig,
+    pub ruleset: &'a RulesetSpec,
     pub target_points: i16,
     pub cards_by_id: &'a BTreeMap<String, WireCardDef>,
     pub draw_pile: &'a [CardId],
@@ -129,26 +128,15 @@ pub struct WireGameStateView<'a, E: Serialize> {
     pub players: Vec<WirePlayerStateView<'a>>,
     pub active_player_index: PlayerId,
     pub turn: u32,
-    pub sudden_death: bool,
     pub reshuffles: u32,
     pub turn_moved: bool,
     pub turn_played_card: bool,
-    pub turn_used_avatar: bool,
     pub pending_hand_trim: bool,
     pub bonus_move_steps: u8,
-    pub crossroads_cards: &'a [CardId],
-    pub market_cards: &'a [CardId],
-    pub market_blind_streak: u8,
     pub pending_chapter_pivots: u8,
-    pub is_twin_explorers: bool,
     pub turn_scored_coords: &'a [(PlayerId, HexCoord)],
-    pub final_round_triggered: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paused_move: Option<WireActiveMoveContext>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deferred_greed_depth: Option<u8>,
     pub phase: WireGamePhase,
     pub events: E,
 }
@@ -164,7 +152,7 @@ impl Serialize for ChainedEvents<'_> {
 pub fn core_state_to_wire_view<'a, E: Serialize>(
     core: &'a GameState,
     seed: &'a str,
-    ruleset: &'a WireRulesetConfig,
+    ruleset: &'a RulesetSpec,
     player_meta: &'a [(String, String, String)],
     cards_by_id: &'a BTreeMap<String, WireCardDef>,
     events: E,
@@ -178,18 +166,7 @@ pub fn core_state_to_wire_view<'a, E: Serialize>(
         .map(|(i, p)| {
             let (name, control, color): (Cow<'a, str>, &'a str, &'a str) =
                 if let Some((n, ctrl, col)) = player_meta.get(i) {
-                    if core.is_twin_explorers && player_meta.len() == 2 {
-                        (Cow::Owned(format!("{n} · A")), ctrl.as_str(), col.as_str())
-                    } else {
-                        (Cow::Borrowed(n.as_str()), ctrl.as_str(), col.as_str())
-                    }
-                } else if !player_meta.is_empty() {
-                    let (n, ctrl, col) = &player_meta[i % player_meta.len()];
-                    if core.is_twin_explorers {
-                        (Cow::Owned(format!("{n} · B")), ctrl.as_str(), col.as_str())
-                    } else {
-                        (Cow::Borrowed(n.as_str()), ctrl.as_str(), col.as_str())
-                    }
+                    (Cow::Borrowed(n.as_str()), ctrl.as_str(), col.as_str())
                 } else {
                     (Cow::Owned(format!("P{}", i + 1)), "human", "#888888")
                 };
@@ -201,15 +178,14 @@ pub fn core_state_to_wire_view<'a, E: Serialize>(
                 score: p.score,
                 goal_card_id: p.goal_card_id,
                 hand: &p.hand,
+                hand_known_by: &p.hand_known_by,
                 explorer: p.explorer.map(WireExplorerState::from_core),
                 last_score_change_turn: p.last_score_change_turn,
-                avatar_ability: p.avatar_ability,
-                avatar_charges: p.avatar_charges,
-                ward_until_turn: p.ward_until_turn,
                 sabotage_immune_until_turn: p.sabotage_immune_until_turn,
                 perimeter_shield_coord: p.perimeter_shield_coord,
                 perimeter_shield_until_turn: p.perimeter_shield_until_turn,
-                perimeter_protects_inhabitants: p.perimeter_protects_inhabitants,
+                shielded_card_id: p.shielded_card_id,
+                card_shield_until_turn: p.card_shield_until_turn,
                 chapters_completed: p.chapters_completed,
             }
         })
@@ -229,23 +205,14 @@ pub fn core_state_to_wire_view<'a, E: Serialize>(
         players,
         active_player_index: core.active_player_index,
         turn: core.turn,
-        sudden_death: core.sudden_death,
         reshuffles: core.telemetry.reshuffles,
         turn_moved: core.turn_moved,
         turn_played_card: core.turn_played_card,
-        turn_used_avatar: core.turn_used_avatar,
         pending_hand_trim: core.pending_hand_trim,
         bonus_move_steps: core.bonus_move_steps,
-        crossroads_cards: &core.crossroads_cards,
-        market_cards: &core.market_cards,
-        market_blind_streak: core.market_blind_streak,
         pending_chapter_pivots: core.pending_chapter_pivots,
-        is_twin_explorers: core.is_twin_explorers,
         turn_scored_coords: &core.turn_scored_coords,
-        final_round_triggered: core.final_round_triggered,
         side_hustle_followup: core.side_hustle_followup,
-        paused_move: core.paused_move.map(WireActiveMoveContext::from_core),
-        deferred_greed_depth: core.deferred_greed_depth,
         phase,
         events,
     }
@@ -259,7 +226,7 @@ pub fn core_state_to_wire_view<'a, E: Serialize>(
 pub fn serialize_wire_state_with_cached_events(
     core: &GameState,
     seed: &str,
-    ruleset: &WireRulesetConfig,
+    ruleset: &RulesetSpec,
     player_meta: &[(String, String, String)],
     cards_by_id: &BTreeMap<String, WireCardDef>,
     cached_events: &[WireGameEvent],
@@ -308,7 +275,6 @@ pub fn serialize_wire_state_with_cached_events(
         return Ok(base);
     }
 
-    // Defensive fallback if `WireGameStateView` field ordering ever changes.
     let fallback_view = core_state_to_wire_view(
         core,
         seed,

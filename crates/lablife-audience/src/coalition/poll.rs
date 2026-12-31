@@ -1,15 +1,15 @@
 use super::{BggPlayerCountPollRow, PlayerCountTelemetrySlice, round4};
-use lablife_core::{CommandMode, LuckMode, RulesetConfig, TurnOrderMode};
+use lablife_core::{DefenseSlot, RulesetSpec};
 
 /// Projects the BGG community 2P–5P player-count poll (`best` / `recommended` / `not_recommended`)
 /// from per-player-count game duration, turn wait time, skill lift, and sudden-death telemetry.
 pub fn predict_bgg_player_count_poll(
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     slices: &[PlayerCountTelemetrySlice],
 ) -> Vec<BggPlayerCountPollRow> {
-    let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 }
-        - if ruleset.luck_mode == LuckMode::Sanctuary {
+    // Baked v13 constant: turn_order=choice (31.0s/turn), Luck=Sanctuary removes TrimHand.
+    let base_sec_per_turn = 31.0
+        - if matches!(ruleset.defense, DefenseSlot::Luck { .. }) {
             1.2 * 0.72
         } else {
             0.0
@@ -40,12 +40,7 @@ pub fn predict_bgg_player_count_poll(
             let sd_deadlock_penalty = (1.8 * sd_rate + 3.0 * dl_rate).clamp(0.0, 1.0);
             let two_player_solitaire_tax = if p_count == 2 { 0.03 } else { 0.0 };
             let crowd_chaos_tax = if p_count >= 5 {
-                0.12 * ((p_count - 4) as f64)
-                    * if ruleset.command_mode == CommandMode::PositionalOnly {
-                        0.85
-                    } else {
-                        1.25
-                    }
+                0.12 * ((p_count - 4) as f64) * 1.25
             } else {
                 0.0
             };

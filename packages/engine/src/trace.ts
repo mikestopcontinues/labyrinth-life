@@ -1,15 +1,9 @@
+import type { RulesetSpec } from '@lablife/contract';
 import { chooseAiAction, createAiRng } from './ai';
 import { PLAYER_COLORS } from './deck';
 import { applyAction, createGame, getActingPlayerIndex } from './engine';
 import { err, ok, type Result } from './result';
-import type {
-  AiDifficulty,
-  EngineError,
-  GameAction,
-  GameState,
-  PlayerConfig,
-  RulesetConfig,
-} from './types';
+import type { AiDifficulty, EngineError, GameAction, GameState, PlayerConfig } from './types';
 
 /**
  * Abstract state projection aligned 1:1 with the 14 phases and named actions of
@@ -23,8 +17,6 @@ export type SpecObservation = {
     readonly deckCount: number;
     readonly boardCount: number;
     readonly discardCount: number;
-    readonly faceUpSupplyCount: number;
-    readonly suddenDeath: boolean;
     readonly handCounts: Record<string, number>;
     readonly goalPresent: Record<string, boolean>;
     readonly totalCards: number;
@@ -46,12 +38,12 @@ export const mapPhaseToSpec = (state: GameState): string => {
     case 'move':
     case 'choose-void-goal':
     case 'select-swapped-goal':
+    case 'pick-goal-from-hand':
     case 'play-card':
     case 'choose-power':
     case 'resolve-power':
-    case 'draft-market':
+    case 'charm-swap':
     case 'trim-hand':
-    case 'draw-exhausted':
     case 'game-over':
       return state.phase.kind;
     default: {
@@ -61,7 +53,7 @@ export const mapPhaseToSpec = (state: GameState): string => {
   }
 };
 
-export const mapActionToSpec = (action: GameAction): string => {
+export const mapActionToSpec = (action: GameAction, nextState?: GameState): string => {
   switch (action.type) {
     case 'setup-goal':
       return 'SetupGoal';
@@ -71,16 +63,14 @@ export const mapActionToSpec = (action: GameAction): string => {
       return 'SetupExplorer';
     case 'choose-turn-order':
       return 'ChooseTurnOrder';
-    case 'use-avatar-ability':
-      return 'UseAvatarAbility';
-    case 'pause-move-to-play':
-      return 'PauseMoveToPlay';
     case 'step-move':
       return 'StepMove';
     case 'choose-void-goal':
       return 'ChooseVoidGoal';
     case 'select-swapped-goal':
       return 'SelectSwappedGoal';
+    case 'pick-goal-from-hand':
+      return 'PickGoalFromHand';
     case 'play-card':
       return 'PlayCard';
     case 'greed-reinvent-goal':
@@ -91,8 +81,11 @@ export const mapActionToSpec = (action: GameAction): string => {
       return 'DeclinePower';
     case 'power-fizzle':
       return 'PowerFizzle';
-    case 'power-curiosity':
     case 'power-charm':
+      return nextState?.phase.kind === 'charm-swap' ? 'PowerCharmPeekSwap' : 'PowerNoCardDelta';
+    case 'charm-swap-cards':
+      return 'CharmSwap';
+    case 'power-curiosity':
     case 'power-gusto':
     case 'power-command':
     case 'power-stealth':
@@ -100,7 +93,6 @@ export const mapActionToSpec = (action: GameAction): string => {
     case 'power-brawn':
     case 'power-deviance':
     case 'power-creativity':
-    case 'power-creativity-market':
     case 'power-sanctuary':
     case 'power-faith':
     case 'power-wit':
@@ -114,12 +106,8 @@ export const mapActionToSpec = (action: GameAction): string => {
       return 'PowerLuck';
     case 'power-greed':
       return 'PowerGreed';
-    case 'draft-market-card':
-      return 'DraftMarketCard';
     case 'discard-hand-card':
       return 'DiscardHandCard';
-    case 'choose-exhaustion':
-      return 'ChooseExhaustion';
     default: {
       const exhaustive: never = action;
       return exhaustive;
@@ -130,13 +118,10 @@ export const mapActionToSpec = (action: GameAction): string => {
 export const toSpecObservation = (state: GameState, actionName?: string): SpecObservation => {
   const handCounts: Record<string, number> = {};
   const goalPresent: Record<string, boolean> = {};
-  const faceUpSupplyCount = (state.crossroadsCards?.length ?? 0) + (state.marketCards?.length ?? 0);
   const inFlightDrawn =
-    state.phase.kind === 'select-swapped-goal' && state.phase.sourceKind === 'drawn'
-      ? state.phase.candidateCardIds.length
-      : 0;
+    state.phase.kind === 'select-swapped-goal' ? state.phase.candidates.length : 0;
   const deckCount = state.drawPile.length + inFlightDrawn;
-  let totalCards = deckCount + faceUpSupplyCount + state.discardPile.length;
+  let totalCards = deckCount + state.discardPile.length;
 
   for (const placed of Object.values(state.board)) {
     totalCards += 1 + placed.underStack.length;
@@ -156,8 +141,6 @@ export const toSpecObservation = (state: GameState, actionName?: string): SpecOb
       deckCount,
       boardCount: Object.values(state.board).reduce((s, c) => s + 1 + c.underStack.length, 0),
       discardCount: state.discardPile.length,
-      faceUpSupplyCount,
-      suddenDeath: state.suddenDeath,
       handCounts,
       goalPresent,
       totalCards,
@@ -170,7 +153,7 @@ export const recordGameTrace = (options: {
   readonly playerCount?: number;
   readonly difficulty?: AiDifficulty;
   readonly targetPoints?: number;
-  readonly ruleset?: Partial<RulesetConfig>;
+  readonly ruleset?: Partial<RulesetSpec>;
   readonly maxSteps?: number;
 }): Result<RecordedGameTrace, EngineError> => {
   const count = options.playerCount ?? 2;
@@ -202,7 +185,7 @@ export const recordGameTrace = (options: {
     }
     actions.push(action);
     state = next.value;
-    observations.push(toSpecObservation(state, mapActionToSpec(action)));
+    observations.push(toSpecObservation(state, mapActionToSpec(action, state)));
   }
 
   return ok({ observations, actions, finalState: state });

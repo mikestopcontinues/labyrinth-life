@@ -14,37 +14,27 @@ const MAX_PENDING_PRIORITY: usize = 24;
 fn default_sweep_config() -> Value {
     json!({
         "schemaVersion": 1,
-        "updatedAt": "2026-12-27T00:00:00Z",
+        "updatedAt": "2026-12-31T00:00:00Z",
         "updatedBy": "default",
         "axes": {
-            "board": ["open", "pm9"],
-            "turn_order": ["choice"],
-            "hazards": ["physical-only"],
-            "void_rule": ["optional-swap"],
+            "board": ["open", "pm18"],
             "hazard_move": ["stop", "ricochet"],
-            "luck": ["draw2-keep3", "draw3-keep3"],
-            "sanctuary_slot": ["know-how", "luck"],
-            "sanctuary_mode": ["self-or-perim", "self-and-perim"],
-            "command": ["hijack3", "canon3"],
-            "know_how_override": ["remove-only"],
-            "deck_exhaustion": ["reshuffle"],
-            "move_steps": ["5"],
-            "power_use": ["optional"],
-            "fresh_hex": ["once-per-turn", "off"],
-            "goal_swap": ["draw2-pick1", "blind-top"],
-            "market_mode": ["blind-deck", "open-2", "open-3"],
-            "chapters_mode": ["off", "midlife-50", "three-act-33-66"],
+            "fresh_hex": ["off", "once-per-turn"],
+            "goal_swap": ["blind-top", "draw2-pick1", "draw1-pick-hand"],
+            "sanctuary_slot": ["none", "know-how", "luck", "philosophy"],
+            "sanctuary_mode": ["self-or-perim", "self-and-perim", "card-only", "self-or-card", "self-and-card"],
+            "luck": ["draw3-keep3", "draw2-keep3", "replace-hand"],
+            "philosophy_mode": ["discard-blind-top", "discard-draw2-pick1", "discard-draw1-hand", "keep-goal-hand"],
+            "command": ["canon5", "canon3", "hijack3"],
+            "stealth_mode": ["white-only", "white-or-same-card", "same-card-only", "local-teleport"],
+            "charm_mode": ["flip-only", "peek-and-swap", "flip-and-peek"],
+            "chapters_mode": ["off", "midlife-50", "late-twist-66", "three-act-33-66"],
             "side_hustle_mode": ["off", "luck-only", "know-how-only", "greed-only"],
             "greed_reinvention": ["off", "on"],
-            "last_lap_finale": ["off", "on"],
-            "mid_stride_play": ["off", "on"],
-            "creativity_mode": ["board-only"],
-            "faith_mode": ["own-goal-only"],
-            "two_player_mode": ["standard", "twin-explorers-sum"],
         },
         "targetRange": {
             "min": 10,
-            "max": 30,
+            "max": 34,
             "coarseStep": 3,
         },
         "constraints": {
@@ -131,12 +121,10 @@ pub fn save_sweep_config(cfg: &LabdConfig, mut input: Value) -> LabdResult<Value
     obj.remove("targetLadders");
     if let Some(axes) = obj.get_mut("axes").and_then(Value::as_object_mut) {
         axes.remove("target_ladders");
-        let optional_defaults = std::iter::once(("move_steps", "5")).chain(
-            lablife_core::AxisId::ALL
-                .into_iter()
-                .filter(|axis| axis.optional_in_sweep())
-                .map(|axis| (axis.sweep_key(), axis.rules_default())),
-        );
+        let optional_defaults = lablife_core::AxisId::ALL
+            .into_iter()
+            .filter(|axis| axis.optional_in_sweep())
+            .map(|axis| (axis.sweep_key(), axis.rules_default()));
         for (k, def) in optional_defaults {
             let empty = axes
                 .get(k)

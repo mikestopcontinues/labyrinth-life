@@ -2,7 +2,7 @@ mod graph;
 
 use crate::error::{WasmError, WasmResult};
 use crate::wire::{
-    WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig, WireRulesetConfig,
+    RulesetSpec, WireCardDef, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,
     core_state_to_wire, empty_cards_map, serialize_wire_state_with_cached_events,
     wire_deck_to_map_and_slice,
 };
@@ -104,7 +104,7 @@ pub fn create_session_from_request_json(request_json: &str) -> WasmResult<GameSe
 pub struct WasmGameSession {
     pub(super) inner: GameSession,
     seed: String,
-    wire_ruleset: WireRulesetConfig,
+    wire_ruleset: RulesetSpec,
     player_meta: Vec<PlayerMeta>,
     cards_by_id: BTreeMap<String, WireCardDef>,
     prebuilt_deck: Arc<[CardDef]>,
@@ -140,12 +140,16 @@ impl WasmGameSession {
                 .map_or_default(DeckGenerationConfig::from);
             cards_and_roles_from_canonical(seed.as_str(), cfg)?
         };
-        let init_event = make_init_event(req.players.len(), req.target_points, &req.ruleset.id);
+        let init_event = make_init_event(
+            req.players.len(),
+            req.target_points,
+            req.ruleset.spec_hash().as_str(),
+        );
         let inner = GameSession::new(
             seed.as_str(),
             player_names,
             req.target_points,
-            req.ruleset.to_core(),
+            req.ruleset,
             Some(Arc::clone(&prebuilt_deck)),
             role_names.clone(),
         )?;
@@ -213,14 +217,11 @@ impl WasmGameSession {
             cards_and_roles_from_canonical(replay.seed.as_str(), DeckGenerationConfig::default())?
         };
 
-        let core_ruleset = replay.ruleset.to_config();
-        let target_map = BTreeMap::from([(replay.player_count.to_string(), replay.target_points)]);
-        let wire_ruleset =
-            WireRulesetConfig::from_core(&core_ruleset, "replay", "Replay", "", target_map);
+        let wire_ruleset = replay.ruleset;
         let init_event = make_init_event(
             usize::from(replay.player_count),
             replay.target_points,
-            &wire_ruleset.id,
+            wire_ruleset.spec_hash().as_str(),
         );
 
         let logical_names: Vec<String> = player_meta.iter().map(|(n, _, _)| n.clone()).collect();
@@ -228,7 +229,7 @@ impl WasmGameSession {
             replay.seed.clone(),
             logical_names,
             replay.target_points,
-            core_ruleset,
+            wire_ruleset,
             Some(Arc::clone(&prebuilt_deck)),
             role_names.clone(),
         )?;
@@ -293,7 +294,7 @@ impl WasmGameSession {
         core_state_to_wire(
             self.inner.state(),
             self.seed.clone(),
-            self.wire_ruleset.clone(),
+            self.wire_ruleset,
             &self.player_meta,
             cards_by_id,
             events,
@@ -425,7 +426,7 @@ impl WasmGameSession {
                 self.seed.clone(),
                 logical_names,
                 self.inner.state().target_points,
-                self.wire_ruleset.to_core(),
+                self.wire_ruleset,
                 Some(Arc::clone(&self.prebuilt_deck)),
                 self.role_names.clone(),
             )?;
@@ -447,7 +448,7 @@ impl WasmGameSession {
     }
 
     pub fn to_replay_json_inner(&self) -> WasmResult<String> {
-        let replay = self.inner.to_replay()?;
+        let replay = self.inner.to_replay();
         Ok(serde_json::to_string(&replay)?)
     }
 

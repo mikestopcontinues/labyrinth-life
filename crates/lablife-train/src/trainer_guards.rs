@@ -266,7 +266,7 @@ mod tests {
             err.to_string().contains("non-finite"),
             "unexpected error: {err}"
         );
-        // Also reject finite f16-overflow weights (> 65504.0) before LLNN/LAZ4 export!
+        // Also reject finite f16-overflow weights (> 65504.0) before LLNN export!
         let mut overflow_fast = good_model.to_fast_net().expect("to_fast_net");
         overflow_fast.res_blocks[0].fc1.w_t[0] = 70_000.0;
         let overflow_err = validate_fast_net_finite(&overflow_fast)

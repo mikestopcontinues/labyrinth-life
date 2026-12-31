@@ -1,7 +1,7 @@
+import type { RulesetSpec } from '@lablife/contract';
 import type {
   AiDifficulty,
   GameAction,
-  RulesetConfig,
   SimulationOptions,
   SimulationReport,
 } from '@lablife/engine';
@@ -44,9 +44,10 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
     readonly games: number;
     readonly playerCount: number;
     readonly difficulty: AiDifficulty;
-    readonly ruleset: RulesetConfig;
+    readonly ruleset: RulesetSpec;
     readonly seedPrefix: string;
   }): Promise<SimulationReport | null> => {
+    const rulesetLabel = `v13-${params.ruleset.board}-${params.ruleset.command}`;
     const diffs: AiDifficulty[] = Array.from(
       { length: params.playerCount },
       () => params.difficulty,
@@ -56,7 +57,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
 
     const runStep = async (completed: number): Promise<SimulationReport | null> => {
       if (completed >= params.games) {
-        return mergeSimulationReports(chunks, params.ruleset.id, params.playerCount);
+        return mergeSimulationReports(chunks, rulesetLabel, params.playerCount);
       }
       if (cancelledIds.has(params.requestId)) {
         return null;
@@ -84,7 +85,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
           phase: params.phase,
           completed: nextCompleted,
           total: params.games,
-          rulesetId: params.ruleset.id,
+          rulesetId: rulesetLabel,
         },
       });
 
@@ -156,7 +157,7 @@ export const createAiWorkerHandler = (deps: AiWorkerHandlerDeps) => {
         }
 
         let reportB: SimulationReport | null = null;
-        if (req.rulesetB && req.rulesetB.id !== req.rulesetA.id) {
+        if (req.rulesetB && JSON.stringify(req.rulesetB) !== JSON.stringify(req.rulesetA)) {
           reportB = await runChunkedRuleset({
             requestId: req.requestId,
             phase: 'B',

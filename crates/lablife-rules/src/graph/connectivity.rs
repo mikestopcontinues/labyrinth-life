@@ -4,10 +4,8 @@ use super::{
 };
 use crate::hex::{ALL_EDGES, ccw_edge, cw_edge, world_to_local_edge};
 use crate::types::{
-    BoardMap, CardDef, CardId, ConnectivityMode, EdgeIdx, Facing, HexCoord, PlacedCard,
-    PlaymatSpec, Portal, TileLoop, board_grid_slot,
+    BoardMap, CardDef, CardId, EdgeIdx, Facing, HexCoord, PlacedCard, PlaymatSpec, Portal, TileLoop,
 };
-use std::collections::{BTreeSet, HashSet, VecDeque};
 
 #[inline]
 const fn internal_state_id(edge: EdgeIdx, portal: Portal, facing: Facing) -> usize {
@@ -225,8 +223,7 @@ pub fn neighbor_outer_portal_mask(
 }
 
 /// Returns `(base_mask_excluding_other, [(world_edge_on_coord, target_edge_on_other); len])` so
-/// `Power::Deviance` can check all 36 `(rot_a, rot_b)` swaps in O(1) bitwise ops without
-/// repeating 432 `board.get` lookups per hex pair!
+/// `Power::Deviance` can check all 36 `(rot_a, rot_b)` swaps in O(1) bitwise ops.
 #[inline]
 #[must_use]
 pub fn neighbor_outer_portal_mask_with_peer(
@@ -259,7 +256,7 @@ pub fn neighbor_outer_portal_mask_with_peer(
     (base_mask, peer_links, link_len)
 }
 
-/// Fast zero-allocation connectivity check matching TS `hasAnyPathConnectionAt`.
+/// Fast zero-allocation connectivity check matching `hasAnyPathConnectionAt`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn has_any_path_connection_at(
@@ -330,27 +327,6 @@ fn overlay_board_len(board: &BoardMap, overlay: BoardOverlay2) -> usize {
     len.max(0) as usize
 }
 
-#[inline]
-const fn overlay_placed_coords(overlay: BoardOverlay2) -> [Option<HexCoord>; 2] {
-    match overlay {
-        BoardOverlay2::None => [None, None],
-        BoardOverlay2::One(e0) => match e0 {
-            BoardOverlayEntry::Placed { coord, .. } => [Some(coord), None],
-            BoardOverlayEntry::Removed { .. } => [None, None],
-        },
-        BoardOverlay2::Two(e0, e1) => [
-            match e0 {
-                BoardOverlayEntry::Placed { coord, .. } => Some(coord),
-                BoardOverlayEntry::Removed { .. } => None,
-            },
-            match e1 {
-                BoardOverlayEntry::Placed { coord, .. } => Some(coord),
-                BoardOverlayEntry::Removed { .. } => None,
-            },
-        ],
-    }
-}
-
 /// Zero-allocation check for whether `coord` (under `overlay`) has at least one path-connected
 /// neighbor across any outer portal (including playmat rim wraps).
 #[inline]
@@ -383,202 +359,38 @@ pub fn has_any_path_connection_overlay2(
     false
 }
 
-/// Zero-allocation connectivity validator supporting up to 2 overlaid card mutations/removals.
+/// Zero-allocation `touched-only` connectivity validator supporting up to 2 overlaid card mutations.
 pub fn is_board_connectivity_valid_with_overlay2(
     board: &BoardMap,
     cards: &[CardDef],
     touched: &[HexCoord],
-    mode: ConnectivityMode,
     playmat_radius: Option<PlaymatSpec>,
     overlay: BoardOverlay2,
 ) -> bool {
-    let eff_len = overlay_board_len(board, overlay);
-    if eff_len <= 1 {
+    if overlay_board_len(board, overlay) <= 1 {
         return true;
     }
-
-    match mode {
-        ConnectivityMode::TouchedOnly => {
-            for &coord in touched {
-                if overlay.resolve(board, coord).is_none() {
-                    continue;
-                }
-                if !has_any_path_connection_overlay2(board, cards, coord, overlay, playmat_radius) {
-                    return false;
-                }
-            }
-            true
+    for &coord in touched {
+        if overlay.resolve(board, coord).is_none() {
+            continue;
         }
-        ConnectivityMode::AllCards => {
-            let mut seen_grid = [0u64; 9];
-            let mut overflow_seen: Option<BTreeSet<HexCoord>> = None;
-            let mut checked_any = false;
-            let mut check_coord = |c: HexCoord| -> bool {
-                if overlay.resolve(board, c).is_none() {
-                    return true;
-                }
-                let first_time = if let Some(slot) = board_grid_slot(c) {
-                    let word = slot >> 6;
-                    let bit = 1u64 << (slot & 63);
-                    if (seen_grid[word] & bit) == 0 {
-                        seen_grid[word] |= bit;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    overflow_seen.get_or_insert_with(BTreeSet::new).insert(c)
-                };
-                if !first_time {
-                    return true;
-                }
-                checked_any = true;
-                has_any_path_connection_overlay2(board, cards, c, overlay, playmat_radius)
-            };
-            for &coord in touched {
-                if !check_coord(coord) {
-                    return false;
-                }
-                for edge in ALL_EDGES {
-                    let (n_coord, _) = resolve_outer_neighbor(coord, edge, playmat_radius);
-                    if !check_coord(n_coord) {
-                        return false;
-                    }
-                }
-            }
-            if !checked_any {
-                for &coord in board.keys() {
-                    if overlay.resolve(board, coord).is_some()
-                        && !has_any_path_connection_overlay2(
-                            board,
-                            cards,
-                            coord,
-                            overlay,
-                            playmat_radius,
-                        )
-                    {
-                        return false;
-                    }
-                }
-                for coord in overlay_placed_coords(overlay).into_iter().flatten() {
-                    if !board.contains_key(&coord)
-                        && !has_any_path_connection_overlay2(
-                            board,
-                            cards,
-                            coord,
-                            overlay,
-                            playmat_radius,
-                        )
-                    {
-                        return false;
-                    }
-                }
-            }
-            true
-        }
-        ConnectivityMode::SingleComponent => {
-            let start = board
-                .keys()
-                .copied()
-                .find(|&c| overlay.resolve(board, c).is_some())
-                .or_else(|| {
-                    overlay_placed_coords(overlay)
-                        .into_iter()
-                        .flatten()
-                        .find(|&c| overlay.resolve(board, c).is_some())
-                });
-            let Some(start) = start else {
-                return true;
-            };
-
-            let mut visited_grid = [0u64; 9];
-            let mut overflow_visited: Option<HashSet<HexCoord>> = None;
-            let mut queue = [HexCoord::ORIGIN; 128];
-            let mut q_head = 0usize;
-            let mut q_tail = 1usize;
-            let mut overflow_queue: VecDeque<HexCoord> = VecDeque::new();
-            if let Some(slot) = board_grid_slot(start) {
-                visited_grid[slot >> 6] |= 1u64 << (slot & 63);
-            } else {
-                overflow_visited
-                    .get_or_insert_with(HashSet::new)
-                    .insert(start);
-            }
-            queue[0] = start;
-            let mut visited_count = 1usize;
-
-            while q_head < q_tail || !overflow_queue.is_empty() {
-                let curr = if q_head < q_tail {
-                    let c = queue[q_head];
-                    q_head += 1;
-                    c
-                } else if let Some(c) = overflow_queue.pop_front() {
-                    c
-                } else {
-                    break;
-                };
-                let Some((card_id, rotation)) = overlay.resolve(board, curr) else {
-                    continue;
-                };
-                let card = &cards[(card_id as usize) - 1];
-                for edge in ALL_EDGES {
-                    if !card.tiles[world_to_local_edge(edge, rotation) as usize].has_outer_portal()
-                    {
-                        continue;
-                    }
-                    let (n_coord, target_edge) = resolve_outer_neighbor(curr, edge, playmat_radius);
-                    let already_visited = if let Some(slot) = board_grid_slot(n_coord) {
-                        (visited_grid[slot >> 6] & (1u64 << (slot & 63))) != 0
-                    } else {
-                        overflow_visited
-                            .as_ref()
-                            .is_some_and(|s| s.contains(&n_coord))
-                    };
-                    if already_visited {
-                        continue;
-                    }
-                    if let Some((n_card_id, n_rot)) = overlay.resolve(board, n_coord)
-                        && cards[(n_card_id as usize) - 1].tiles
-                            [world_to_local_edge(target_edge, n_rot) as usize]
-                            .has_outer_portal()
-                    {
-                        if let Some(slot) = board_grid_slot(n_coord) {
-                            visited_grid[slot >> 6] |= 1u64 << (slot & 63);
-                        } else {
-                            overflow_visited
-                                .get_or_insert_with(HashSet::new)
-                                .insert(n_coord);
-                        }
-                        visited_count += 1;
-                        if visited_count == eff_len {
-                            return true;
-                        }
-                        if q_tail < queue.len() {
-                            queue[q_tail] = n_coord;
-                            q_tail += 1;
-                        } else {
-                            overflow_queue.push_back(n_coord);
-                        }
-                    }
-                }
-            }
-            visited_count == eff_len
+        if !has_any_path_connection_overlay2(board, cards, coord, overlay, playmat_radius) {
+            return false;
         }
     }
+    true
 }
 
 pub fn is_board_connectivity_valid(
     board: &BoardMap,
     cards: &[CardDef],
     touched: &[HexCoord],
-    mode: ConnectivityMode,
     playmat_radius: Option<PlaymatSpec>,
 ) -> bool {
     is_board_connectivity_valid_with_overlay2(
         board,
         cards,
         touched,
-        mode,
         playmat_radius,
         BoardOverlay2::None,
     )

@@ -34,6 +34,12 @@ pub struct ArenaMatchAccumulator {
     pub brier_cnt: u64,
     pub sanc_self_sum: f32,
     pub sanc_perim_sum: f32,
+    #[serde(default)]
+    pub sanc_card_sum: f32,
+    #[serde(default)]
+    pub charm_peeks_sum: f32,
+    #[serde(default)]
+    pub charm_swaps_sum: f32,
     pub void_swap_sum: f32,
     pub void_keep_sum: f32,
     pub vvl_tot: u64,
@@ -86,6 +92,9 @@ impl ArenaMatchAccumulator {
             brier_cnt: 0,
             sanc_self_sum: 0.0,
             sanc_perim_sum: 0.0,
+            sanc_card_sum: 0.0,
+            charm_peeks_sum: 0.0,
+            charm_swaps_sum: 0.0,
             void_swap_sum: 0.0,
             void_keep_sum: 0.0,
             vvl_tot: 0,
@@ -148,6 +157,9 @@ impl ArenaMatchAccumulator {
         }
         self.sanc_self_sum += r.sanc_self as f32;
         self.sanc_perim_sum += r.sanc_perim as f32;
+        self.sanc_card_sum += r.sanc_card as f32;
+        self.charm_peeks_sum += r.charm_peeks as f32;
+        self.charm_swaps_sum += r.charm_swaps as f32;
         self.void_swap_sum += r.void_swaps as f32;
         self.void_keep_sum += r.void_keeps as f32;
         self.vvl_tot += r.voluntary_voids_live as u64;
@@ -204,6 +216,9 @@ impl ArenaMatchAccumulator {
         self.brier_cnt += other.brier_cnt;
         self.sanc_self_sum += other.sanc_self_sum;
         self.sanc_perim_sum += other.sanc_perim_sum;
+        self.sanc_card_sum += other.sanc_card_sum;
+        self.charm_peeks_sum += other.charm_peeks_sum;
+        self.charm_swaps_sum += other.charm_swaps_sum;
         self.void_swap_sum += other.void_swap_sum;
         self.void_keep_sum += other.void_keep_sum;
         self.vvl_tot += other.vvl_tot;
@@ -298,6 +313,9 @@ impl ArenaMatchAccumulator {
             },
             avg_sanctuary_self: self.sanc_self_sum / denom,
             avg_sanctuary_perimeter: self.sanc_perim_sum / denom,
+            avg_sanctuary_card: self.sanc_card_sum / denom,
+            avg_charm_peeks: self.charm_peeks_sum / denom,
+            avg_charm_swaps: self.charm_swaps_sum / denom,
             avg_void_swaps: self.void_swap_sum / denom,
             avg_void_keeps: self.void_keep_sum / denom,
             void_rate_when_goal_live: (self.vvl_tot as f32) / (self.mv_tot.max(1) as f32) * 100.0,

@@ -9,7 +9,7 @@ use super::types::{
 };
 use anyhow::Result;
 use lablife_audience::CqrUncertaintyOptions;
-use lablife_lab::surrogate::{BoardId, MetricId, PRIMARY_PLAYERS, effective_deck_exhaustion};
+use lablife_lab::surrogate::{BoardId, MetricId, PRIMARY_PLAYERS};
 use lablife_store::mp::{SqliteConfigRow, SqliteTargetCurveRow};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -284,16 +284,19 @@ pub(super) fn build_config_rows(
                 id: c.id.clone(),
                 label: c.label.clone(),
                 board: c.board.as_str().to_owned(),
-                turn_order: c.axes.turn_order.clone(),
-                hazards: c.axes.hazards.clone(),
-                void_rule: c.axes.void_rule.clone(),
                 hazard_move: c.axes.hazard_move.clone(),
-                luck: c.axes.luck.clone(),
+                fresh_hex: c.axes.fresh_hex.clone(),
+                goal_swap: c.axes.goal_swap.clone(),
                 sanctuary_slot: c.axes.sanctuary_slot.clone(),
                 sanctuary_mode: c.axes.sanctuary_mode.clone(),
-                know_how_override: c.axes.know_how_override.clone(),
+                luck: c.axes.luck.clone(),
+                philosophy_mode: c.axes.philosophy_mode.clone(),
                 command: c.axes.command.clone(),
-                deck_exhaustion: effective_deck_exhaustion(&c.axes.deck_exhaustion).to_owned(),
+                stealth_mode: c.axes.stealth_mode.clone(),
+                charm_mode: c.axes.charm_mode.clone(),
+                chapters_mode: c.axes.chapters_mode.clone(),
+                side_hustle_mode: c.axes.side_hustle_mode.clone(),
+                greed_reinvention: c.axes.greed_reinvention.clone(),
                 target_seg: c.target_seg.clone(),
                 source: if is_meas { "measured" } else { "surrogate" },
                 coherent: i32::from(c.coherent),

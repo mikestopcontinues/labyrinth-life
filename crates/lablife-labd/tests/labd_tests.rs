@@ -102,20 +102,20 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
     let prio_item = json!({
         "axes": {
             "board": "pm18",
-            "turn_order": "choice",
-            "hazards": "physical-only",
-            "void_rule": "optional-swap",
             "hazard_move": "ricochet",
-            "luck": "draw2-keep3",
+            "fresh_hex": "once-per-turn",
+            "goal_swap": "draw2-pick1",
             "sanctuary_slot": "none",
             "sanctuary_mode": "none",
+            "luck": "draw2-keep3",
+            "philosophy_mode": "discard-blind-top",
             "command": "hijack3",
-            "rules_weight": 5,
-            "move_steps": "5",
-            "power_use": "optional",
-            "fresh_hex": "once-per-turn",
-            "goal_swap": "crossroads3",
-            "deck_exhaustion": "reshuffle"
+            "stealth_mode": "white-only",
+            "charm_mode": "flip-only",
+            "chapters_mode": "off",
+            "side_hustle_mode": "off",
+            "greed_reinvention": "on",
+            "rules_weight": 5
         },
         "players": 4,
         "target": 18,
@@ -145,7 +145,7 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
     assert_eq!(dedup["deduplicated"], true);
     assert_eq!(dedup["pendingCount"], 1);
 
-    // Reject 6P and incoherent rulesets (e.g. OpenMarket + Crossroads3) with HTTP 400
+    // Reject 6P and incoherent v13 rulesets with HTTP 400
     let bad_6p = client
         .post(format!("{base}/api/priority"))
         .json(&json!({
@@ -160,7 +160,8 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
     assert_eq!(bad_6p.status(), reqwest::StatusCode::BAD_REQUEST);
 
     let mut bad_axes = prio_item["axes"].clone();
-    bad_axes["market_mode"] = json!("open-3");
+    bad_axes["sanctuary_slot"] = json!("luck");
+    bad_axes["sanctuary_mode"] = json!("self-or-perim");
     let bad_combo = client
         .post(format!("{base}/api/priority"))
         .json(&json!({
@@ -174,14 +175,13 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
         .unwrap();
     assert_eq!(bad_combo.status(), reqwest::StatusCode::BAD_REQUEST);
 
-    // Reject Creativity=board-or-market without OpenMarket and unknown Wave-A/B strings (no silent coercion)
-    let mut bad_creat = prio_item["axes"].clone();
-    bad_creat["market_mode"] = json!("blind-deck");
-    bad_creat["creativity_mode"] = json!("board-or-market");
+    // Reject Philosophy=sanctuary without sanctuary_slot=philosophy and unknown stealth_mode strings
+    let mut bad_phil = prio_item["axes"].clone();
+    bad_phil["philosophy_mode"] = json!("sanctuary");
     let resp_creat = client
         .post(format!("{base}/api/priority"))
         .json(&json!({
-            "axes": bad_creat,
+            "axes": bad_phil,
             "players": 4,
             "target": 18,
             "minGames": 16
@@ -191,12 +191,12 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
         .unwrap();
     assert_eq!(resp_creat.status(), reqwest::StatusCode::BAD_REQUEST);
 
-    let mut bogus_mkt = prio_item["axes"].clone();
-    bogus_mkt["market_mode"] = json!("bogus-market");
+    let mut bogus_stealth = prio_item["axes"].clone();
+    bogus_stealth["stealth_mode"] = json!("bogus-stealth");
     let resp_bogus = client
         .post(format!("{base}/api/priority"))
         .json(&json!({
-            "axes": bogus_mkt,
+            "axes": bogus_stealth,
             "players": 4,
             "target": 18,
             "minGames": 16
@@ -208,7 +208,7 @@ async fn labd_serves_manifest_priority_sweep_rater_and_jobs_end_to_end() {
 
     let mut bad_sanc = prio_item["axes"].clone();
     bad_sanc["sanctuary_slot"] = json!("none");
-    bad_sanc["sanctuary_mode"] = json!("self-only");
+    bad_sanc["sanctuary_mode"] = json!("self-or-perim");
     let resp_sanc = client
         .post(format!("{base}/api/priority"))
         .json(&json!({
@@ -1058,21 +1058,20 @@ fn synthesize_unmaterialized_uses_real_pm_se_max_p95_exact_bounds_and_loss_avers
 
     let engine = OnDemandSurrogateEngine::try_from_parts(fp, models).unwrap();
     let ax = lablife_audience::RulesetAxes {
-        board: "pm9".to_owned(),
-        turn_order: "play-then-move".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
+        board: "pm18".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "top-deck-power".to_owned(),
-        sanctuary_slot: "deviance".to_owned(),
-        sanctuary_mode: "perim-inhab".to_owned(),
-        command: "hijack3".to_owned(),
-        know_how_override: "remove-and-draw".to_owned(),
-        deck_exhaustion: "no-reshuffle-sd".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
-        goal_swap: "crossroads3".to_owned(),
+        goal_swap: "draw1-pick-hand".to_owned(),
+        sanctuary_slot: "philosophy".to_owned(),
+        sanctuary_mode: "self-or-card".to_owned(),
+        luck: "draw3-keep3".to_owned(),
+        philosophy_mode: "sanctuary".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "local-teleport".to_owned(),
+        charm_mode: "peek-and-swap".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "on".to_owned(),
         ..Default::default()
     };
     let key = lablife_lab::surrogate::format_opt_config_key(&ax);
@@ -1197,23 +1196,24 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
     };
     let base_axes = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let mat_key = format_opt_config_key(&base_axes);
     let mut synth_axes = base_axes.clone();
-    synth_axes.board = "pm9".to_owned();
+    synth_axes.board = "pm18".to_owned();
     let synth_key = format_opt_config_key(&synth_axes);
 
     let make_row = |label: &str| {
@@ -1222,16 +1222,19 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         id: "cfg-1".to_owned(),
         label: label.to_owned(),
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-or-perim".to_owned(),
-        know_how_override: String::new(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
         command: "hijack3".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -1695,18 +1698,19 @@ async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_r
 
     let base_axes = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let good_key = lablife_lab::surrogate::format_opt_config_key(&base_axes);
@@ -1716,16 +1720,19 @@ async fn rules_wire_models_tolerate_explicit_json_null_arrays_and_skip_corrupt_r
             id: key.to_owned(),
             label: format!("Row {key}"),
             board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
             hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
             sanctuary_slot: "know-how".to_owned(),
             sanctuary_mode: "self-or-perim".to_owned(),
-            know_how_override: String::new(),
+            luck: "draw2-keep3".to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
             command: "hijack3".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "off".to_owned(),
             target_seg: "opt".to_owned(),
             source: "measured",
             coherent: 1,
@@ -1845,20 +1852,20 @@ async fn corrupt_priority_queue_preserves_backup_instead_of_silently_destroying_
     let valid_item = json!({
         "axes": {
             "board": "pm18",
-            "turn_order": "choice",
-            "hazards": "physical-only",
-            "void_rule": "optional-swap",
             "hazard_move": "ricochet",
-            "luck": "draw2-keep3",
+            "fresh_hex": "once-per-turn",
+            "goal_swap": "draw2-pick1",
             "sanctuary_slot": "none",
             "sanctuary_mode": "none",
+            "luck": "draw2-keep3",
+            "philosophy_mode": "discard-blind-top",
             "command": "hijack3",
-            "rules_weight": 5,
-            "move_steps": "5",
-            "power_use": "optional",
-            "fresh_hex": "once-per-turn",
-            "goal_swap": "crossroads3",
-            "deck_exhaustion": "reshuffle"
+            "stealth_mode": "white-only",
+            "charm_mode": "flip-only",
+            "chapters_mode": "off",
+            "side_hustle_mode": "off",
+            "greed_reinvention": "on",
+            "rules_weight": 5
         },
         "players": 4,
         "target": 18,
@@ -1976,18 +1983,19 @@ async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalida
 
     let base_axes = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let key = lablife_lab::surrogate::format_opt_config_key(&base_axes);
@@ -1997,16 +2005,19 @@ async fn labd_handles_concurrent_cold_cache_requests_and_wal_truncation_invalida
         id: "c1".to_owned(),
         label: label.to_owned(),
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-or-perim".to_owned(),
-        know_how_override: String::new(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
         command: "hijack3".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -2883,18 +2894,19 @@ async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_an
         let key = format!("cfg-pareto-{idx:03}");
         let ax = lablife_audience::RulesetAxes {
             board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
             hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
-            sanctuary_slot: "know-how".to_owned(),
-            sanctuary_mode: "self-or-perim".to_owned(),
-            command: "hijack3".to_owned(),
-            move_steps: "5".to_owned(),
-            power_use: "optional".to_owned(),
             fresh_hex: "once-per-turn".to_owned(),
             goal_swap: "draw2-pick1".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
+            command: "hijack3".to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "off".to_owned(),
             ..Default::default()
         };
         // Strictly descending eb5 paired with strictly ascending cqrBgg -> all 260 are Pareto!
@@ -2905,16 +2917,19 @@ async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_an
             id: format!("id-{idx:03}"),
             label: format!("Pareto {idx:03}"),
             board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
             hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
             sanctuary_slot: "know-how".to_owned(),
             sanctuary_mode: "self-or-perim".to_owned(),
-            know_how_override: String::new(),
+            luck: "draw2-keep3".to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
             command: "hijack3".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "off".to_owned(),
             target_seg: "opt".to_owned(),
             source: "measured",
             coherent: 1,
@@ -3166,18 +3181,19 @@ async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_
 
     let ax = RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
 
@@ -3315,16 +3331,19 @@ async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_
         id: "cfg-snap-1".to_owned(),
         label: "Snap 1".to_owned(),
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-or-perim".to_owned(),
-        know_how_override: String::new(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
         command: "hijack3".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -3921,20 +3940,19 @@ fn synthesize_unmaterialized_computes_nonzero_cqr_bgg_delta_and_omits_without_cq
     let engine = OnDemandSurrogateEngine::try_from_parts(fp, models).unwrap();
     let ax = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        know_how_override: "remove-and-draw".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "blind-top".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let key = lablife_lab::surrogate::format_opt_config_key(&ax);
@@ -3983,96 +4001,106 @@ fn build_fair_tuner_wanted_keys_round_robins_across_four_focus_configs() {
     use std::collections::HashSet;
 
     let make_key = |board: &str,
-                    turn_order: &str,
-                    hazards: &str,
-                    void_rule: &str,
                     hazard_move: &str,
+                    fresh_hex: &str,
+                    goal_swap: &str,
                     luck: &str,
                     command: &str,
+                    stealth_mode: &str,
+                    charm_mode: &str,
                     chapters_mode: &str,
-                    side_hustle_mode: &str| {
+                    side_hustle_mode: &str,
+                    greed_reinvention: &str| {
         let ax = lablife_audience::RulesetAxes {
             board: board.to_owned(),
-            turn_order: turn_order.to_owned(),
-            hazards: hazards.to_owned(),
-            void_rule: void_rule.to_owned(),
             hazard_move: hazard_move.to_owned(),
-            luck: luck.to_owned(),
-            sanctuary_slot: "deviance".to_owned(),
+            fresh_hex: fresh_hex.to_owned(),
+            goal_swap: goal_swap.to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
             sanctuary_mode: "self-or-perim".to_owned(),
+            luck: luck.to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
             command: command.to_owned(),
-            know_how_override: "remove-and-draw".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
-            move_steps: "5".to_owned(),
-            power_use: "optional".to_owned(),
-            fresh_hex: "once-per-turn".to_owned(),
-            goal_swap: "blind-top".to_owned(),
+            stealth_mode: stealth_mode.to_owned(),
+            charm_mode: charm_mode.to_owned(),
             chapters_mode: chapters_mode.to_owned(),
             side_hustle_mode: side_hustle_mode.to_owned(),
+            greed_reinvention: greed_reinvention.to_owned(),
             ..Default::default()
         };
         lablife_lab::surrogate::format_opt_config_key(&ax)
     };
 
-    // 4 valid, coherent, mutually distant focus configs (Hamming distance >= 5 so 1-edit
-    // neighborhoods are completely disjoint and total neighbors exceed the 160-key budget!).
+    // 4 valid, coherent, mutually distant focus configs (disjoint 1-edit neighborhoods).
     let focus = vec![
         make_key(
             "open",
-            "choice",
-            "physical-only",
-            "optional-swap",
             "stop",
+            "off",
+            "blind-top",
             "draw2-keep3",
             "hijack3",
+            "white-only",
+            "flip-only",
+            "off",
             "off",
             "off",
         ),
         make_key(
-            "pm9",
-            "move-first",
-            "canonical",
-            "auto-replace",
+            "pm18",
             "ricochet",
+            "once-per-turn",
+            "draw2-pick1",
             "draw3-keep3",
             "canon5",
+            "local-teleport",
+            "peek-and-swap",
             "midlife-50",
             "luck-only",
+            "on",
         ),
         make_key(
             "open",
-            "move-first",
-            "all-three",
-            "optional-swap",
             "ricochet",
-            "top-deck-power",
-            "canon3",
-            "three-act-33-66",
-            "know-how-only",
-        ),
-        make_key(
-            "pm9",
-            "choice",
-            "physical-only",
-            "auto-replace",
-            "stop",
+            "once-per-turn",
+            "draw1-pick-hand",
             "replace-hand",
             "canon3",
+            "same-card-only",
+            "flip-and-peek",
             "three-act-33-66",
+            "know-how-only",
+            "off",
+        ),
+        make_key(
+            "pm18",
+            "stop",
+            "off",
+            "draw2-pick1",
+            "draw3-keep3",
+            "canon3",
+            "white-or-same-card",
+            "peek-and-swap",
+            "late-twist-66",
             "greed-only",
+            "on",
         ),
     ];
     for fk in &focus {
         let nbr_count = enumerate_active_one_edit_keys(fk, None).len();
         assert!(
-            nbr_count >= 42,
-            "focus key `{fk}` expected >= 42 active 1-edit neighbors, got {nbr_count}"
+            nbr_count >= 24,
+            "focus key `{fk}` expected >= 24 active 1-edit neighbors, got {nbr_count}"
         );
     }
-    let wanted = build_fair_tuner_wanted_keys(&focus, None, 160);
-    assert_eq!(wanted.len(), 160);
+    let wanted = build_fair_tuner_wanted_keys(&focus, None, 100);
+    assert!(wanted.len() >= 96 && wanted.len() <= 100);
     let unique: HashSet<&String> = wanted.iter().collect();
-    assert_eq!(unique.len(), 160, "wanted keys must be deduplicated");
+    assert_eq!(
+        unique.len(),
+        wanted.len(),
+        "wanted keys must be deduplicated"
+    );
 
     // All 4 focus keys must be guaranteed first!
     for fk in &focus {
@@ -4094,7 +4122,7 @@ fn build_fair_tuner_wanted_keys_round_robins_across_four_focus_configs() {
     let min_c = *neighbor_counts.iter().min().unwrap();
     let max_c = *neighbor_counts.iter().max().unwrap();
     assert!(
-        min_c >= 30,
+        min_c >= 20,
         "every one of the 4 focus configs must receive balanced neighbor coverage, got {neighbor_counts:?}"
     );
     assert!(
@@ -4323,7 +4351,7 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
     for ddl in [
         "PRAGMA journal_mode = WAL;",
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, board TEXT, hazard_move TEXT, fresh_hex TEXT, goal_swap TEXT, sanctuary_slot TEXT, sanctuary_mode TEXT, luck TEXT, philosophy_mode TEXT, command TEXT, stealth_mode TEXT, charm_mode TEXT, chapters_mode TEXT, side_hustle_mode TEXT, greed_reinvention TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
         "CREATE TABLE target_curves (config_key TEXT, players INTEGER, target INTEGER, n INTEGER, is_opt INTEGER, pm REAL, se REAL, ci90_lo REAL, ci90_hi REAL, turns REAL, p95 REAL, sd_pct REAL, skill REAL, pacing REAL, arc REAL, fairness REAL, loss_pct REAL, p_ok REAL, bgg_delta REAL, joint_p REAL)",
     ] {
         sqlx::query(ddl).execute(&mp_writer).await.unwrap();
@@ -4342,7 +4370,7 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
             let mut tx = pool.begin().await.unwrap();
             let tag = format!("gen-{rev}");
             sqlx::query(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('publishSeq', ?), ('model', ?)",
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schemaVersion', '4'), ('publishSeq', ?), ('model', ?)",
             )
             .bind(rev.to_string())
             .bind(&tag)
@@ -4353,7 +4381,7 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
                 .execute(&mut *tx)
                 .await
                 .unwrap();
-            sqlx::query("INSERT INTO configs VALUES (?, ?, ?, 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO configs VALUES (?, ?, ?, 'open', 'ricochet', 'once-per-turn', 'draw2-pick1', 'know-how', 'self-or-perim', 'draw2-keep3', 'discard-blind-top', 'hijack3', 'white-only', 'flip-only', 'off', 'off', 'off', 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)")
                 .bind(&k)
                 .bind(&tag)
                 .bind(&tag)
@@ -4738,18 +4766,19 @@ async fn overview_bytes_cache_hits_and_invalidates_on_all_dynamic_inputs() {
         .unwrap();
     let ax = lablife_audience::RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let cfg_key = lablife_lab::surrogate::format_opt_config_key(&ax);
@@ -4762,19 +4791,19 @@ async fn overview_bytes_cache_hits_and_invalidates_on_all_dynamic_inputs() {
     for ddl in [
         "PRAGMA journal_mode = WAL;",
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+        "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, board TEXT, hazard_move TEXT, fresh_hex TEXT, goal_swap TEXT, sanctuary_slot TEXT, sanctuary_mode TEXT, luck TEXT, philosophy_mode TEXT, command TEXT, stealth_mode TEXT, charm_mode TEXT, chapters_mode TEXT, side_hustle_mode TEXT, greed_reinvention TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
     ] {
         sqlx::query(ddl).execute(&mp_writer).await.unwrap();
     }
     sqlx::query(
-        "INSERT INTO meta (key, value) VALUES ('publishSeq', '1'), ('model', 'mp-v1'), ('bayesianRunJson', ?)",
+        "INSERT INTO meta (key, value) VALUES ('schemaVersion', '4'), ('publishSeq', '1'), ('model', 'mp-v1'), ('bayesianRunJson', ?)",
     )
     .bind(json!({ "topConfigKey": cfg_key }).to_string())
     .execute(&mp_writer)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO configs VALUES (?, 'c1', 'initial-label', 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)",
+        "INSERT INTO configs VALUES (?, 'c1', 'initial-label', 'open', 'ricochet', 'once-per-turn', 'draw2-pick1', 'know-how', 'self-or-perim', 'draw2-keep3', 'discard-blind-top', 'hijack3', 'white-only', 'flip-only', 'off', 'off', 'off', 'measured', 1, 1, 1, 85.0, 85.0, '[]', ?, ?, ?, ?, ?)",
     )
     .bind(&cfg_key)
     .bind(&axes_json)
@@ -5030,7 +5059,7 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
         for ddl in [
             "PRAGMA journal_mode = WAL;",
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-            "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
+            "CREATE TABLE configs (key TEXT PRIMARY KEY, id TEXT, label TEXT, board TEXT, hazard_move TEXT, fresh_hex TEXT, goal_swap TEXT, sanctuary_slot TEXT, sanctuary_mode TEXT, luck TEXT, philosophy_mode TEXT, command TEXT, stealth_mode TEXT, charm_mode TEXT, chapters_mode TEXT, side_hustle_mode TEXT, greed_reinvention TEXT, source TEXT, coherent INTEGER, ok_all INTEGER, joint_pareto_std INTEGER, joint_score REAL, joint_score_5p REAL, tags_json TEXT, axes_json TEXT, ai_json TEXT, audience_summary_json TEXT, bayes_json TEXT, detail_json TEXT)",
         ] {
             sqlx::query(ddl).execute(&writer).await.unwrap();
         }
@@ -5043,7 +5072,7 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
         let top_key = "cfg-0000".to_owned();
         let mut tx = writer.begin().await.unwrap();
         sqlx::query(
-            "INSERT INTO meta (key, value) VALUES ('publishSeq', '1'), ('model', 'offload-test'), ('bayesianRunJson', ?)",
+            "INSERT INTO meta (key, value) VALUES ('schemaVersion', '4'), ('publishSeq', '1'), ('model', 'offload-test'), ('bayesianRunJson', ?)",
         )
         .bind(json!({ "topConfigKey": top_key }).to_string())
         .execute(&mut *tx)
@@ -5053,7 +5082,7 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
             let k = format!("cfg-{i:04}");
             let det = json!({ "key": k, "cells": [] }).to_string();
             sqlx::query(
-                "INSERT INTO configs VALUES (?, ?, ?, 'measured', 1, 1, 0, ?, ?, '[]', ?, ?, ?, ?, ?)",
+                "INSERT INTO configs VALUES (?, ?, ?, 'open', 'stop', 'off', 'blind-top', 'know-how', 'self-or-perim', 'draw3-keep3', 'discard-blind-top', 'hijack3', 'white-only', 'flip-only', 'off', 'off', 'off', 'measured', 1, 1, 0, ?, ?, '[]', ?, ?, ?, ?, ?)",
             )
             .bind(&k)
             .bind(&k)
@@ -5493,18 +5522,19 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
         }
         let base_axes = lablife_audience::RulesetAxes {
             board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
             hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
-            sanctuary_slot: "know-how".to_owned(),
-            sanctuary_mode: "self-or-perim".to_owned(),
-            command: "hijack3".to_owned(),
-            move_steps: "5".to_owned(),
-            power_use: "optional".to_owned(),
             fresh_hex: "once-per-turn".to_owned(),
             goal_swap: "draw2-pick1".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: "self-or-perim".to_owned(),
+            luck: "draw2-keep3".to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
+            command: "hijack3".to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "off".to_owned(),
             ..Default::default()
         };
         let mat_key = format_opt_config_key(&base_axes);
@@ -5513,16 +5543,19 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
             id: "cfg-mat".to_owned(),
             label: "Mat".to_owned(),
             board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
             hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
+            fresh_hex: "once-per-turn".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
             sanctuary_slot: "know-how".to_owned(),
             sanctuary_mode: "self-or-perim".to_owned(),
-            know_how_override: String::new(),
+            luck: "draw2-keep3".to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
             command: "hijack3".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "off".to_owned(),
             target_seg: "opt".to_owned(),
             source: "measured",
             coherent: 1,
@@ -5564,16 +5597,16 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
             .unwrap();
         drop(writer);
 
-        // Build 16 distinct unmaterialized keys spanning multiple axes.
+        // Build 16 distinct unmaterialized keys spanning multiple v13 axes.
         let mut unmat_keys = Vec::new();
-        for board in ["pm9", "pm18"] {
-            for to in ["choice", "play-then-move"] {
-                for hz in ["physical-only", "all-three"] {
-                    for cmd in ["hijack3", "pos3"] {
+        for board in ["open", "pm18"] {
+            for hm in ["stop", "ricochet"] {
+                for st in ["white-only", "local-teleport"] {
+                    for cmd in ["hijack3", "canon3"] {
                         let mut ax = base_axes.clone();
                         ax.board = board.to_owned();
-                        ax.turn_order = to.to_owned();
-                        ax.hazards = hz.to_owned();
+                        ax.hazard_move = hm.to_owned();
+                        ax.stealth_mode = st.to_owned();
                         ax.command = cmd.to_owned();
                         let k = format_opt_config_key(&ax);
                         if k != mat_key {
@@ -5583,7 +5616,7 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
                 }
             }
         }
-        assert_eq!(unmat_keys.len(), 16);
+        assert_eq!(unmat_keys.len(), 15);
 
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = LabdConfig {
@@ -6305,14 +6338,19 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
         .json(&json!({
             "axes": {
                 "board": "open",
-                "turn_order": "choice",
-                "hazards": "physical-only",
-                "void_rule": "optional-swap",
                 "hazard_move": "stop",
-                "luck": "draw3-keep3",
+                "fresh_hex": "off",
+                "goal_swap": "blind-top",
                 "sanctuary_slot": "none",
                 "sanctuary_mode": "none",
+                "luck": "draw3-keep3",
+                "philosophy_mode": "discard-blind-top",
                 "command": "canon3",
+                "stealth_mode": "white-only",
+                "charm_mode": "flip-only",
+                "chapters_mode": "off",
+                "side_hustle_mode": "off",
+                "greed_reinvention": "off",
                 "rules_weight": 2
             },
             "players": 3,
@@ -6325,7 +6363,7 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
         .await
         .unwrap();
     let ck = prio_res["request"]["cellKey"].as_str().unwrap();
-    assert_eq!(ck.split('|').count(), 26);
+    assert_eq!(ck.split('|').count(), 16);
     assert!(ck.ends_with("|3|20"));
 
     handle.abort();

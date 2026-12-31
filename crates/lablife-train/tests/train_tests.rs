@@ -10,24 +10,31 @@ use lablife_ai::mcts::{
 };
 use lablife_core::hash_seed;
 use lablife_rules::engine::create_game;
-use lablife_rules::types::RulesetConfig;
+use lablife_rules::types::{
+    DefenseSlot, GoalSwapMode, HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec,
+    SanctuaryScope,
+};
 use lablife_train::model::{LabyrinthNet, LabyrinthNetConfig};
 
 #[test]
-fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
+fn burn_metal_gpu_film_fast_net_batched_and_llnn_f16_parity() {
     let device = Device::default();
     println!("Testing Burn 0.22.1 device: {device:?}");
     let cfg = LabyrinthNetConfig::new();
     let model = LabyrinthNet::new(&cfg, &device);
     let fast = model.to_fast_net().expect("to_fast_net");
 
-    let mut r_var = RulesetConfig::canonical();
-    r_var.match_points = 3;
-    r_var.void_points = -1;
-    r_var.know_how_mode = lablife_rules::types::KnowHowMode::Sanctuary;
-    r_var.void_behavior = lablife_rules::types::VoidBehavior::OptionalSwap;
-    r_var.hazard_move_mode = lablife_rules::types::HazardMoveMode::Ricochet;
-    let state = create_game("parity-az-v5", 4, 11, r_var, None).expect("valid config");
+    let r_var = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrPerimeter,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        goal_swap: GoalSwapMode::Draw2Pick1,
+        hazard_move: HazardMoveMode::Ricochet,
+        ..RulesetSpec::canonical()
+    };
+    let state = create_game("parity-az-v13", 4, 11, r_var, None).expect("valid config");
     let mut rng = hash_seed("test-rng");
     let actions = get_candidate_actions(&state, &mut rng);
     let sf = encode_state(&state);
@@ -91,24 +98,24 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
         }
     }
 
-    // 3. Verify compact LAZ4 f16 round-trip accuracy and size (~8.2 MB)
+    // 3. Verify compact LLNN f16 round-trip accuracy and size (~8.2 MB)
     let bytes = fast.to_bytes();
     println!(
-        "LAZ4 f16 binary size: {} bytes ({:.2} MB)",
+        "LLNN f16 binary size: {} bytes ({:.2} MB)",
         bytes.len(),
         bytes.len() as f64 / 1_048_576.0
     );
     assert!(
         bytes.len() < 10_500_000,
-        "expected LAZ4 f16 < 10.5 MB, got {} bytes",
+        "expected LLNN f16 < 10.5 MB, got {} bytes",
         bytes.len()
     );
-    let reloaded = FastNet::from_bytes(&bytes).expect("LAZ4 decode");
+    let reloaded = FastNet::from_bytes(&bytes).expect("LLNN decode");
     let (f16_v, f16_p) = reloaded.evaluate(&sf, &af, 4);
     for i in 0..4 {
         assert!(
             (f16_v[i] - fast_v[i]).abs() < 2e-2,
-            "LAZ4 f16 value drift too high at seat {i}: {} vs {}",
+            "LLNN f16 value drift too high at seat {i}: {} vs {}",
             f16_v[i],
             fast_v[i]
         );
@@ -116,13 +123,13 @@ fn burn_metal_gpu_film_fast_net_batched_and_laz4_f16_parity() {
     for i in 0..k {
         assert!(
             (f16_p[i] - fast_p[i]).abs() < 2e-2,
-            "LAZ4 f16 policy drift too high at action {i}: {} vs {}",
+            "LLNN f16 policy drift too high at action {i}: {} vs {}",
             f16_p[i],
             fast_p[i]
         );
     }
 
-    // 4. Verify Burn LabyrinthNet::load_from_fast_net round-trip parity (enables LAZ3/LAZ4 warm-start!)
+    // 4. Verify Burn LabyrinthNet::load_from_fast_net round-trip parity (enables LLNN warm-start!)
     let loaded_burn = LabyrinthNet::new(&cfg, &device).load_from_fast_net(&reloaded, &device);
     let (lb_v_t, lb_p_t) = loaded_burn.forward_probs(s_t, a_t, am_t, pm_t);
     let lb_v = lb_v_t
@@ -189,7 +196,7 @@ fn gpu_eval_server_exact_parity_and_cross_batch_invariance() {
             &format!("gpu-par-{gi}"),
             np,
             7,
-            RulesetConfig::canonical(),
+            RulesetSpec::canonical(),
             None,
         )
         .expect("valid config");
@@ -311,13 +318,7 @@ fn bench_gpu_mcts_end_to_end() {
     use lablife_train::gpu_eval::GpuEvalServer;
     use std::time::Instant;
 
-    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
-    let fast = if let Ok(bytes) = std::fs::read(&v12_path) {
-        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
-    } else {
-        FastNet::deterministic_random(2026)
-    };
+    let fast = FastNet::deterministic_random(2026);
 
     let t_warm = Instant::now();
     let server = GpuEvalServer::spawn_f32(&fast).expect("spawn f32 server");
@@ -351,14 +352,10 @@ fn bench_gpu_mcts_end_to_end() {
     for g in 0..800 {
         jobs.push((2, g));
     }
-    let mut rs = RulesetConfig::canonical();
-    rs.match_points = 3;
-    rs.mismatch_points = 0;
-    rs.dead_end_penalty = -1;
-    rs.void_points = -1;
-    rs.turn_order_mode = lablife_rules::types::TurnOrderMode::ChoicePerTurn;
-    rs.void_behavior = lablife_rules::types::VoidBehavior::OptionalSwap;
-    rs.hazard_move_mode = lablife_rules::types::HazardMoveMode::Ricochet;
+    let rs = RulesetSpec {
+        hazard_move: HazardMoveMode::Ricochet,
+        ..RulesetSpec::canonical()
+    };
     let deck = lablife_rules::default_canonical_deck(
         "gpu-bench-deck",
         lablife_core::DeckGenerationConfig::default(),
@@ -370,11 +367,10 @@ fn bench_gpu_mcts_end_to_end() {
     let t0 = Instant::now();
     let turn_counts = server
         .run_jobs_batched(&jobs, 8, 160, |&(np, g), eval| {
-            let rs_c = rs.clone();
             let deck_c = std::sync::Arc::clone(&deck);
             async move {
                 let mut state =
-                    create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs_c, Some(deck_c))
+                    create_game(&format!("gpu-e2e-{np}p-{g}"), np, 12, rs, Some(deck_c))
                         .expect("valid config");
                 let mut rng = hash_seed(&format!("gpu-e2e-rng-{np}-{g}"));
                 let mut sessions: Vec<MctsSession> = (0..np).map(|_| MctsSession::new()).collect();

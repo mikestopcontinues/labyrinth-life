@@ -1,6 +1,6 @@
 import { THEME_CATALOG } from '@lablife/contract';
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createGame,
   getTileVisualAnchor,
   hexToPixel,
@@ -86,7 +86,7 @@ describe('hexBoardGeometry', () => {
         { name: 'P3', control: 'easy', color: PLAYER_COLORS[2]! },
         { name: 'P4', control: 'easy', color: PLAYER_COLORS[3]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
 
     const board: GameState['board'] = {
@@ -160,7 +160,7 @@ describe('hexBoardGeometry', () => {
         { name: 'P1', control: 'human', color: PLAYER_COLORS[0]! },
         { name: 'P2', control: 'easy', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: CANONICAL_ONLINE_RULESET,
+      ruleset: CANONICAL_RULESET,
     });
     const board: GameState['board'] = {
       '1,-1': { cardId: 10, coord: { q: 1, r: -1 }, rotation: 0, underStack: [] },

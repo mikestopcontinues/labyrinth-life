@@ -10,8 +10,8 @@
 //!   - [`cqr::model`] / [`cqr::train`] / [`cqr::validate`] — generic GBDT, ridge, and conformal
 //!     quantile runtime & training primitives.
 //! - **Labyrinth Life feature adapter**:
-//!   - [`axes`] — maps Labyrinth Life's 23 ruleset axes into validated `RulesetConfig` tuples.
-//!   - [`coalition`] — translates Labyrinth simulation telemetry and `RulesetConfig` into
+//!   - [`axes`] — maps Labyrinth Life's 14 `v13` ruleset axes into validated `RulesetSpec` values.
+//!   - [`coalition`] — translates Labyrinth simulation telemetry and `RulesetSpec` into
 //!     `GameDesignProfile` and player-count poll predictions.
 //!   - `cqr::{features, wave_features, specs}` — projects Labyrinth axes and telemetry onto the
 //!     pinned `featureSpecHash` (`9f1a4da6b18e7f5c`) vector expected by the v3 runtime model.
@@ -34,8 +34,7 @@ pub mod solo_space;
 mod solo_space_parse;
 
 pub use axes::{
-    BoardKind, EffectiveKnowHow, INFINITE_PLAYMAT_RADIUS, RulesetAxes, SanctuarySlotKind,
-    count_rules_weight, resolve_effective_know_how, resolve_hazard_channels,
+    BoardKind, INFINITE_PLAYMAT_RADIUS, RulesetAxes, SanctuarySlotKind, count_rules_weight,
     try_build_ruleset_from_axes,
 };
 pub use coalition::{

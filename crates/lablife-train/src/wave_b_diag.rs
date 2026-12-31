@@ -1,16 +1,15 @@
-use crate::calibration_gate::base_v12_open_ruleset;
+use crate::calibration_gate::base_v13_open_ruleset;
 use crate::gpu_eval::GpuEvalServer;
 use crate::rules_lab::az_mcts_cfg;
 use anyhow::{Context, Result, anyhow};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{MctsSession, run_mcts_with_session_async};
 use lablife_core::{DeckGenerationConfig, hash_seed};
-use lablife_rules::engine::{
-    apply_action_mut, create_game, effective_team_score, get_acting_player_index, is_teammate,
-};
+use lablife_rules::engine::{apply_action_mut, create_game, get_acting_player_index};
 use lablife_rules::types::{
-    CardDef, ChaptersMode, CreativityMode, FaithMode, GameAction, GamePhase, HazardMoveMode,
-    MarketMode, Power, RulesetConfig, SideHustleMode, TwoPlayerMode, default_canonical_deck,
+    BoardTopology, CardDef, ChaptersMode, CharmMode, DefenseSlot, GameAction, GamePhase,
+    GoalSwapMode, HazardMoveMode, LuckMode, PhilosophyMode, Power, RulesetSpec, SanctuaryScope,
+    SideHustleMode, StealthMode, default_canonical_deck,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -26,80 +25,116 @@ pub struct WaveBDiagRow {
     pub avg_turns: f32,
     pub decisions_per_turn: f32,
     pub turn_policy_entropy: f32,
-    pub market_draft_rate: f32,
-    pub market_conveyor_flushes_per_game: f32,
-    pub creativity_market_swaps_per_game: f32,
-    pub faith_table_fallbacks_per_game: f32,
+    pub sanctuary_self_per_game: f32,
+    pub sanctuary_perim_per_game: f32,
+    pub sanctuary_card_per_game: f32,
+    pub charm_peeks_per_game: f32,
+    pub charm_swaps_per_game: f32,
+    pub void_swaps_per_game: f32,
     pub chapter_pivots_per_game: f32,
     pub post_pivot_match_std: f32,
+    pub side_hustle_triggers_per_game: f32,
     pub leader_sabotage_share: f32,
     pub kingmaker_flip_rate: f32,
-    pub mid_stride_pause_split: [f32; 3],
     pub power_pick_rates: [f32; 16],
     pub power_fizzle_rates: [f32; 16],
 }
 
-/// Runs paired-CRN Metal GPU diagnostics across Wave-B & Option-A variants, collecting all 6
-/// upgraded multiplayer diagnostics (agency per click, Crisis match spread, leader sabotage vs
-/// kingmaking, market draft/conveyor rates, Mid-Stride pause split, and full 16-power profile).
+fn build_v13_diag_variants() -> Vec<(&'static str, usize, i16, RulesetSpec)> {
+    let base = base_v13_open_ruleset();
+    let card_only = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::CardOnly,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        ..base
+    };
+    let self_or_card = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        ..base
+    };
+    let self_and_card = RulesetSpec {
+        defense: DefenseSlot::Luck {
+            sanctuary: SanctuaryScope::SelfAndCard,
+            philosophy: PhilosophyMode::DiscardDraw2Pick1,
+        },
+        ..base
+    };
+    let phil_sanc = RulesetSpec {
+        defense: DefenseSlot::Philosophy {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            luck: LuckMode::Draw2Keep3,
+        },
+        chapters: ChaptersMode::Midlife50,
+        side_hustle: SideHustleMode::GreedOnly,
+        ..base
+    };
+    let phil_hand_goal = RulesetSpec {
+        defense: DefenseSlot::None {
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::KeepGoalHand,
+        },
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        ..base
+    };
+    let charm_peek_swap = RulesetSpec {
+        charm: CharmMode::PeekAndSwap,
+        stealth: StealthMode::SameCardOnly,
+        ..base
+    };
+    let local_tp = RulesetSpec {
+        charm: CharmMode::FlipAndPeek,
+        stealth: StealthMode::LocalTeleport,
+        hazard_move: HazardMoveMode::Ricochet,
+        ..base
+    };
+    let pm18_stack = RulesetSpec {
+        board: BoardTopology::Playmat18,
+        defense: DefenseSlot::Luck {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            philosophy: PhilosophyMode::DiscardDraw1Hand,
+        },
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        charm: CharmMode::PeekAndSwap,
+        stealth: StealthMode::LocalTeleport,
+        chapters: ChaptersMode::ThreeAct3366,
+        side_hustle: SideHustleMode::LuckOnly,
+        ..base
+    };
+
+    vec![
+        ("Open-Base-v13", 3, 20, base),
+        ("Sanc-CardOnly", 3, 20, card_only),
+        ("Sanc-SelfOrCard", 3, 20, self_or_card),
+        ("Sanc-SelfAndCard+Luck", 3, 20, self_and_card),
+        ("Sanc-Philosophy+Ch50", 3, 20, phil_sanc),
+        ("VoidHand+PhilKeepGoal", 3, 20, phil_hand_goal),
+        ("CharmPeekSwap+SameCard", 3, 20, charm_peek_swap),
+        ("LocalTeleport+FlipPeek", 3, 20, local_tp),
+        ("PM18-v13-Stack", 3, 20, pm18_stack),
+        ("2P-v13-Standard", 2, 24, base),
+    ]
+}
+
+/// Runs paired-CRN GPU diagnostics across active `v13` mechanics (`CardSanctuary`,
+/// `Philosophy` sanctuary/variants, `GoalSwap::Draw1PickHand`, `Charm::{PeekAndSwap, FlipAndPeek}`,
+/// `Stealth::LocalTeleport`, and `Playmat18`).
 pub fn run_wave_b_diagnostics(
     net: &FastNet,
     games_per_variant: usize,
     out_path: &Path,
 ) -> Result<()> {
-    let base = base_v12_open_ruleset();
-    let mut variants: Vec<(&'static str, usize, i16, RulesetConfig)> = Vec::new();
-
-    variants.push(("Open-Base-Blind", 3, 20, base.clone()));
-
-    let mut open2 = base.clone();
-    open2.market_mode = MarketMode::Open2;
-    variants.push(("Open+Market2", 3, 20, open2.clone()));
-
-    let mut open3 = base.clone();
-    open3.market_mode = MarketMode::Open3;
-    variants.push(("Open+Market3", 3, 20, open3.clone()));
-
-    let mut open2_creat_faith = open2;
-    open2_creat_faith.creativity_mode = CreativityMode::BoardOrMarket;
-    open2_creat_faith.faith_mode = FaithMode::TableGoalFallback;
-    variants.push(("Open+Market2+CreatMkt+FaithFB", 3, 20, open2_creat_faith));
-
-    let mut open3_ch = open3;
-    open3_ch.chapters_mode = ChaptersMode::Midlife50;
-    open3_ch.last_lap_finale = true;
-    open3_ch.side_hustle_mode = SideHustleMode::LuckOnly;
-    open3_ch.creativity_mode = CreativityMode::BoardOrMarket;
-    open3_ch.faith_mode = FaithMode::TableGoalFallback;
-    variants.push(("Open+WaveAB-Stack", 3, 20, open3_ch.clone()));
-
-    let mut ms_stop = open3_ch.clone();
-    ms_stop.mid_stride_play = true;
-    ms_stop.hazard_move_mode = HazardMoveMode::StopOnHazard;
-    variants.push(("MidStride+Stop", 3, 20, ms_stop));
-
-    let mut ms_rico = open3_ch;
-    ms_rico.mid_stride_play = true;
-    ms_rico.hazard_move_mode = HazardMoveMode::Ricochet;
-    variants.push(("MidStride+RicochetVoidRev", 3, 20, ms_rico));
-
-    variants.push(("2P-Standard", 2, 24, base.clone()));
-
-    let mut twin_min = base.clone();
-    twin_min.two_player_mode = TwoPlayerMode::TwinExplorersMin;
-    twin_min.market_mode = MarketMode::Open2;
-    variants.push(("2P-TwinExplorers-Min", 2, 16, twin_min));
-
-    let mut twin_sum = base;
-    twin_sum.two_player_mode = TwoPlayerMode::TwinExplorersSum;
-    twin_sum.market_mode = MarketMode::Open2;
-    variants.push(("2P-TwinExplorers-Sum", 2, 30, twin_sum));
-
+    let variants = build_v13_diag_variants();
     let server = GpuEvalServer::spawn(net)?;
     let mut rows = Vec::with_capacity(variants.len());
 
     println!(
-        "=== Wave-B & Option-A 6-Metric Diagnostic Screen ({} variants x {} games) ===",
+        "=== v13 Mechanics Diagnostic Screen ({} variants x {} games) ===",
         variants.len(),
         games_per_variant
     );
@@ -116,14 +151,14 @@ pub fn run_wave_b_diagnostics(
 
         let diag_jobs: Vec<usize> = (0..games_per_variant).collect();
         let results_res = server.run_jobs_batched(&diag_jobs, 8, 16, |&g, eval| {
-            let rs_c = rs.clone();
+            let rs_c = *rs;
             let deck = Arc::clone(&decks[g]);
             let p_c = *p;
             let t_c = *target;
             async move {
                 let seed = format!("crn-{p_c}p-g{g}");
                 let mut state = create_game(&seed, p_c, t_c, rs_c, Some(deck))
-                    .map_err(|e| anyhow!("create wave-b diag game `{seed}`: {e}"))?;
+                    .map_err(|e| anyhow!("create v13 diag game `{seed}`: {e}"))?;
                 let seat_n = state.players.len();
                 let mut rng = hash_seed(&format!("diag:{seed}:g{g}"));
                 let mut sessions: Vec<MctsSession> =
@@ -140,7 +175,7 @@ pub fn run_wave_b_diagnostics(
                         break;
                     }
                     let actor = get_acting_player_index(&state)
-                        .ok_or_else(|| anyhow!("missing acting player in wave-b diag"))?
+                        .ok_or_else(|| anyhow!("missing acting player in v13 diag"))?
                         as usize;
                     let sr = run_mcts_with_session_async(
                         &state,
@@ -160,17 +195,8 @@ pub fn run_wave_b_diagnostics(
                             .sum();
                         cum_entropy += h;
                     }
-                    // Kingmaking probe: in late game (leader within 3 pts of target), check if a
-                    // `<5%` win-prob seat plays sabotage targeting a leader!
-                    let actor_v = if state.is_twin_explorers {
-                        sr.root_value[0] + sr.root_value[2]
-                    } else {
-                        sr.root_value[0]
-                    };
-                    let max_sc = (0..p_c)
-                        .map(|i| effective_team_score(&state, i as u8))
-                        .max()
-                        .unwrap_or(0);
+                    let actor_v = sr.root_value[0];
+                    let max_sc = state.players.iter().map(|pl| pl.score).max().unwrap_or(0);
                     let is_sab_action = matches!(
                         sr.chosen_action,
                         GameAction::PowerCommand { .. }
@@ -184,10 +210,9 @@ pub fn run_wave_b_diagnostics(
                         && actor_v < 0.05
                         && is_sab_action
                     {
-                        let leader_opt =
-                            (0..p_c).max_by_key(|&i| effective_team_score(&state, i as u8));
+                        let leader_opt = (0..p_c).max_by_key(|&i| state.players[i].score);
                         if let Some(ld) = leader_opt
-                            && !is_teammate(&state, actor as u8, ld as u8)
+                            && actor != ld
                         {
                             kingmaker_act = true;
                             prev_leader_before_km = Some(ld);
@@ -196,7 +221,7 @@ pub fn run_wave_b_diagnostics(
 
                     let prev_meta = lablife_ai::mcts::SessionPrevMeta::capture(&state);
                     apply_action_mut(&mut state, sr.chosen_action)
-                        .map_err(|e| anyhow!("wave-b diag action illegal: {e}"))?;
+                        .map_err(|e| anyhow!("v13 diag action illegal: {e}"))?;
                     sessions[actor].advance_after_action_meta(prev_meta, sr.chosen_action, &state);
                     for (si, s) in sessions.iter_mut().enumerate() {
                         if si != actor {
@@ -231,19 +256,18 @@ pub fn run_wave_b_diagnostics(
         let mut dec_sum = 0u64;
         let mut ent_sum = 0.0f64;
         let mut km_flips = 0u32;
-        let mut drafts = 0u64;
-        let mut blinds = 0u64;
-        let mut flushes = 0u64;
-        let mut creat_mkt = 0u64;
-        let mut faith_fb = 0u64;
+        let mut sanc_self = 0u64;
+        let mut sanc_perim = 0u64;
+        let mut sanc_card = 0u64;
+        let mut charm_peeks = 0u64;
+        let mut charm_swaps = 0u64;
+        let mut void_swaps = 0u64;
         let mut ch_piv = 0u64;
         let mut ch_msum = 0u64;
         let mut ch_msq = 0u64;
+        let mut sh_trig = 0u64;
         let mut l_sab = 0u64;
         let mut nl_sab = 0u64;
-        let mut ms_s0 = 0u64;
-        let mut ms_mid = 0u64;
-        let mut ms_last = 0u64;
         let mut p_off = [0u64; 16];
         let mut p_ch = [0u64; 16];
         let mut p_use = [0u64; 16];
@@ -257,19 +281,18 @@ pub fn run_wave_b_diagnostics(
             if *kmf {
                 km_flips += 1;
             }
-            drafts += u64::from(tel.market_drafts);
-            blinds += u64::from(tel.market_blind_draws);
-            flushes += u64::from(tel.market_conveyor_flushes);
-            creat_mkt += u64::from(tel.creativity_market_swaps);
-            faith_fb += u64::from(tel.faith_table_fallbacks);
+            sanc_self += u64::from(tel.sanctuary_self_uses);
+            sanc_perim += u64::from(tel.sanctuary_perimeter_uses);
+            sanc_card += u64::from(tel.sanctuary_card_uses);
+            charm_peeks += u64::from(tel.charm_peeks);
+            charm_swaps += u64::from(tel.charm_swaps);
+            void_swaps += u64::from(tel.void_goal_swaps);
             ch_piv += u64::from(tel.chapter_pivots);
             ch_msum += u64::from(tel.chapter_pivot_match_sum);
             ch_msq += u64::from(tel.chapter_pivot_match_sq_sum);
+            sh_trig += u64::from(tel.side_hustle_triggers);
             l_sab += u64::from(tel.leader_sabotage_uses);
             nl_sab += u64::from(tel.non_leader_sabotage_uses);
-            ms_s0 += u64::from(tel.mid_stride_pause_step0);
-            ms_mid += u64::from(tel.mid_stride_pause_mid);
-            ms_last += u64::from(tel.mid_stride_pause_last);
             for i in 0..16 {
                 p_off[i] += u64::from(tel.power_offered[i]);
                 p_ch[i] += u64::from(tel.power_chosen[i]);
@@ -289,12 +312,6 @@ pub fn run_wave_b_diagnostics(
                 fizzle_rates[i] = (p_fiz[i] as f32) / (att as f32);
             }
         }
-        let mkt_tot = drafts + blinds;
-        let mkt_rate = if mkt_tot > 0 {
-            (drafts as f32) / (mkt_tot as f32)
-        } else {
-            0.0
-        };
         let sab_tot = l_sab + nl_sab;
         let l_sab_share = if sab_tot > 0 {
             (l_sab as f32) / (sab_tot as f32)
@@ -308,7 +325,6 @@ pub fn run_wave_b_diagnostics(
         } else {
             0.0
         };
-        let ms_tot = (ms_s0 + ms_mid + ms_last).max(1) as f32;
         let row = WaveBDiagRow {
             id: (*vid).to_string(),
             player_count: *p,
@@ -317,45 +333,41 @@ pub fn run_wave_b_diagnostics(
             avg_turns: (turns_sum as f32) / ng,
             decisions_per_turn: (dec_sum as f32) / (pturns_sum.max(1) as f32),
             turn_policy_entropy: (ent_sum as f32) / (pturns_sum.max(1) as f32),
-            market_draft_rate: mkt_rate,
-            market_conveyor_flushes_per_game: (flushes as f32) / ng,
-            creativity_market_swaps_per_game: (creat_mkt as f32) / ng,
-            faith_table_fallbacks_per_game: (faith_fb as f32) / ng,
+            sanctuary_self_per_game: (sanc_self as f32) / ng,
+            sanctuary_perim_per_game: (sanc_perim as f32) / ng,
+            sanctuary_card_per_game: (sanc_card as f32) / ng,
+            charm_peeks_per_game: (charm_peeks as f32) / ng,
+            charm_swaps_per_game: (charm_swaps as f32) / ng,
+            void_swaps_per_game: (void_swaps as f32) / ng,
             chapter_pivots_per_game: (ch_piv as f32) / ng,
             post_pivot_match_std: post_piv_std,
+            side_hustle_triggers_per_game: (sh_trig as f32) / ng,
             leader_sabotage_share: l_sab_share,
             kingmaker_flip_rate: (km_flips as f32) / ng,
-            mid_stride_pause_split: [
-                (ms_s0 as f32) / ms_tot,
-                (ms_mid as f32) / ms_tot,
-                (ms_last as f32) / ms_tot,
-            ],
             power_pick_rates: pick_rates,
             power_fizzle_rates: fizzle_rates,
         };
         println!(
-            "  {:28} | T={:4.1} | H/t={:.2} d/t={:.2} | Mkt={:4.0}% fl={:.1} | CreatM={:.2} FaithF={:.2} | LdrSab={:4.0}% KM={:4.1}% | FaithFiz={:4.1}% CreatPick={:4.1}%",
+            "  {:24} | T={:4.1} | H/t={:.2} d/t={:.2} | Sanc S/P/C={:.1}/{:.1}/{:.1} | Charm Pk/Sw={:.1}/{:.1} | PhilPick={:4.1}% StPick={:4.1}% | LdrSab={:4.0}% KM={:4.1}%",
             row.id,
             row.avg_turns,
             row.turn_policy_entropy,
             row.decisions_per_turn,
-            row.market_draft_rate * 100.0,
-            row.market_conveyor_flushes_per_game,
-            row.creativity_market_swaps_per_game,
-            row.faith_table_fallbacks_per_game,
+            row.sanctuary_self_per_game,
+            row.sanctuary_perim_per_game,
+            row.sanctuary_card_per_game,
+            row.charm_peeks_per_game,
+            row.charm_swaps_per_game,
+            row.power_pick_rates[Power::Philosophy.index()] * 100.0,
+            row.power_pick_rates[Power::Stealth.index()] * 100.0,
             row.leader_sabotage_share * 100.0,
             row.kingmaker_flip_rate * 100.0,
-            row.power_fizzle_rates[Power::Faith.index()] * 100.0,
-            row.power_pick_rates[Power::Creativity.index()] * 100.0,
         );
         rows.push(row);
     }
 
     lablife_store::io::atomic_write_json(out_path, &rows, true)
-        .with_context(|| format!("write wave-b diag json {}", out_path.display()))?;
-    println!(
-        "Wrote Wave-B 6-metric diagnostics -> {}",
-        out_path.display()
-    );
+        .with_context(|| format!("write v13 diag json {}", out_path.display()))?;
+    println!("Wrote v13 mechanics diagnostics -> {}", out_path.display());
     Ok(())
 }

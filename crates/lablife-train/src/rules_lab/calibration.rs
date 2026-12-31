@@ -3,127 +3,141 @@ use crate::eval::{SeatAgent, run_arena_match};
 use anyhow::Result;
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
-use lablife_rules::hex::INFINITE_PLAYMAT_RADIUS;
 use lablife_rules::types::{
-    BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
-    PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardTopology, ChaptersMode, CharmMode, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope, SideHustleMode,
+    StealthMode,
 };
 
-/// Per-axis Evaluator Calibration Gate: verifies `AlphaZero` (`Club 48 sims Gumbel-16, T=0`) beats debiased
-/// `Heuristic(Hard)` by >= 65% AND maintains consistent midgame value Brier error (`< 0.18`) across EVERY active rules-lab slice.
+/// Per-axis `v13` Evaluator Calibration Audit: verifies `AlphaZero` (`Club 48 sims Gumbel-16, T=0`)
+/// beats `Heuristic(Hard)` by >= 65% across all active `v13` slices.
 pub fn run_rules_lab_calibration(net: &FastNet, games: usize) -> Result<()> {
-    let az32 = az_det(net, 48, 1, 0.0);
+    let az48 = az_det(net, 48, 1, 0.0);
     let hard = SeatAgent::Heuristic(AiDifficulty::Hard);
+    let base = RulesetSpec::canonical();
 
-    let mk = |f: fn(&mut RulesetConfig)| -> RulesetConfig {
-        let mut r = RulesetConfig::canonical();
-        r.match_points = 3;
-        r.board_modify_scope = BoardModifyScope::AnyBoard;
-        f(&mut r);
-        r
-    };
-
-    let slices: Vec<(&str, i16, RulesetConfig)> = vec![
-        ("1. Canonical Baseline (T=7)", 7, RulesetConfig::canonical()),
-        ("2. Open · Move-First · Canon (-1/-1/0)", 11, mk(|_| {})),
+    let slices: Vec<(&str, i16, RulesetSpec)> = vec![
+        ("1. Canonical v13 Open (T=19)", 19, base),
         (
-            "3. Open · PlayThenMove · Physical (0/-1/-1)",
-            14,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayThenMove;
-                r.mismatch_points = 0;
-                r.dead_end_penalty = -1;
-                r.void_points = -1;
-            }),
+            "2. Open · Ricochet · FreshHex · Void Hand",
+            19,
+            RulesetSpec {
+                hazard_move: HazardMoveMode::Ricochet,
+                fresh_hex: FreshHexMode::OncePerTurn,
+                goal_swap: GoalSwapMode::Draw1PickHand,
+                ..base
+            },
         ),
         (
-            "4. Open · Choice · All3 (-1/-1/-1) · OptSwap · Ricochet",
-            14,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                r.void_points = -1;
-                r.void_behavior = VoidBehavior::OptionalSwap;
-                r.hazard_move_mode = HazardMoveMode::Ricochet;
-            }),
+            "3. Sanc(CardOnly)→KnowHow · Cmd Canon3",
+            19,
+            RulesetSpec {
+                defense: DefenseSlot::KnowHow {
+                    sanctuary: SanctuaryScope::CardOnly,
+                    luck: LuckMode::Draw3Keep3,
+                    philosophy: PhilosophyMode::DiscardBlindTop,
+                },
+                command: CommandMode::Canon3,
+                ..base
+            },
         ),
         (
-            "5. Open · Mismatch (-1/0/0) · OptSwap (0-pt Void)",
-            13,
-            mk(|r| {
-                r.dead_end_penalty = 0;
-                r.void_points = 0;
-                r.void_behavior = VoidBehavior::OptionalSwap;
-            }),
+            "4. Sanc(SelfOrCard)→Luck · SideHustle Luck",
+            19,
+            RulesetSpec {
+                defense: DefenseSlot::Luck {
+                    sanctuary: SanctuaryScope::SelfOrCard,
+                    philosophy: PhilosophyMode::DiscardDraw2Pick1,
+                },
+                side_hustle: SideHustleMode::LuckOnly,
+                ..base
+            },
         ),
         (
-            "6. Sanc(PerimOnly)→KH · Luck D2K3 · Cmd Pos3",
-            13,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                r.know_how_mode = KnowHowMode::Sanctuary;
-                r.sanctuary_mode = SanctuaryMode::PerimeterOnly;
-                r.luck_mode = LuckMode::Draw2Keep3;
-                r.command_mode = CommandMode::PositionalOnly;
-                r.command_steps = 3;
-            }),
+            "5. Sanc(SelfAndCard)→Philosophy · Ch50",
+            19,
+            RulesetSpec {
+                defense: DefenseSlot::Philosophy {
+                    sanctuary: SanctuaryScope::SelfAndCard,
+                    luck: LuckMode::Draw2Keep3,
+                },
+                chapters: ChaptersMode::Midlife50,
+                ..base
+            },
         ),
         (
-            "7. Sanc(Perim+Inhab)→Dev · KH Draw1 · Luck D3K3 · Cmd Pos5",
-            13,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayThenMove;
-                r.deviance_mode = DevianceMode::Sanctuary;
-                r.know_how_mode = KnowHowMode::RemoveAndDraw;
-                r.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants;
-                r.luck_mode = LuckMode::Draw3Keep3;
-                r.command_mode = CommandMode::PositionalOnly;
-            }),
+            "6. Phil KeepGoalHand · No Sanctuary · ReplaceHand",
+            19,
+            RulesetSpec {
+                defense: DefenseSlot::None {
+                    luck: LuckMode::ReplaceHand,
+                    philosophy: PhilosophyMode::KeepGoalHand,
+                },
+                ..base
+            },
         ),
         (
-            "8. Sanc(Self+Perim)→KH · Luck Replace · Cmd Canon5",
-            12,
-            mk(|r| {
-                r.know_how_mode = KnowHowMode::Sanctuary;
-                r.sanctuary_mode = SanctuaryMode::SelfAndPerimeter;
-                r.luck_mode = LuckMode::DiscardAndDraw;
-            }),
+            "7. Charm PeekAndSwap · Stealth SameCardOnly",
+            19,
+            RulesetSpec {
+                charm: CharmMode::PeekAndSwap,
+                stealth: StealthMode::SameCardOnly,
+                ..base
+            },
         ),
         (
-            "9. Play Mat 9-Loop (Choice)",
-            14,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                r.infinite_playmat = true;
-                r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-            }),
+            "8. Charm FlipAndPeek · Stealth LocalTeleport",
+            19,
+            RulesetSpec {
+                charm: CharmMode::FlipAndPeek,
+                stealth: StealthMode::LocalTeleport,
+                ..base
+            },
         ),
         (
-            "10. Play Mat 18-Loop (PlayThenMove)",
-            13,
-            mk(|r| {
-                r.turn_order_mode = TurnOrderMode::PlayThenMove;
-                r.infinite_playmat = true;
-                r.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                r.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-            }),
+            "9. Playmat18 · Ricochet · Command Canon5",
+            19,
+            RulesetSpec {
+                board: BoardTopology::Playmat18,
+                hazard_move: HazardMoveMode::Ricochet,
+                command: CommandMode::Canon5,
+                ..base
+            },
+        ),
+        (
+            "10. Playmat18 · Full v13 Mechanics Stack",
+            19,
+            RulesetSpec {
+                board: BoardTopology::Playmat18,
+                goal_swap: GoalSwapMode::Draw1PickHand,
+                defense: DefenseSlot::KnowHow {
+                    sanctuary: SanctuaryScope::SelfOrCard,
+                    luck: LuckMode::Draw2Keep3,
+                    philosophy: PhilosophyMode::DiscardDraw1Hand,
+                },
+                stealth: StealthMode::LocalTeleport,
+                charm: CharmMode::PeekAndSwap,
+                chapters: ChaptersMode::ThreeAct3366,
+                side_hustle: SideHustleMode::GreedOnly,
+                ..base
+            },
         ),
     ];
 
     println!(
-        "=== AlphaZero Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ==="
+        "=== v13 AlphaZero Per-Slice Evaluator Calibration Audit (AZ-48 Gumbel-16 T=0 vs Hard, {games}g/slice) ==="
     );
     let mut pass_cnt = 0usize;
     for (name, tgt, rs) in &slices {
-        let r_vs_h = run_arena_match("cal-h", &[az32, hard], *tgt, rs, None, games)?;
-        let r_sym = run_arena_match("cal-s", &[az32, az32], *tgt, rs, None, games)?;
+        let r_vs_h = run_arena_match("cal-h", &[az48, hard], *tgt, rs, None, games)?;
+        let r_sym = run_arena_match("cal-s", &[az48, az48], *tgt, rs, None, games)?;
         let wr = r_vs_h.win_rates[0] * 100.0;
         let ok = wr >= 65.0;
         if ok {
             pass_cnt += 1;
         }
         println!(
-            "  {:<62} | vs Hard {:>5.1}% [{}] | Brier {:.3} | KL {:.3} | Q-Spr {:.3} | {:.1}t",
+            "  {:<52} | vs Hard {:>5.1}% [{}] | Brier {:.3} | KL {:.3} | Q-Spr {:.3} | {:.1}t",
             name,
             wr,
             if ok { "PASS" } else { "WARN" },

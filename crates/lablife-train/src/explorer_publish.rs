@@ -484,20 +484,7 @@ mod tests {
     }
 
     fn valid_test_axes() -> RulesLabAxes {
-        RulesLabAxes {
-            board: "open".to_owned(),
-            turn_order: "choice".to_owned(),
-            hazards: "physical-only".to_owned(),
-            void_rule: "optional-swap".to_owned(),
-            hazard_move: "ricochet".to_owned(),
-            luck: "draw2-keep3".to_owned(),
-            sanctuary_slot: "none".to_owned(),
-            sanctuary_mode: "none".to_owned(),
-            command: "canon5".to_owned(),
-            know_how_override: "remove-only".to_owned(),
-            deck_exhaustion: "reshuffle".to_owned(),
-            ..Default::default()
-        }
+        RulesLabAxes::canonical_baseline()
     }
 
     #[test]

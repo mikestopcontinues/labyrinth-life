@@ -160,9 +160,7 @@ export function buildLandscapeIndex(
 }
 
 const COUPLED_EXCLUDED: Partial<Record<EditableAxisKey, ReadonlySet<EditableAxisKey>>> = {
-  sanctuary_slot: new Set(['sanctuary_slot', 'sanctuary_mode', 'luck', 'know_how_override']),
-  void_rule: new Set(['void_rule', 'goal_swap']),
-  market_mode: new Set(['market_mode', 'creativity_mode', 'goal_swap']),
+  sanctuary_slot: new Set(['sanctuary_slot', 'sanctuary_mode', 'luck', 'philosophy_mode']),
 };
 
 function matchesCoupledRest(

@@ -21,34 +21,28 @@ fn repo_root() -> PathBuf {
 #[test]
 fn pure_on_demand_surrogate_and_cqr_v3_contract_parity() {
     let sweep_cfg = SweepConfig {
-        schema_version: 1,
-        updated_at: "2026-12-23T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: Some("contract-test".to_owned()),
         axes: SweepAxesConfig {
-            board: vec!["open".to_owned(), "pm9".to_owned()],
-            turn_order: vec!["choice".to_owned(), "play-then-move".to_owned()],
-            hazards: vec!["physical-only".to_owned(), "canonical".to_owned()],
-            void_rule: vec!["optional-swap".to_owned(), "auto-replace".to_owned()],
+            board: vec!["open".to_owned(), "pm18".to_owned()],
             hazard_move: vec!["ricochet".to_owned(), "stop".to_owned()],
-            luck: vec!["draw2-keep3".to_owned(), "top-deck-power".to_owned()],
-            sanctuary_slot: vec!["none".to_owned(), "deviance".to_owned()],
-            sanctuary_mode: vec!["perim-inhab".to_owned()],
-            know_how_override: vec!["remove-only".to_owned(), "remove-and-draw".to_owned()],
-            command: vec!["canon5".to_owned(), "hijack3".to_owned()],
-            deck_exhaustion: vec!["reshuffle".to_owned(), "no-reshuffle-sd".to_owned()],
-            target_ladders: Vec::new(),
-            move_steps: vec!["5".to_owned()],
-            power_use: vec!["mandatory".to_owned(), "optional".to_owned()],
             fresh_hex: vec!["off".to_owned(), "once-per-turn".to_owned()],
-            goal_swap: vec!["blind-top".to_owned(), "crossroads3".to_owned()],
+            goal_swap: vec![
+                "blind-top".to_owned(),
+                "draw2-pick1".to_owned(),
+                "draw1-pick-hand".to_owned(),
+            ],
+            sanctuary_slot: vec!["none".to_owned(), "philosophy".to_owned()],
+            sanctuary_mode: vec!["card-only".to_owned(), "self-and-card".to_owned()],
+            luck: vec!["draw2-keep3".to_owned()],
+            philosophy_mode: vec!["discard-blind-top".to_owned(), "keep-goal-hand".to_owned()],
+            command: vec!["canon5".to_owned(), "hijack3".to_owned()],
+            stealth_mode: vec!["white-only".to_owned(), "local-teleport".to_owned()],
+            charm_mode: vec!["flip-only".to_owned(), "peek-and-swap".to_owned()],
             ..Default::default()
         },
-        target_ladders: Vec::new(),
-        target_range: TargetRangeConfig {
-            min: 12,
-            max: 30,
-            coarse_step: 3,
-        },
+        target_range: TargetRangeConfig::default(),
         constraints: SweepConstraints {
             require_coherent: true,
         },
@@ -59,28 +53,25 @@ fn pure_on_demand_surrogate_and_cqr_v3_contract_parity() {
             batch_games: 1000,
         },
     };
+    assert_eq!(sweep_cfg.target_range.max, 34);
 
     let space = CartesianSpace::from_sweep_config(sweep_cfg).expect("space");
     let fp = space.feature_plan;
     let dim = fp.dim;
-    assert!(fp.axis_domains_map().len() >= 10);
+    assert_eq!(fp.axis_domains_map().len(), 12);
 
     let mut ax = RulesetAxes {
-        board: "pm9".to_owned(),
-        turn_order: "play-then-move".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
+        board: "pm18".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "top-deck-power".to_owned(),
-        sanctuary_slot: "deviance".to_owned(),
-        sanctuary_mode: "perim-inhab".to_owned(),
-        command: "hijack3".to_owned(),
-        know_how_override: "remove-and-draw".to_owned(),
-        deck_exhaustion: "no-reshuffle-sd".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
-        goal_swap: "crossroads3".to_owned(),
+        goal_swap: "draw1-pick-hand".to_owned(),
+        sanctuary_slot: "philosophy".to_owned(),
+        sanctuary_mode: "self-and-card".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "sanctuary".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "local-teleport".to_owned(),
+        charm_mode: "peek-and-swap".to_owned(),
         ..Default::default()
     };
     ax.rules_weight = count_rules_weight(&ax);

@@ -1,5 +1,5 @@
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createGame,
   createRuleset,
   PLAYER_COLORS,
@@ -9,7 +9,6 @@ import {
 } from '@lablife/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryEntry } from '../playHelpers';
-import { applyLockedRulesetAxes, PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   derivePlayInteractionMode,
   fetchOrStoreDeck,
@@ -29,7 +28,7 @@ function makeState(controls: readonly PlayerConfig['control'][]): GameState {
       control,
       color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
     })),
-    ruleset: CANONICAL_ONLINE_RULESET,
+    ruleset: CANONICAL_RULESET,
   });
 }
 
@@ -57,7 +56,6 @@ describe('playSessionHelpers', () => {
     };
     expect(
       derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: false,
         replayIndex: null,
         state: invalidActorState,
@@ -97,24 +95,23 @@ describe('playSessionHelpers', () => {
     expect(await fetchOrStoreDeck('offline')).toBeUndefined();
   });
 
-  it('resolvePlaySessionConfig builds canonical, custom, policy-blocked, and incoherent fallback configs', () => {
+  it('resolvePlaySessionConfig builds canonical and custom v13 ruleset configs cleanly', () => {
     const canonical = resolvePlaySessionConfig({}, 'seed-1');
     expect(canonical.seed).toBe('seed-1');
-    expect(canonical.policyViolations).toEqual([]);
+    expect(canonical.basePresetId).toBe('v13-open-canonical');
     expect(canonical.players).toHaveLength(3);
     expect(canonical.speed).toBe('normal');
     expect(canonical.goals).toBe(true);
-    expect(canonical.ruleset.id).toBe(CANONICAL_ONLINE_RULESET.id);
-    expect(canonical.safeEngineRuleset).toBe(canonical.ruleset);
+    expect(canonical.ruleset).toEqual(CANONICAL_RULESET);
 
-    // Explicit overrides propagate cleanly
     const custom = resolvePlaySessionConfig(
       {
         players: 4,
         target: 14,
         speed: 'fast',
         goals: false,
-        bd: 'pm9',
+        bd: 'pm18',
+        st: 'local-teleport',
       },
       'seed-2',
     );
@@ -122,45 +119,32 @@ describe('playSessionHelpers', () => {
     expect(custom.targetPoints).toBe(14);
     expect(custom.speed).toBe('fast');
     expect(custom.goals).toBe(false);
-    expect(custom.ruleset.infinitePlaymat).toBe(true);
+    expect(custom.ruleset.board).toBe('pm18');
+    expect(custom.ruleset.stealth).toBe('local-teleport');
     expect(custom.configKey).not.toBe(canonical.configKey);
-
-    // Incoherent ruleset (board-or-market without Open Market) falls back safeEngineRuleset to canonical
-    const incoherent = resolvePlaySessionConfig({ cr: 'board-or-market' }, 'seed-incoh');
-    expect(incoherent.policyViolations.length).toBeGreaterThan(0);
-    expect(incoherent.ruleset.creativityMode).toBe('board-or-market');
-    expect(incoherent.safeEngineRuleset).toBe(PLAYTEST_CANONICAL_RULESET);
-
-    // Policy-blocked but coherent ruleset preserves ruleset as safeEngineRuleset while flagging violation
-    const blocked = resolvePlaySessionConfig({ rx: 'sabotageCooldownTurns:2' }, 'seed-blocked');
-    expect(blocked.policyViolations.length).toBeGreaterThan(0);
-    expect(blocked.safeEngineRuleset).toBe(blocked.ruleset);
   });
 
   it('formatActiveRulesSummary distinguishes canonical, preset, and custom diffs', () => {
-    expect(formatActiveRulesSummary(PLAYTEST_CANONICAL_RULESET, PLAYTEST_CANONICAL_RULESET)).toBe(
-      'Canonical rules',
+    expect(formatActiveRulesSummary(CANONICAL_RULESET, 'v13-open-canonical')).toBe(
+      'Canonical v13 rules',
     );
 
-    const kit2 = applyLockedRulesetAxes(
-      RULESET_PRESETS.find((r) => r.id === 'v8-kit2-simpler-ring')!,
-    );
-    expect(formatActiveRulesSummary(kit2, kit2)).toBe(kit2.name);
+    const singleCard = RULESET_PRESETS.find((r) => r.id === 'v13-single-card-sanctuary')!;
+    expect(formatActiveRulesSummary(singleCard.spec, singleCard.id)).toBe(singleCard.name);
 
-    // Loading kit1/kit2/kit3 via resolvePlaySessionConfig must never produce phantom custom diffs
-    for (const kit of ['kit1', 'kit2', 'kit3'] as const) {
-      const resolvedKit = resolvePlaySessionConfig({ kit }, `seed-${kit}`);
-      expect(resolvedKit.ruleset).toEqual(resolvedKit.basePreset);
-      const summary = formatActiveRulesSummary(resolvedKit.ruleset, resolvedKit.basePreset);
+    for (const preset of RULESET_PRESETS) {
+      const resolvedPreset = resolvePlaySessionConfig({ kit: preset.id }, `seed-${preset.id}`);
+      expect(resolvedPreset.ruleset).toEqual(preset.spec);
+      const summary = formatActiveRulesSummary(resolvedPreset.ruleset, resolvedPreset.basePresetId);
       expect(summary).not.toMatch(/custom$/);
     }
 
     const customized = createRuleset({
-      ...kit2,
-      midStridePlay: true,
+      ...singleCard.spec,
+      command: 'canon5',
     });
-    const summary = formatActiveRulesSummary(customized, kit2);
-    expect(summary).toContain(kit2.name);
+    const summary = formatActiveRulesSummary(customized, singleCard.id);
+    expect(summary).toContain(singleCard.name);
     expect(summary).toMatch(/· \d+ custom$/);
   });
 
@@ -204,7 +188,6 @@ describe('playSessionHelpers', () => {
   });
 
   it('saveOrDownloadReplay handles serializer throws, server 201 persistence, and offline download fallback', async () => {
-    // 1. Serializer throws Error and non-Error
     await expect(
       saveOrDownloadReplay({
         seed: 'err-seed',
@@ -223,7 +206,6 @@ describe('playSessionHelpers', () => {
       }),
     ).resolves.toEqual({ ok: false, error: 'string failure' });
 
-    // 2. Server POST /api/replays returns 201 with canonical ID
     const canonicalJson = JSON.stringify({ seed: 'ok-seed', actions: [] });
     vi.stubGlobal(
       'fetch',
@@ -240,7 +222,6 @@ describe('playSessionHelpers', () => {
       saveOrDownloadReplay({ seed: 'ok-seed', getReplayJson: () => canonicalJson }),
     ).resolves.toEqual({ ok: true, savedId: 'rpl-0123456789abcdef' });
 
-    // 3. Server error / offline falls back to browser Blob download
     const clickSpy = vi.fn();
     const fakeAnchor = { href: '', download: '', click: clickSpy };
     const createObjectURLSpy = vi.fn(() => 'blob:mock-replay-url');

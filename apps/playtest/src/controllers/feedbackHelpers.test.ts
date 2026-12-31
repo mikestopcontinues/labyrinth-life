@@ -1,6 +1,5 @@
-import { createRuleset } from '@lablife/engine';
+import { CANONICAL_RULESET, createRuleset } from '@lablife/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import {
   buildRuleDiffRows,
   saveReplayWithFeedback,
@@ -13,28 +12,22 @@ afterEach(() => {
 });
 
 describe('buildRuleDiffRows', () => {
-  it('returns empty rows for canonical and human-readable labels for modified axes', () => {
-    expect(buildRuleDiffRows(PLAYTEST_CANONICAL_RULESET)).toEqual([]);
+  it('returns empty rows for canonical v13 and human-readable labels for modified axes', () => {
+    expect(buildRuleDiffRows(CANONICAL_RULESET)).toEqual([]);
 
     const custom = createRuleset({
-      ...PLAYTEST_CANONICAL_RULESET,
-      marketMode: 'open3',
-      midStridePlay: true,
-      matchPoints: 4,
-      greedChainLimit: 2,
-      disabledPowers: ['lust'],
+      board: 'pm18',
+      stealth: 'local-teleport',
+      command: 'canon5',
+      greedReinvention: false,
     });
     const rows = buildRuleDiffRows(custom);
     const byKey = new Map(rows.map((r) => [r.key, r]));
 
-    expect(byKey.get('marketMode')?.activeValue).toContain('Open');
-    expect(byKey.get('midStridePlay')).toMatchObject({
-      canonicalValue: 'Off',
-      activeValue: 'Enabled',
-    });
-    expect(byKey.get('matchPoints')?.activeValue).toContain('4');
-    expect(byKey.get('greedChainLimit')?.activeValue).toContain('2');
-    expect(byKey.get('disabledPowers')?.activeValue).toBe('lust');
+    expect(byKey.get('board')).toBeDefined();
+    expect(byKey.get('stealth')).toBeDefined();
+    expect(byKey.get('command')).toBeDefined();
+    expect(byKey.get('greed-reinvention')).toBeDefined();
   });
 });
 
@@ -85,8 +78,8 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       existingReplayId: null,
       getReplayJson: () => '{"seed":"fb-seed-1","actions":[]}',
       draft: { funRating: 5, tensionRating: 4, clarityRating: 4, notes: '  Great pace.  ' },
-      rulesetSummary: 'Kit 1 · 1 custom',
-      urlSearch: '?mk=open-3',
+      rulesetSummary: 'Single-Card Sanctuary · 1 custom',
+      urlSearch: '?sm=self-or-card',
     });
 
     expect(outcome).toEqual({ ok: true, mode: 'server', replayId: 'rpl-abc123' });
@@ -121,7 +114,7 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       existingReplayId: 'rpl-existing',
       getReplayJson: () => '{"seed":"fb-offline","actions":[]}',
       draft: { funRating: 3, tensionRating: 4, clarityRating: 2, notes: 'Offline note' },
-      rulesetSummary: 'Canonical rules',
+      rulesetSummary: 'Canonical v13 rules',
       urlSearch: '?seed=fb-offline',
     });
 
@@ -155,14 +148,13 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       existingReplayId: null,
       getReplayJson: () => '{"seed":"safe","actions":[]}',
       draft: { funRating: 4, tensionRating: 4, clarityRating: 4, notes: 'Mismatch check' },
-      rulesetSummary: 'Canonical rules',
+      rulesetSummary: 'Canonical v13 rules',
       urlSearch: 'no-leading-qmark',
     });
     expect(mismatchOutcome).toEqual({ ok: true, mode: 'download', replayId: 'rpl-abc' });
     expect(createdAnchor.download).toBe('lablife-playtest-bad_seed.json');
     expect(createdAnchor.click).toHaveBeenCalledTimes(1);
 
-    // HTML 200 fallback on POST /api/replays also triggers safe offline export
     fetchMock.mockResolvedValueOnce(
       new Response('<!doctype html><html></html>', {
         status: 200,
@@ -174,12 +166,11 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       existingReplayId: null,
       getReplayJson: () => '{"seed":"html-fallback","actions":[]}',
       draft: { funRating: 4, tensionRating: 4, clarityRating: 4, notes: 'HTML check' },
-      rulesetSummary: 'Canonical rules',
+      rulesetSummary: 'Canonical v13 rules',
       urlSearch: '?seed=html-fallback',
     });
     expect(htmlOutcome).toEqual({ ok: true, mode: 'download', replayId: null });
 
-    // Malformed canonicalJson during offline export returns { ok: false, error } instead of throwing
     fetchMock.mockRejectedValueOnce(new Error('offline'));
     const badJsonOutcome = await saveReplayWithFeedback({
       seed: 'bad-json',

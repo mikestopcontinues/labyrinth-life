@@ -1,14 +1,14 @@
 import {
-  diffRulesetFromBase,
-  RULESET_VARIATION_CATALOG,
-  type RulesetConfig,
-  type TunableRulesetKey,
-} from '@lablife/engine';
+  AXIS_CATALOG,
+  CANONICAL_RULESET_SPEC,
+  extractRulesetAxisValues,
+  type AxisId,
+  type RulesetSpec,
+} from '@lablife/contract';
 import * as v from 'valibot';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 
 export type RuleDiffDisplayRow = {
-  readonly key: TunableRulesetKey;
+  readonly key: AxisId;
   readonly label: string;
   readonly canonicalValue: string;
   readonly activeValue: string;
@@ -28,48 +28,36 @@ export type SaveFeedbackOutcome =
 
 export const MAX_FEEDBACK_NOTES_CHARS = 2000;
 
-const formatVariationValue = (key: TunableRulesetKey, value: unknown): string => {
-  const spec = RULESET_VARIATION_CATALOG[key];
-  if (value === null || value === undefined) {
-    return spec.control === 'nullable-number' ? spec.nullLabel : 'None';
-  }
-  if (typeof value === 'boolean') {
-    return value ? 'Enabled' : 'Off';
-  }
-  if (Array.isArray(value)) {
-    return value.length === 0 ? 'None' : value.join(', ');
-  }
-  if (typeof value !== 'string' && typeof value !== 'number') {
-    return JSON.stringify(value);
-  }
-  const str = String(value);
-  if (spec.control === 'select') {
-    const opt = spec.options.find((o) => o.value === str);
-    return opt?.label ?? str;
-  }
-  if ((spec.control === 'number' || spec.control === 'nullable-number') && spec.unit) {
-    return `${str} ${spec.unit}`;
-  }
-  return str;
+const formatAxisOptionLabel = (axisId: AxisId, value: string): string => {
+  const axis = AXIS_CATALOG.axes.find((a) => a.id === axisId);
+  const opt = axis?.options.find((o) => o.value === value);
+  return opt?.label ?? value;
 };
 
 /**
- * Formats every active rule deviation from Canonical into human-readable rows
+ * Formats every active rule deviation from Canonical v13 into human-readable rows
  * for the Playtest Active Rules diff drawer.
  */
 export const buildRuleDiffRows = (
-  ruleset: RulesetConfig,
-  baseline: RulesetConfig = PLAYTEST_CANONICAL_RULESET,
-): readonly RuleDiffDisplayRow[] =>
-  diffRulesetFromBase(ruleset, baseline).map((diff) => {
-    const spec = RULESET_VARIATION_CATALOG[diff.key];
-    return {
-      key: diff.key,
-      label: spec.label,
-      canonicalValue: formatVariationValue(diff.key, diff.baseValue),
-      activeValue: formatVariationValue(diff.key, diff.currentValue),
-    };
-  });
+  ruleset: RulesetSpec,
+  baseline: RulesetSpec = CANONICAL_RULESET_SPEC,
+): readonly RuleDiffDisplayRow[] => {
+  const cur = extractRulesetAxisValues(ruleset);
+  const ref = extractRulesetAxisValues(baseline);
+  const rows: RuleDiffDisplayRow[] = [];
+  for (const axis of AXIS_CATALOG.axes) {
+    const cVal = cur[axis.id];
+    const bVal = ref[axis.id];
+    if (cVal === bVal) continue;
+    rows.push({
+      key: axis.id,
+      label: axis.label,
+      canonicalValue: formatAxisOptionLabel(axis.id, bVal),
+      activeValue: formatAxisOptionLabel(axis.id, cVal),
+    });
+  }
+  return rows;
+};
 
 const isValidRating = (value: number): boolean =>
   Number.isInteger(value) && value >= 1 && value <= 5;
@@ -112,12 +100,6 @@ const triggerJsonDownload = (filename: string, payload: unknown): void => {
   URL.revokeObjectURL(url);
 };
 
-/**
- * Persists a canonical `GameReplay` to D1 (`POST /api/replays`) if not already saved,
- * then stores playtest ratings & notes in the additive `playtest_feedback` table
- * (`PUT /api/replays/:id/feedback`). Falls back to downloading a JSON bundle enriched
- * with `playtestFeedback` when offline or when the backend returns invalid/error responses.
- */
 export const saveReplayWithFeedback = async (params: {
   readonly seed: string;
   readonly existingReplayId: string | null;

@@ -1,10 +1,10 @@
 use super::keys::{
-    NormalizedAxes, effective_chapters_mode, effective_deck_exhaustion, effective_faith_mode,
-    effective_greed_reinvention, effective_know_how, effective_last_lap_finale,
-    effective_market_mode, effective_mid_stride_play, effective_side_hustle_mode,
-    effective_two_player_mode, full_key, is_zero_void_hazard, parse_config_key_axes,
+    NormalizedAxes, effective_chapters_mode, effective_charm_mode, effective_fresh_hex,
+    effective_goal_swap, effective_greed_reinvention, effective_luck_mode,
+    effective_philosophy_mode, effective_sanctuary_mode, effective_side_hustle_mode,
+    effective_stealth_mode, full_key, parse_config_key_axes,
 };
-use super::space_core::{AXIS_HV, AXIS_SK, CartesianSpace, format_hv_level};
+use super::space_core::{AXIS_SK, CartesianSpace};
 use super::space_index::GridConfigChoices;
 use super::types::{BoardId, GridConfig};
 use lablife_audience::{RulesetAxes, try_build_ruleset_from_axes};
@@ -16,38 +16,22 @@ impl CartesianSpace {
     #[must_use]
     pub fn one_edit_neighbors(&self, cfg: &GridConfig) -> Vec<GridConfig> {
         let n = NormalizedAxes::from_axes(&cfg.axes);
-        let hv_level = format_hv_level(
-            n.hazards,
-            n.void_rule,
-            n.goal_swap,
-            n.market_mode,
-            n.creativity_mode,
-        );
-        let Some(hv_idx) = self.factor_space.lookup_level(AXIS_HV, &hv_level) else {
-            return Vec::new();
-        };
         let Some(sk_idx) = self.factor_space.lookup_level(AXIS_SK, &n.combo_key()) else {
             return Vec::new();
         };
 
         let base = GridConfigChoices {
             board: cfg.board,
-            turn_order: n.turn_order,
-            hv: &self.hazard_void_pairs[hv_idx],
             hazard_move: n.hazard_move,
+            fresh_hex: n.fresh_hex,
+            goal_swap: n.goal_swap,
             sk: &self.sk_combos[sk_idx],
             command: n.command,
-            deck_exhaustion: n.deck_exhaustion,
-            move_steps: n.move_steps,
-            power_use: n.power_use,
-            fresh_hex: n.fresh_hex,
+            stealth_mode: n.stealth_mode,
+            charm_mode: n.charm_mode,
             chapters_mode: n.chapters_mode,
             side_hustle_mode: n.side_hustle_mode,
             greed_reinvention: n.greed_reinvention,
-            last_lap_finale: n.last_lap_finale,
-            mid_stride_play: n.mid_stride_play,
-            faith_mode: n.faith_mode,
-            two_player_mode: n.two_player_mode,
         };
 
         let mut seen = HashSet::new();
@@ -65,32 +49,6 @@ impl CartesianSpace {
                 push(GridConfigChoices { board: bd, ..base });
             }
         }
-        for to in &self.turns {
-            if to != base.turn_order {
-                push(GridConfigChoices {
-                    turn_order: to,
-                    ..base
-                });
-            }
-        }
-        for hv in &self.hazard_void_pairs {
-            let diffs = u8::from(hv.hazards != base.hv.hazards)
-                + u8::from(hv.void_rule != base.hv.void_rule)
-                + u8::from(hv.goal_swap != base.hv.goal_swap)
-                + u8::from(hv.market_mode != base.hv.market_mode)
-                + u8::from(hv.creativity_mode != base.hv.creativity_mode);
-            let coupled_void = hv.hazards == base.hv.hazards
-                && hv.void_rule != base.hv.void_rule
-                && hv.market_mode == base.hv.market_mode
-                && hv.creativity_mode == base.hv.creativity_mode;
-            let coupled_mkt = hv.hazards == base.hv.hazards
-                && hv.void_rule == base.hv.void_rule
-                && hv.market_mode != base.hv.market_mode
-                && diffs <= 2;
-            if diffs == 1 || coupled_void || coupled_mkt {
-                push(GridConfigChoices { hv, ..base });
-            }
-        }
         for hm in &self.hmoves {
             if hm != base.hazard_move {
                 push(GridConfigChoices {
@@ -99,12 +57,31 @@ impl CartesianSpace {
                 });
             }
         }
+        for fh in &self.fresh_hexes {
+            if fh != base.fresh_hex {
+                push(GridConfigChoices {
+                    fresh_hex: fh,
+                    ..base
+                });
+            }
+        }
+        for gs in &self.goal_swaps {
+            if gs != base.goal_swap {
+                push(GridConfigChoices {
+                    goal_swap: gs,
+                    ..base
+                });
+            }
+        }
         for sk in &self.sk_combos {
             let same_luck = sk.luck == base.sk.luck;
+            let same_phil = sk.philosophy == base.sk.philosophy;
             let same_sk = sk.sk_key == base.sk.sk_key;
-            let switching_luck_sanc = (sk.slot == "luck") != (base.sk.slot == "luck")
+            let single_orth_edit =
+                (usize::from(!same_luck) + usize::from(!same_phil) + usize::from(!same_sk)) == 1;
+            let switching_slot = sk.slot != base.sk.slot
                 && (sk.mode == base.sk.mode || sk.slot == "none" || base.sk.slot == "none");
-            if (same_luck && !same_sk) || (!same_luck && same_sk) || switching_luck_sanc {
+            if single_orth_edit || switching_slot {
                 push(GridConfigChoices { sk, ..base });
             }
         }
@@ -116,34 +93,18 @@ impl CartesianSpace {
                 });
             }
         }
-        for dk in &self.decks {
-            if dk != base.deck_exhaustion {
+        for st in &self.stealth_modes {
+            if st != base.stealth_mode {
                 push(GridConfigChoices {
-                    deck_exhaustion: dk,
+                    stealth_mode: st,
                     ..base
                 });
             }
         }
-        for ms in &self.move_steps {
-            if ms != base.move_steps {
+        for ca in &self.charm_modes {
+            if ca != base.charm_mode {
                 push(GridConfigChoices {
-                    move_steps: ms,
-                    ..base
-                });
-            }
-        }
-        for pu in &self.power_uses {
-            if pu != base.power_use {
-                push(GridConfigChoices {
-                    power_use: pu,
-                    ..base
-                });
-            }
-        }
-        for fh in &self.fresh_hexes {
-            if fh != base.fresh_hex {
-                push(GridConfigChoices {
-                    fresh_hex: fh,
+                    charm_mode: ca,
                     ..base
                 });
             }
@@ -168,38 +129,6 @@ impl CartesianSpace {
             if gr != base.greed_reinvention {
                 push(GridConfigChoices {
                     greed_reinvention: gr,
-                    ..base
-                });
-            }
-        }
-        for ll in &self.last_lap_finales {
-            if ll != base.last_lap_finale {
-                push(GridConfigChoices {
-                    last_lap_finale: ll,
-                    ..base
-                });
-            }
-        }
-        for mid in &self.mid_stride_plays {
-            if mid != base.mid_stride_play {
-                push(GridConfigChoices {
-                    mid_stride_play: mid,
-                    ..base
-                });
-            }
-        }
-        for fa in &self.faith_modes {
-            if fa != base.faith_mode {
-                push(GridConfigChoices {
-                    faith_mode: fa,
-                    ..base
-                });
-            }
-        }
-        for tp in &self.two_player_modes {
-            if tp != base.two_player_mode {
-                push(GridConfigChoices {
-                    two_player_mode: tp,
                     ..base
                 });
             }
@@ -275,57 +204,46 @@ pub fn enumerate_active_one_edit_keys(
     };
     let suffix = focus_key.rsplit('|').next().unwrap_or("opt");
     let mut out = BTreeSet::new();
-    let require_coherent = active_sweep
-        .and_then(|s| s.get("constraints"))
-        .and_then(|c| c.get("requireCoherent"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
     let mut try_push = |a: RulesetAxes| {
-        if require_coherent && a.void_rule == "optional-swap" && is_zero_void_hazard(&a.hazards) {
-            return;
-        }
         if try_build_ruleset_from_axes(&a).is_ok() {
             out.insert(full_key(&a, suffix));
         }
     };
 
     let axes_single: &[AxisMutator] = &[
-        ("board", &["open", "pm9"], |a, v| a.board = v),
-        ("turn_order", &["move-first", "choice"], |a, v| {
-            a.turn_order = v;
+        ("board", &["open", "pm18"], |a, v| a.board = v),
+        ("hazard_move", &["stop", "ricochet"], |a, v| {
+            a.hazard_move = v;
         }),
-        (
-            "hazards",
-            &["physical-only", "mismatch-only", "canonical", "all-three"],
-            |a, v| a.hazards = v,
-        ),
-        ("void_rule", &["auto-replace", "optional-swap"], |a, v| {
-            a.void_rule = v;
+        ("fresh_hex", &["off", "once-per-turn"], |a, v| {
+            effective_fresh_hex(&v).clone_into(&mut a.fresh_hex);
         }),
-        (
-            "hazard_move",
-            &["stop", "ricochet", "ricochet-walls-stop-void"],
-            |a, v| a.hazard_move = v,
-        ),
-        ("command", &["canon3", "canon5", "hijack3"], |a, v| {
-            a.command = v;
-        }),
-        ("power_use", &["mandatory", "optional"], |a, v| {
-            a.power_use = v;
-        }),
-        (
-            "fresh_hex",
-            &["off", "once-per-turn", "exclude-turn-start"],
-            |a, v| a.fresh_hex = v,
-        ),
         (
             "goal_swap",
-            &["blind-top", "draw2-pick1", "crossroads3"],
-            |a, v| a.goal_swap = v,
+            &["blind-top", "draw2-pick1", "draw1-pick-hand"],
+            |a, v| effective_goal_swap(&v).clone_into(&mut a.goal_swap),
+        ),
+        ("command", &["canon5", "canon3", "hijack3"], |a, v| {
+            a.command = v;
+        }),
+        (
+            "stealth_mode",
+            &[
+                "white-only",
+                "white-or-same-card",
+                "same-card-only",
+                "local-teleport",
+            ],
+            |a, v| effective_stealth_mode(&v).clone_into(&mut a.stealth_mode),
+        ),
+        (
+            "charm_mode",
+            &["flip-only", "peek-and-swap", "flip-and-peek"],
+            |a, v| effective_charm_mode(&v).clone_into(&mut a.charm_mode),
         ),
         (
             "chapters_mode",
-            &["off", "midlife-50", "three-act-33-66"],
+            &["off", "midlife-50", "late-twist-66", "three-act-33-66"],
             |a, v| effective_chapters_mode(&v).clone_into(&mut a.chapters_mode),
         ),
         (
@@ -336,31 +254,6 @@ pub fn enumerate_active_one_edit_keys(
         ("greed_reinvention", &["off", "on"], |a, v| {
             effective_greed_reinvention(&v).clone_into(&mut a.greed_reinvention);
         }),
-        ("last_lap_finale", &["off", "on"], |a, v| {
-            effective_last_lap_finale(&v).clone_into(&mut a.last_lap_finale);
-        }),
-        ("mid_stride_play", &["off", "on"], |a, v| {
-            effective_mid_stride_play(&v).clone_into(&mut a.mid_stride_play);
-        }),
-        (
-            "creativity_mode",
-            &["board-only", "board-or-market"],
-            |a, v| {
-                a.creativity_mode = v;
-            },
-        ),
-        (
-            "faith_mode",
-            &["own-goal-only", "table-goal-fallback"],
-            |a, v| {
-                effective_faith_mode(&v).clone_into(&mut a.faith_mode);
-            },
-        ),
-        (
-            "two_player_mode",
-            &["standard", "twin-explorers-min", "twin-explorers-sum"],
-            |a, v| effective_two_player_mode(&v).clone_into(&mut a.two_player_mode),
-        ),
     ];
     for &(axis, fb, set_fn) in axes_single {
         for v in sweep_axis_list(active_sweep, axis, fb) {
@@ -369,86 +262,66 @@ pub fn enumerate_active_one_edit_keys(
             try_push(a);
         }
     }
-    for v in sweep_axis_list(active_sweep, "deck_exhaustion", &["", "no-reshuffle-sd"]) {
-        let mut a = base.clone();
-        if effective_deck_exhaustion(&v) == "no-reshuffle-sd" {
-            "no-reshuffle-sd".clone_into(&mut a.deck_exhaustion);
-        } else {
-            a.deck_exhaustion.clear();
-        }
-        try_push(a);
-    }
-    let goal_swap_list = sweep_axis_list(
-        active_sweep,
-        "goal_swap",
-        &["blind-top", "draw2-pick1", "crossroads3"],
-    );
-    let fallback_mkt_gs = goal_swap_list
-        .iter()
-        .find(|s| s.as_str() != "crossroads3")
-        .map_or("blind-top", String::as_str);
-    for v in sweep_axis_list(
-        active_sweep,
-        "market_mode",
-        &["blind-deck", "open-2", "open-3"],
-    ) {
-        let mut a = base.clone();
-        let eff = effective_market_mode(&v);
-        if eff == "blind-deck" {
-            "board-only".clone_into(&mut a.creativity_mode);
-        } else if a.goal_swap == "crossroads3" {
-            fallback_mkt_gs.clone_into(&mut a.goal_swap);
-        }
-        eff.clone_into(&mut a.market_mode);
-        try_push(a);
-    }
-
-    let kh_list = sweep_axis_list(
-        active_sweep,
-        "know_how_override",
-        &["remove-only", "remove-and-draw"],
-    );
-    let default_kh = kh_list.first().map_or("remove-only", String::as_str);
-    if base.sanctuary_slot != "know-how" {
-        for kh in &kh_list {
-            let mut a = base.clone();
-            effective_know_how(&a.sanctuary_slot, kh).clone_into(&mut a.know_how_override);
-            try_push(a);
-        }
-    }
 
     let luck_list = sweep_axis_list(
         active_sweep,
         "luck",
+        &["draw3-keep3", "draw2-keep3", "replace-hand"],
+    );
+    let phil_list = sweep_axis_list(
+        active_sweep,
+        "philosophy_mode",
         &[
-            "replace-hand",
-            "draw2-keep3",
-            "draw3-keep3",
-            "top-deck-power",
+            "discard-blind-top",
+            "discard-draw2-pick1",
+            "discard-draw1-hand",
+            "keep-goal-hand",
         ],
     );
-    for v in &luck_list {
-        if v != "sanctuary" {
-            let mut a = base.clone();
-            a.luck.clone_from(v);
-            try_push(a);
+    let default_luck = luck_list
+        .iter()
+        .find(|s| s.as_str() != "sanctuary")
+        .map_or("draw3-keep3", String::as_str);
+    let default_phil = phil_list
+        .iter()
+        .find(|s| s.as_str() != "sanctuary")
+        .map_or("discard-blind-top", String::as_str);
+
+    if base.sanctuary_slot != "luck" {
+        for v in &luck_list {
+            if v != "sanctuary" {
+                let mut a = base.clone();
+                effective_luck_mode(&a.sanctuary_slot, v).clone_into(&mut a.luck);
+                try_push(a);
+            }
+        }
+    }
+    if base.sanctuary_slot != "philosophy" {
+        for v in &phil_list {
+            if v != "sanctuary" {
+                let mut a = base.clone();
+                effective_philosophy_mode(&a.sanctuary_slot, v).clone_into(&mut a.philosophy_mode);
+                try_push(a);
+            }
         }
     }
 
     let slots = sweep_axis_list(
         active_sweep,
         "sanctuary_slot",
-        &["none", "know-how", "luck", "deviance"],
+        &["none", "know-how", "luck", "philosophy"],
     );
     let modes = sweep_axis_list(
         active_sweep,
         "sanctuary_mode",
-        &["perim-only", "self-only", "self-and-perim", "self-or-perim"],
+        &[
+            "self-or-perim",
+            "self-and-perim",
+            "card-only",
+            "self-or-card",
+            "self-and-card",
+        ],
     );
-    let default_luck = luck_list
-        .iter()
-        .find(|s| s.as_str() != "sanctuary")
-        .map_or("draw2-keep3", String::as_str);
     for slot in &slots {
         if slot == "none" {
             let mut a = base.clone();
@@ -457,12 +330,9 @@ pub fn enumerate_active_one_edit_keys(
             if a.luck == "sanctuary" {
                 default_luck.clone_into(&mut a.luck);
             }
-            let raw_kh = if a.know_how_override.is_empty() {
-                default_kh
-            } else {
-                &a.know_how_override
-            };
-            effective_know_how("none", raw_kh).clone_into(&mut a.know_how_override);
+            if a.philosophy_mode == "sanctuary" {
+                default_phil.clone_into(&mut a.philosophy_mode);
+            }
             try_push(a);
         } else {
             for mode in &modes {
@@ -471,18 +341,25 @@ pub fn enumerate_active_one_edit_keys(
                 }
                 let mut a = base.clone();
                 a.sanctuary_slot.clone_from(slot);
-                a.sanctuary_mode.clone_from(mode);
+                effective_sanctuary_mode(slot, mode).clone_into(&mut a.sanctuary_mode);
                 if slot == "luck" {
                     "sanctuary".clone_into(&mut a.luck);
-                } else if a.luck == "sanctuary" {
-                    default_luck.clone_into(&mut a.luck);
-                }
-                let raw_kh = if slot != "know-how" && a.know_how_override.is_empty() {
-                    default_kh
+                    if a.philosophy_mode == "sanctuary" {
+                        default_phil.clone_into(&mut a.philosophy_mode);
+                    }
+                } else if slot == "philosophy" {
+                    "sanctuary".clone_into(&mut a.philosophy_mode);
+                    if a.luck == "sanctuary" {
+                        default_luck.clone_into(&mut a.luck);
+                    }
                 } else {
-                    &a.know_how_override
-                };
-                effective_know_how(slot, raw_kh).clone_into(&mut a.know_how_override);
+                    if a.luck == "sanctuary" {
+                        default_luck.clone_into(&mut a.luck);
+                    }
+                    if a.philosophy_mode == "sanctuary" {
+                        default_phil.clone_into(&mut a.philosophy_mode);
+                    }
+                }
                 try_push(a);
             }
         }

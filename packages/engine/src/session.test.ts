@@ -38,10 +38,10 @@ const TWO_PLAYERS: readonly PlayerConfig[] = [
 describe('GameSessionClient', () => {
   test('maintains bit-for-bit differential parity with stateless engine over a full match', () => {
     const ruleset = createRuleset({
-      turnOrderMode: 'choice-per-turn',
-      optionalPower: true,
-      marketMode: 'open2',
-      creativityMode: 'board-or-market',
+      board: 'pm18',
+      stealth: 'local-teleport',
+      charm: 'peek-and-swap',
+      goalSwap: 'draw1-pick-hand',
     });
     const opts = {
       seed: 'session-diff-parity-full',
@@ -107,7 +107,7 @@ describe('GameSessionClient', () => {
   });
 
   test('supports non-mutating previewAction and previewLegalActions plus error isolation', () => {
-    const ruleset = createRuleset({ turnOrderMode: 'choice-per-turn' });
+    const ruleset = createRuleset({ board: 'open' });
     const session = GameSessionClient.create({
       seed: 'session-preview-test',
       players: TWO_PLAYERS,
@@ -280,7 +280,7 @@ describe('GameSessionClient', () => {
   });
 
   test('session-backed graph queries match stateless graph helpers on live and overridden boards', () => {
-    const ruleset = createRuleset({ infinitePlaymat: true, playmatRimMode: 'half9-loops' });
+    const ruleset = createRuleset({ board: 'pm18' });
     const session = GameSessionClient.create({
       seed: 'session-graph-parity',
       players: TWO_PLAYERS,
@@ -316,16 +316,22 @@ describe('GameSessionClient', () => {
 
       expect(session.getStealthShortcuts(explorer.pos)).toEqual(
         getStealthShortcuts(s.board, s.cardsById, explorer.pos, {
-          allowRevisitCard: s.ruleset.stealthAllowRevisitCard,
+          stealthMode: s.ruleset.stealth,
+          playmatRadius: radius,
+          playmatRimMode: rimMode,
         }),
       );
       expect(
         session.getStealthShortcuts(explorer.pos, {
-          allowRevisitCard: false,
+          stealthMode: 'same-card-only',
           boardOverride: s.board,
         }),
       ).toEqual(
-        getStealthShortcuts(s.board, s.cardsById, explorer.pos, { allowRevisitCard: false }),
+        getStealthShortcuts(s.board, s.cardsById, explorer.pos, {
+          stealthMode: 'same-card-only',
+          playmatRadius: radius,
+          playmatRimMode: rimMode,
+        }),
       );
 
       expect(session.getPathConnectedNeighbors(firstKey)).toEqual(
@@ -336,24 +342,10 @@ describe('GameSessionClient', () => {
       );
 
       expect(session.isBoardConnectivityValid([firstKey])).toBe(
-        isBoardConnectivityValid(
-          s.board,
-          s.cardsById,
-          [firstKey],
-          s.ruleset.connectivityMode,
-          radius,
-          rimMode,
-        ),
+        isBoardConnectivityValid(s.board, s.cardsById, [firstKey], radius, rimMode),
       );
-      expect(session.isBoardConnectivityValid([firstKey], 'single-component', s.board)).toBe(
-        isBoardConnectivityValid(
-          s.board,
-          s.cardsById,
-          [firstKey],
-          'single-component',
-          radius,
-          rimMode,
-        ),
+      expect(session.isBoardConnectivityValid([firstKey], s.board)).toBe(
+        isBoardConnectivityValid(s.board, s.cardsById, [firstKey], radius, rimMode),
       );
     } finally {
       session.dispose();

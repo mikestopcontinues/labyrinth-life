@@ -3,17 +3,14 @@ use lablife_rules::graph::{
     BoardOverlay, BoardOverlay2, HexFootprint, StepOutcome, step_explorer_with_overlay2_known,
 };
 use lablife_rules::types::{
-    CommandMode, ExplorerState, FreshHexMode, GamePhase, GameState, HazardMoveMode, HexCoord,
-    PlayerId, PlaymatSpec, Power, VoidBehavior,
+    CommandMode, DEAD_END_PENALTY, ExplorerState, FreshHexMode, GamePhase, GameState,
+    HazardMoveMode, MATCH_POINTS, MISMATCH_POINTS, PlayerId, PlaymatSpec, Power, VOID_PENALTY,
 };
 
-/// Measures how many safe steps (`0..=max_steps`) an explorer can advance without hitting
-/// a dead-end or void along their best branch.
 pub fn measure_safe_runway(state: &GameState, explorer: ExplorerState, max_steps: u8) -> u8 {
     measure_safe_runway_with_overlay(state, explorer, max_steps, None, None)
 }
 
-/// Overlay- and footprint-aware variant of `measure_safe_runway`.
 pub fn measure_safe_runway_with_overlay(
     state: &GameState,
     explorer: ExplorerState,
@@ -30,7 +27,6 @@ pub fn measure_safe_runway_with_overlay(
     )
 }
 
-/// 2-slot overlay variant of `measure_safe_runway`.
 pub fn measure_safe_runway_with_overlay2(
     state: &GameState,
     explorer: ExplorerState,
@@ -38,12 +34,11 @@ pub fn measure_safe_runway_with_overlay2(
     overlay: BoardOverlay2,
     footprint: Option<&mut HexFootprint>,
 ) -> u8 {
-    let playmat_radius = state.ruleset.effective_playmat_spec();
     measure_safe_runway_inner(
         state,
         explorer,
         max_steps,
-        playmat_radius,
+        state.effective_playmat_spec(),
         overlay,
         footprint,
         false,
@@ -107,8 +102,6 @@ pub(super) fn measure_safe_runway_inner(
     }
 }
 
-/// Precomputed invariant parameters for a single `evaluate_move_outlook` traversal so recursive
-/// nodes never recompute ward/shield/playmat/scoring flags.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 pub(super) struct OutlookCtx {
@@ -116,15 +109,14 @@ pub(super) struct OutlookCtx {
     pub(super) playmat_radius: Option<PlaymatSpec>,
     pub(super) maximize: bool,
     pub(super) post_move_runway_steps: u8,
-    pub(super) ricochet_wall: bool,
-    pub(super) ricochet_void: bool,
+    pub(super) ricochet: bool,
     pub(super) fresh_hex: bool,
     pub(super) initial_scored: HexFootprint,
     pub(super) match_pts: f32,
     pub(super) mismatch_pts: f32,
     pub(super) dead_end_pts: f32,
     pub(super) void_pts: f32,
-    pub(super) void_behavior: VoidBehavior,
+    pub(super) is_hijack: bool,
     pub(super) overlay: BoardOverlay2,
     pub(super) board_goal_matches: Option<u32>,
 }
@@ -133,22 +125,15 @@ fn collect_initial_scored(
     state: &GameState,
     scorer_id: PlayerId,
     mid_turn_for_player: bool,
-    start_coord: Option<HexCoord>,
 ) -> HexFootprint {
     let mut initial_scored = HexFootprint::new();
-    if state.ruleset.fresh_hex_mode == FreshHexMode::Off {
+    if state.ruleset.fresh_hex == FreshHexMode::Off || !mid_turn_for_player {
         return initial_scored;
     }
-    if mid_turn_for_player {
-        for &(pid, c) in &state.turn_scored_coords {
-            if pid == scorer_id {
-                initial_scored.record(c);
-            }
+    for &(pid, c) in &state.turn_scored_coords {
+        if pid == scorer_id {
+            initial_scored.record(c);
         }
-    } else if state.ruleset.fresh_hex_mode == FreshHexMode::ExcludeTurnStart
-        && let Some(c) = start_coord
-    {
-        initial_scored.record(c);
     }
     initial_scored
 }
@@ -159,44 +144,36 @@ impl OutlookCtx {
     fn build(
         state: &GameState,
         scorer_id: PlayerId,
-        shielded: bool,
         maximize: bool,
         post_move_runway_steps: u8,
         initial_scored: HexFootprint,
-        void_behavior: VoidBehavior,
+        is_hijack: bool,
         overlay: BoardOverlay2,
         board_goal_matches: Option<u32>,
     ) -> Self {
         let rs = &state.ruleset;
-        let clamp_neg = |v: i16| if shielded && v < 0 { 0.0 } else { v as f32 };
         Self {
             player_id: scorer_id,
-            playmat_radius: rs.effective_playmat_spec(),
+            playmat_radius: state.effective_playmat_spec(),
             maximize,
             post_move_runway_steps,
-            ricochet_wall: matches!(
-                rs.hazard_move_mode,
-                HazardMoveMode::Ricochet | HazardMoveMode::RicochetWallsStopVoid
-            ),
-            ricochet_void: rs.hazard_move_mode == HazardMoveMode::Ricochet,
-            fresh_hex: rs.fresh_hex_mode != FreshHexMode::Off,
+            ricochet: rs.hazard_move == HazardMoveMode::Ricochet,
+            fresh_hex: rs.fresh_hex != FreshHexMode::Off,
             initial_scored,
-            match_pts: state.effective_match_points() as f32,
-            mismatch_pts: clamp_neg(rs.mismatch_points),
-            dead_end_pts: clamp_neg(rs.dead_end_penalty),
-            void_pts: clamp_neg(rs.void_points),
-            void_behavior,
+            match_pts: MATCH_POINTS as f32,
+            mismatch_pts: MISMATCH_POINTS as f32,
+            dead_end_pts: DEAD_END_PENALTY as f32,
+            void_pts: VOID_PENALTY as f32,
+            is_hijack,
             overlay,
             board_goal_matches,
         }
     }
 
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         state: &GameState,
         player_id: PlayerId,
-        explorer: ExplorerState,
         maximize: bool,
         post_move_runway_steps: u8,
         overlay: BoardOverlay2,
@@ -207,15 +184,12 @@ impl OutlookCtx {
             GamePhase::Move(mv)
                 if mv.target_player_id == player_id && player_id != state.active_player_index
         );
-        let is_hijack = in_command_move && state.ruleset.command_mode == CommandMode::HijackScore;
+        let is_hijack = in_command_move && state.ruleset.command == CommandMode::Hijack3;
         let scorer_id = if is_hijack {
             state.active_player_index
         } else {
             player_id
         };
-        let shielded = (in_command_move
-            && state.ruleset.command_mode == CommandMode::PositionalOnly)
-            || lablife_rules::engine::is_player_warded(state, scorer_id);
         let mid_turn = matches!(&state.phase, GamePhase::Move(mv) if mv.target_player_id == player_id)
             || (scorer_id == state.active_player_index
                 && (!state.turn_moved
@@ -223,20 +197,14 @@ impl OutlookCtx {
                         &state.phase,
                         GamePhase::ResolvePower { pending, .. } if pending.power == Power::Gusto
                     )));
-        let initial_scored =
-            collect_initial_scored(state, scorer_id, mid_turn, Some(explorer.pos.coord));
+        let initial_scored = collect_initial_scored(state, scorer_id, mid_turn);
         Self::build(
             state,
             scorer_id,
-            shielded,
             maximize,
             if is_hijack { 0 } else { post_move_runway_steps },
             initial_scored,
-            if is_hijack {
-                VoidBehavior::KeepGoal
-            } else {
-                state.ruleset.void_behavior
-            },
+            is_hijack,
             overlay,
             board_goal_matches,
         )
@@ -244,24 +212,20 @@ impl OutlookCtx {
 
     #[inline]
     fn for_hijack(state: &GameState, caster_id: PlayerId) -> Self {
-        let shielded = lablife_rules::engine::is_player_warded(state, caster_id);
-        let initial_scored = collect_initial_scored(state, caster_id, true, None);
+        let initial_scored = collect_initial_scored(state, caster_id, true);
         Self::build(
             state,
             caster_id,
-            shielded,
             true,
             0,
             initial_scored,
-            VoidBehavior::KeepGoal,
+            true,
             BoardOverlay2::None,
             None,
         )
     }
 }
 
-/// Evaluates caster's immediate scoring outlook when hijacking `victim_explorer` for `steps`
-/// under `CommandMode::HijackScore` (scored against `caster_id`'s goal, no void goal-swap).
 pub fn evaluate_hijack_command_outlook(
     state: &GameState,
     caster_id: PlayerId,
@@ -272,7 +236,6 @@ pub fn evaluate_hijack_command_outlook(
     run_outlook_with_optional_tls_memo(state, &ctx, victim_explorer, steps, None).0
 }
 
-/// Evaluates immediate movement value (0..=steps) PLUS post-move safe runway bonus.
 pub fn evaluate_move_outlook(
     state: &GameState,
     player_id: PlayerId,
@@ -295,7 +258,6 @@ pub fn evaluate_move_outlook(
     .0
 }
 
-/// Zero-clone overlay & footprint-recording variant of `evaluate_move_outlook`.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_move_outlook_with_overlay(
     state: &GameState,
@@ -322,8 +284,6 @@ pub fn evaluate_move_outlook_with_overlay(
     .0
 }
 
-/// Generation-stamped 128-slot stack-resident DP memo table reused across all action/player
-/// outlook evaluations in one leaf (`reset()` is a 1-cycle integer increment — zero `memset`!).
 pub struct OutlookMemo {
     pub(super) epoch: u32,
     pub(super) slots: [(u32, u64, u64, f32, u8); 128],
@@ -394,8 +354,6 @@ fn run_outlook_with_optional_tls_memo(
     }
 }
 
-/// Fused single-traversal computation returning `(outlook, safe_runway)` simultaneously with
-/// bit-for-bit parity against separate `evaluate_move_outlook` + `measure_safe_runway` calls.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_move_outlook_and_runway_with_overlay2(
     state: &GameState,
@@ -411,7 +369,6 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
     let ctx = OutlookCtx::new(
         state,
         player_id,
-        explorer,
         maximize,
         post_move_runway_steps,
         overlay,
@@ -420,7 +377,6 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2(
     run_outlook_with_optional_tls_memo(state, &ctx, explorer, steps, footprint)
 }
 
-/// Zero-memset reusable-memo variant for tight action-encoding loops (`encode_actions_with_ctx`).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_move_outlook_and_runway_with_overlay2_memo(
     state: &GameState,
@@ -436,7 +392,6 @@ pub fn evaluate_move_outlook_and_runway_with_overlay2_memo(
     let ctx = OutlookCtx::new(
         state,
         player_id,
-        explorer,
         maximize,
         post_move_runway_steps,
         overlay,

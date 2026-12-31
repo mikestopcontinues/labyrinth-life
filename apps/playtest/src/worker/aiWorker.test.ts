@@ -82,7 +82,7 @@ describe('playtest AI worker', () => {
     });
 
     const merged = mergeSimulationReports([chunk1, chunk2]);
-    expect(merged.rulesetId).toBe(CANONICAL_RULESET.id);
+    expect(merged.rulesetId).toBe(chunk1.rulesetId);
     expect(merged.gamesRequested).toBe(4);
     expect(merged.gamesCompleted).toBe(chunk1.gamesCompleted + chunk2.gamesCompleted);
     expect(merged.minTurns).toBe(Math.min(chunk1.minTurns, chunk2.minTurns));
@@ -107,7 +107,7 @@ describe('playtest AI worker', () => {
         { name: 'AI 1', control: 'medium', color: PLAYER_COLORS[0]! },
         { name: 'AI 2', control: 'medium', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: RULESET_PRESETS[0],
+      ruleset: RULESET_PRESETS[0]!.spec,
     });
     try {
       const replayJson = session.toReplayJson();
@@ -128,28 +128,30 @@ describe('playtest AI worker', () => {
   it('streams Balance Lab progress across A & B rulesets and returns both reports', async () => {
     const client = createAiWorkerClient(() => createInProcessWorker().worker);
     const progressTicks: BalanceProgress[] = [];
-    const kit1 = RULESET_PRESETS[0]!;
-    const kit2 = RULESET_PRESETS[1]!;
+    const presetA = RULESET_PRESETS[0]!;
+    const presetB = RULESET_PRESETS[1]!;
 
     const result = await client.runBalanceBatch(
       {
         games: 4,
         playerCount: 2,
         difficulty: 'easy',
-        rulesetA: kit1,
-        rulesetB: kit2,
+        rulesetA: presetA.spec,
+        rulesetB: presetB.spec,
         seedPrefix: 'worker-lab-test',
       },
       (p) => progressTicks.push(p),
     );
 
+    const labelA = `v13-${presetA.spec.board}-${presetA.spec.command}`;
+    const labelB = `v13-${presetB.spec.board}-${presetB.spec.command}`;
     expect(result.reportA.gamesRequested).toBe(4);
     expect(result.reportB?.gamesRequested).toBe(4);
     expect(progressTicks).toEqual([
-      { phase: 'A', completed: 2, total: 4, rulesetId: kit1.id },
-      { phase: 'A', completed: 4, total: 4, rulesetId: kit1.id },
-      { phase: 'B', completed: 2, total: 4, rulesetId: kit2.id },
-      { phase: 'B', completed: 4, total: 4, rulesetId: kit2.id },
+      { phase: 'A', completed: 2, total: 4, rulesetId: labelA },
+      { phase: 'A', completed: 4, total: 4, rulesetId: labelA },
+      { phase: 'B', completed: 2, total: 4, rulesetId: labelB },
+      { phase: 'B', completed: 4, total: 4, rulesetId: labelB },
     ]);
     client.dispose();
   });
@@ -164,8 +166,8 @@ describe('playtest AI worker', () => {
         games: 6,
         playerCount: 2,
         difficulty: 'easy',
-        rulesetA: RULESET_PRESETS[0]!,
-        rulesetB: RULESET_PRESETS[1]!,
+        rulesetA: RULESET_PRESETS[0]!.spec,
+        rulesetB: RULESET_PRESETS[1]!.spec,
         seedPrefix: 'worker-cancel-test',
       },
       (p) => {
@@ -199,7 +201,7 @@ describe('playtest AI worker', () => {
         { name: 'AZ 1', control: 'az-expert', color: PLAYER_COLORS[0]! },
         { name: 'AZ 2', control: 'az-expert', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: RULESET_PRESETS[0],
+      ruleset: RULESET_PRESETS[0]!.spec,
     });
     const replayJson = session.toReplayJson();
     session.dispose();
@@ -241,7 +243,7 @@ describe('playtest AI worker', () => {
         { name: 'AI 1', control: 'easy', color: PLAYER_COLORS[0]! },
         { name: 'AI 2', control: 'easy', color: PLAYER_COLORS[1]! },
       ],
-      ruleset: RULESET_PRESETS[0],
+      ruleset: RULESET_PRESETS[0]!.spec,
     });
     const replayJson = session.toReplayJson();
     session.dispose();
@@ -383,7 +385,7 @@ describe('playtest AI worker', () => {
           games: 2,
           playerCount: 2,
           difficulty: 'easy',
-          rulesetA: RULESET_PRESETS[0]!,
+          rulesetA: RULESET_PRESETS[0]!.spec,
           rulesetB: null,
           seedPrefix: 'aborted',
         },
@@ -422,7 +424,7 @@ describe('playtest AI worker', () => {
       games: 2,
       playerCount: 2,
       difficulty: 'easy',
-      rulesetA: RULESET_PRESETS[0]!,
+      rulesetA: RULESET_PRESETS[0]!.spec,
       rulesetB: null,
       seedPrefix: 'single-rs',
     });

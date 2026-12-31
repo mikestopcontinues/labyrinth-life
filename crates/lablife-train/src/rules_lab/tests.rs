@@ -4,143 +4,76 @@ use super::*;
 use crate::eval::{ArenaMatchAccumulator, AsyncSeatAgent, play_single_arena_game_async};
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_rules::types::{
-    CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, RulesetConfig, SanctuaryMode,
+    CommandMode, DefenseSlot, GoalSwapMode, HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec,
+    SanctuaryScope, StealthMode,
 };
 
 #[test]
-fn move_first_5p_6p_targets_are_unclamped() {
-    let all3 = schedule_targets("move-first", "all-three", 0);
-    let canon = schedule_targets("move-first", "canonical", 0);
-    let mis = schedule_targets("move-first", "mismatch-only", 0);
-    let phys = schedule_targets("move-first", "physical-only", 0);
-    // 5P: 7 / 8 / 9 / 10
-    assert_eq!([all3[5], canon[5], mis[5], phys[5]], [7, 8, 9, 10]);
-    // 6P: 8 / 8 / 9 / 10 (clears 4.8 rounds/player gate without clamping to 7)
-    assert_eq!([all3[6], canon[6], mis[6], phys[6]], [8, 8, 9, 10]);
-}
-
-#[test]
-fn incoherent_zero_pt_void_optional_swap_is_excluded() {
-    let make_ax = |hz: &str, vr: &str| RulesLabAxes {
-        board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: hz.into(),
-        void_rule: vr.into(),
-        hazard_move: "stop".into(),
-        luck: "replace-hand".into(),
-        sanctuary_slot: "know-how".into(),
-        sanctuary_mode: "self-and-perim".into(),
-        command: "hijack3".into(),
-        rules_weight: 2,
-        know_how_override: String::new(),
-        deck_exhaustion: String::new(),
-        target_offset: 0,
-        ..Default::default()
-    };
-    assert!(!is_coherent_void(&make_ax("canonical", "optional-swap")));
-    assert!(!is_coherent_void(&make_ax(
-        "mismatch-only",
-        "optional-swap"
-    )));
-    assert!(is_coherent_void(&make_ax("all-three", "optional-swap")));
-    assert!(is_coherent_void(&make_ax("physical-only", "optional-swap")));
-    assert!(is_coherent_void(&make_ax("canonical", "auto-replace")));
-    assert!(is_coherent_void(&make_ax("mismatch-only", "auto-replace")));
-}
-
-#[test]
-fn playmat_boards_share_identical_targets_with_open_table() {
-    let base = RulesLabAxes {
-        board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: "physical-only".into(),
-        void_rule: "optional-swap".into(),
-        hazard_move: "ricochet".into(),
-        luck: "replace-hand".into(),
-        sanctuary_slot: "know-how".into(),
-        sanctuary_mode: "self-and-perim".into(),
-        command: "hijack3".into(),
-        rules_weight: 6,
-        know_how_override: String::new(),
-        deck_exhaustion: String::new(),
-        target_offset: 0,
-        ..Default::default()
-    };
-    let open_t = make_spec(base.clone()).expect("open spec").targets_by_p;
-    for bd in ["pm9", "pm18"] {
-        let mut ax = base.clone();
-        ax.board = bd.into();
-        assert_eq!(
-            make_spec(ax).expect("playmat spec").targets_by_p,
-            open_t,
-            "board {bd} must match Open Table targets"
-        );
+fn schedule_targets_applies_offset_without_clamping() {
+    let base = schedule_targets(0);
+    let plus2 = schedule_targets(2);
+    for p in 2..=6 {
+        assert_eq!(plus2[p], base[p] + 2);
     }
 }
 
 #[test]
-fn decoupled_mechanics_axes_build_expected_rulesets_and_targets() {
-    let ax = RulesLabAxes {
-        board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: "physical-only".into(),
-        void_rule: "optional-swap".into(),
-        hazard_move: "ricochet-walls-stop-void".into(),
-        luck: "replace-hand".into(),
-        sanctuary_slot: "deviance".into(),
-        sanctuary_mode: "self-and-perim".into(),
-        command: "pos3".into(),
-        rules_weight: 6,
-        know_how_override: "remove-only".into(),
-        deck_exhaustion: "no-reshuffle-sd".into(),
-        target_offset: 2,
-        ..Default::default()
-    };
-    let sp = make_spec(ax).expect("mechanics spec");
-    assert_eq!(
-        sp.ruleset.hazard_move_mode,
-        HazardMoveMode::RicochetWallsStopVoid
-    );
-    assert_eq!(sp.ruleset.command_mode, CommandMode::PositionalOnly);
-    assert_eq!(sp.ruleset.command_steps, 3);
-    assert_eq!(sp.ruleset.deviance_mode, DevianceMode::Sanctuary);
-    assert_eq!(sp.ruleset.know_how_mode, KnowHowMode::RemoveOnly);
-    assert_eq!(
-        sp.ruleset.deck_exhaustion_mode,
-        lablife_rules::types::DeckExhaustionMode::SuddenDeathOnly
-    );
-    assert_eq!(sp.targets_by_p[2], 20);
-    assert_eq!(sp.targets_by_p[4], 19);
-    assert_eq!(sp.targets_by_p[6], 17);
+fn all_v13_rules_are_coherent_by_construction() {
+    let ax = RulesLabAxes::canonical_baseline();
+    assert!(is_coherent_void(&ax));
+    assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
 }
 
 #[test]
-fn incoherent_games_override_only_applies_to_incoherent_configs() {
-    let mut ax = RulesLabAxes {
+fn playmat18_shares_identical_targets_with_open_table() {
+    let mut open = RulesLabAxes::canonical_baseline();
+    open.board = "open".into();
+    let mut pm18 = open.clone();
+    pm18.board = "pm18".into();
+    assert_eq!(
+        make_spec(pm18).expect("pm18 spec").targets_by_p,
+        make_spec(open).expect("open spec").targets_by_p,
+        "pm18 must match Open Table targets"
+    );
+}
+
+#[test]
+fn v13_mechanics_axes_build_expected_rulesets_and_targets() {
+    let ax = RulesLabAxes {
         board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: "canonical".into(),
-        void_rule: "optional-swap".into(),
-        hazard_move: "stop".into(),
-        luck: "draw2-keep3".into(),
-        sanctuary_slot: "none".into(),
-        sanctuary_mode: "none".into(),
-        command: "canon5".into(),
+        hazard_move: "ricochet".into(),
+        fresh_hex: "once-per-turn".into(),
+        goal_swap: "draw1-pick-hand".into(),
+        sanctuary_slot: "philosophy".into(),
+        sanctuary_mode: "self-or-card".into(),
+        luck: "replace-hand".into(),
+        philosophy_mode: "sanctuary".into(),
+        command: "hijack3".into(),
+        stealth_mode: "local-teleport".into(),
+        charm_mode: "peek-and-swap".into(),
+        chapters_mode: "midlife-50".into(),
+        side_hustle_mode: "luck-only".into(),
+        greed_reinvention: "on".into(),
+        target_offset: 2,
         rules_weight: 0,
-        know_how_override: String::new(),
-        deck_exhaustion: String::new(),
-        target_offset: 0,
-        ..Default::default()
     };
-    assert_eq!(effective_cell_games(&ax, 24, None), 24);
-    assert_eq!(effective_cell_games(&ax, 24, Some(8)), 8);
-
-    ax.void_rule = "auto-replace".into();
-    assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
-
-    ax.void_rule = "optional-swap".into();
-    ax.hazards = "physical-only".into();
-    assert_eq!(effective_cell_games(&ax, 24, Some(8)), 24);
+    let sp = make_spec(ax).expect("v13 mechanics spec");
+    assert_eq!(sp.ruleset.hazard_move, HazardMoveMode::Ricochet);
+    assert_eq!(sp.ruleset.goal_swap, GoalSwapMode::Draw1PickHand);
+    assert_eq!(sp.ruleset.command, CommandMode::Hijack3);
+    assert_eq!(sp.ruleset.stealth, StealthMode::LocalTeleport);
+    assert_eq!(
+        sp.ruleset.defense,
+        DefenseSlot::Philosophy {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            luck: LuckMode::ReplaceHand,
+        }
+    );
+    let base_t = schedule_targets(0);
+    for p in 2..=6 {
+        assert_eq!(sp.targets_by_p[p], base_t[p] + 2);
+    }
+    let _ = PhilosophyMode::KeepGoalHand;
 }
 
 #[test]
@@ -148,7 +81,7 @@ fn arena_accumulator_prefix_merge_is_bit_exact() {
     let mut mono = ArenaMatchAccumulator::new(4);
     let mut part_a = ArenaMatchAccumulator::new(4);
     let mut part_b = ArenaMatchAccumulator::new(4);
-    let rs = RulesetConfig::canonical();
+    let rs = RulesetSpec::canonical();
     let agents = vec![AsyncSeatAgent::Heuristic(AiDifficulty::Easy); 4];
 
     let dummy_net = lablife_ai::fast_net::FastNet::deterministic_random(42);
@@ -187,19 +120,25 @@ fn arena_accumulator_prefix_merge_is_bit_exact() {
 fn spec_input_parses_plain_and_custom_targets() {
     let json = r#"[
         {
-            "board": "open", "turn_order": "choice", "hazards": "physical-only",
-            "void_rule": "optional-swap", "hazard_move": "ricochet",
-            "luck": "draw2-keep3", "sanctuary_slot": "deviance",
-            "sanctuary_mode": "perim-inhab", "command": "hijack3", "rules_weight": 5
+            "board": "open", "hazard_move": "ricochet", "fresh_hex": "off",
+            "goal_swap": "blind-top", "sanctuary_slot": "philosophy",
+            "sanctuary_mode": "card-only", "luck": "draw2-keep3",
+            "philosophy_mode": "discard-blind-top", "command": "hijack3",
+            "stealth_mode": "white-only", "charm_mode": "flip-only",
+            "chapters_mode": "off", "side_hustle_mode": "off",
+            "greed_reinvention": "off", "rules_weight": 4
         },
         {
             "axes": {
-                "board": "open", "turn_order": "choice", "hazards": "physical-only",
-                "void_rule": "optional-swap", "hazard_move": "ricochet",
-                "luck": "replace-hand", "sanctuary_slot": "know-how",
-                "sanctuary_mode": "self-and-perim", "command": "hijack3", "rules_weight": 5
+                "board": "pm18", "hazard_move": "stop", "fresh_hex": "once-per-turn",
+                "goal_swap": "draw1-pick-hand", "sanctuary_slot": "luck",
+                "sanctuary_mode": "self-or-card", "luck": "draw3-keep3",
+                "philosophy_mode": "keep-goal-hand", "command": "canon3",
+                "stealth_mode": "local-teleport", "charm_mode": "peek-and-swap",
+                "chapters_mode": "midlife-50", "side_hustle_mode": "luck-only",
+                "greed_reinvention": "on", "rules_weight": 6
             },
-            "targets_override": { "2": 18, "4": 16, "6": 15 }
+            "targets_override": { "2": 22, "4": 18, "6": 16 }
         }
     ]"#;
     let parsed: Vec<SpecInput> = serde_json::from_str(json).expect("parse SpecInput");
@@ -209,87 +148,60 @@ fn spec_input_parses_plain_and_custom_targets() {
 }
 
 #[test]
-fn axes_to_ruleset_covers_all_10_sanctuary_kh_states() {
-    let mk = |slot: &str, mode: &str, kh_ov: &str| RulesLabAxes {
-        board: "open".to_string(),
-        turn_order: "choice".to_string(),
-        hazards: "physical-only".to_string(),
-        void_rule: "optional-swap".to_string(),
-        hazard_move: "stop".to_string(),
-        luck: "draw3-keep3".to_string(),
+fn axes_to_ruleset_covers_all_v13_defense_slots_and_scopes() {
+    let mk = |slot: &str, mode: &str| RulesLabAxes {
         sanctuary_slot: slot.to_string(),
         sanctuary_mode: mode.to_string(),
-        command: "hijack3".to_string(),
-        rules_weight: 0,
-        know_how_override: kh_ov.to_string(),
-        deck_exhaustion: String::new(),
-        target_offset: 0,
-        ..Default::default()
+        luck: if slot == "luck" {
+            "sanctuary".to_string()
+        } else {
+            "draw3-keep3".to_string()
+        },
+        philosophy_mode: if slot == "philosophy" {
+            "sanctuary".to_string()
+        } else {
+            "discard-blind-top".to_string()
+        },
+        ..RulesLabAxes::canonical_baseline()
     };
 
-    let r_none_ro =
-        try_build_ruleset_from_axes(&mk("none", "none", "remove-only")).expect("none/remove-only");
-    assert_eq!(r_none_ro.know_how_mode, KnowHowMode::RemoveOnly);
-    assert_eq!(r_none_ro.deviance_mode, DevianceMode::SwapCards);
-    assert_eq!(count_rules_weight(&mk("none", "none", "remove-only")), 5);
+    assert_eq!(count_rules_weight(&RulesLabAxes::canonical_baseline()), 0);
+    let r_none = try_build_ruleset_from_axes(&mk("none", "none")).expect("none slot");
+    assert!(matches!(r_none.defense, DefenseSlot::None { .. }));
+    assert_eq!(count_rules_weight(&mk("none", "none")), 1);
 
-    let r_none_rd = try_build_ruleset_from_axes(&mk("none", "none", "remove-and-draw"))
-        .expect("none/remove-and-draw");
-    assert_eq!(r_none_rd.know_how_mode, KnowHowMode::RemoveAndDraw);
-    assert_eq!(r_none_rd.deviance_mode, DevianceMode::SwapCards);
-    assert_eq!(
-        count_rules_weight(&mk("none", "none", "remove-and-draw")),
-        6
-    );
-
-    for (mode_str, expected_mode) in [
-        ("perim-only", SanctuaryMode::PerimeterOnly),
-        ("perim-inhab", SanctuaryMode::PerimeterAndInhabitants),
-        ("self-and-perim", SanctuaryMode::SelfAndPerimeter),
-        ("self-only", SanctuaryMode::SelfOnly),
+    for (mode_str, expected_scope) in [
+        ("self-or-perim", SanctuaryScope::SelfOrPerimeter),
+        ("self-and-perim", SanctuaryScope::SelfAndPerimeter),
+        ("card-only", SanctuaryScope::CardOnly),
+        ("self-or-card", SanctuaryScope::SelfOrCard),
+        ("self-and-card", SanctuaryScope::SelfAndCard),
     ] {
-        let r_kh =
-            try_build_ruleset_from_axes(&mk("know-how", mode_str, "")).expect("know-how sanctuary");
-        assert_eq!(r_kh.know_how_mode, KnowHowMode::Sanctuary);
-        assert_eq!(r_kh.deviance_mode, DevianceMode::SwapCards);
-        assert_eq!(r_kh.sanctuary_mode, expected_mode);
-        assert_eq!(count_rules_weight(&mk("know-how", mode_str, "")), 6);
-
-        let r_dev = try_build_ruleset_from_axes(&mk("deviance", mode_str, "remove-only"))
-            .expect("deviance sanctuary");
-        assert_eq!(r_dev.deviance_mode, DevianceMode::Sanctuary);
-        assert_eq!(r_dev.know_how_mode, KnowHowMode::RemoveOnly);
-        assert_eq!(r_dev.sanctuary_mode, expected_mode);
-        assert_eq!(
-            count_rules_weight(&mk("deviance", mode_str, "remove-only")),
-            6
-        );
+        let r_kh = try_build_ruleset_from_axes(&mk("know-how", mode_str)).expect("know-how");
+        assert!(matches!(
+            r_kh.defense,
+            DefenseSlot::KnowHow { sanctuary, .. } if sanctuary == expected_scope
+        ));
+        let r_lk = try_build_ruleset_from_axes(&mk("luck", mode_str)).expect("luck");
+        assert!(matches!(
+            r_lk.defense,
+            DefenseSlot::Luck { sanctuary, .. } if sanctuary == expected_scope
+        ));
+        let r_ph = try_build_ruleset_from_axes(&mk("philosophy", mode_str)).expect("philosophy");
+        assert!(matches!(
+            r_ph.defense,
+            DefenseSlot::Philosophy { sanctuary, .. } if sanctuary == expected_scope
+        ));
     }
 }
 
 #[test]
 fn axes_to_ruleset_rejects_unknown_sanctuary_mode() {
-    let ax = RulesLabAxes {
-        board: "open".to_string(),
-        turn_order: "choice".to_string(),
-        hazards: "physical-only".to_string(),
-        void_rule: "optional-swap".to_string(),
-        hazard_move: "stop".to_string(),
-        luck: "draw3-keep3".to_string(),
-        sanctuary_slot: "deviance".to_string(),
-        sanctuary_mode: "typo-mode".to_string(),
-        command: "hijack3".to_string(),
-        rules_weight: 0,
-        know_how_override: "remove-only".to_string(),
-        deck_exhaustion: String::new(),
-        target_offset: 0,
-        ..Default::default()
-    };
+    let mut ax = RulesLabAxes::canonical_baseline();
+    ax.sanctuary_slot = "philosophy".to_string();
+    ax.sanctuary_mode = "typo-mode".to_string();
     let err = try_build_ruleset_from_axes(&ax).expect_err("unknown sanctuary_mode must fail");
-    assert!(
-        err.contains("invalid `sanctuary_mode` axis value"),
-        "unexpected err: {err}"
-    );
+    assert!(err.contains("sanctuary_mode"), "unexpected err: {err}");
 }
 
 #[test]
@@ -299,18 +211,13 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     use crate::eval::ArenaMatchResult;
     use std::collections::HashMap;
 
-    let mk_axes = |hz: &str, cmd: &str| RulesLabAxes {
-        board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: hz.into(),
-        void_rule: "auto-replace".into(),
-        hazard_move: "stop".into(),
-        luck: "draw2-keep3".into(),
+    let mk_axes = |goal_swap: &str, cmd: &str| RulesLabAxes {
+        goal_swap: goal_swap.into(),
+        command: cmd.into(),
         sanctuary_slot: "know-how".into(),
         sanctuary_mode: "self-and-perim".into(),
-        command: cmd.into(),
         rules_weight: 3,
-        ..Default::default()
+        ..RulesLabAxes::canonical_baseline()
     };
 
     let mk_sym = |sd_rate: f32, draw_rate: f32, sd_or_draw_rate: f32| ArenaMatchResult {
@@ -340,6 +247,9 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
         midgame_value_brier: 0.12,
         avg_sanctuary_self: 0.5,
         avg_sanctuary_perimeter: 0.5,
+        avg_sanctuary_card: 0.25,
+        avg_charm_peeks: 0.4,
+        avg_charm_swaps: 0.2,
         avg_void_swaps: 0.0,
         avg_void_keeps: 0.0,
         void_rate_when_goal_live: 0.4,
@@ -360,7 +270,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
 
     // 1. Hard gate (`sd_plus_draw > 0.20`): 3/20 overlapping SD+draw games -> exact union = 0.15 (PASS),
     //    whereas naive `sd_rate + draw_rate = 0.30` would falsely fail the > 20% hard gate!
-    let ax_overlap = mk_axes("physical-only", "pos3");
+    let ax_overlap = mk_axes("draw1-pick-hand", "hijack3");
     let row_pass = build_rules_lab_row(
         1,
         "overlap-pass",
@@ -408,9 +318,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
 
     // 2. ASHA survivor selection (`early = true` catastrophic threshold > 0.40 & soft pass <= 0.20 + sd_slack):
     //    Candidate 0 has sd_rate=0.25, draw_rate=0.25, exact union=0.25 (naive sum=0.50 > 0.40 catastrophic!).
-    //    With exact union 0.25 <= 0.20 + sd_slack (~0.322 at N=24) and <= 0.40, Candidate 0 stays eligible
-    //    and beats Candidate 1 (lower pareto_mean).
-    let ax_weak = mk_axes("all-three", "canon5");
+    let ax_weak = mk_axes("blind-top", "canon5");
     let specs = vec![
         make_spec(ax_overlap.clone()).expect("overlap spec"),
         make_spec(ax_weak.clone()).expect("weak spec"),
@@ -464,7 +372,7 @@ fn overlapping_sd_and_draw_games_do_not_double_count_hard_gate_asha_or_promotion
     let promoted = select_promoted_axes(&[promo_overlap, r1], 3);
     assert_eq!(
         promoted.first().map(|a| a.command.as_str()),
-        Some("pos3"),
+        Some("hijack3"),
         "overlapping 0.20 SD+draw candidate must not be disqualified by promotion catastrophic > 0.30"
     );
 }

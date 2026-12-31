@@ -2,28 +2,22 @@ mod actions;
 mod board_powers;
 mod board_powers_hand;
 mod chapters;
-mod faith;
 mod invariants;
-mod market;
 mod phase_handlers;
 mod placement;
 mod powers;
 mod sanctuary;
 mod scoring;
 mod turn_flow;
-mod twin;
 
 pub use actions::{get_legal_actions, power_is_live};
-pub use faith::legal_faith_choices;
 pub use invariants::validate_invariants;
 pub use placement::{board_has_k_disjoint_open_frontier_pairs, has_any_placement_for_hand};
-pub use twin::{effective_team_score, is_teammate, partner_seat, team_id, winning_seats_for_seat};
 
 use crate::types::{
-    ActiveMoveContext, AvatarAbility, BoardMap, BoardModifyScope, CardDef, CommandMode,
-    EngineError, GameAction, GamePhase, GameState, GameTelemetry, GoalSwapMode, HexCoord,
-    MarketMode, PlacedCard, PlacementOverflowMode, PlayerId, PlayerState, RulesetConfig,
-    TwoPlayerMode, VoidBehavior, default_canonical_deck,
+    ActiveMoveContext, BoardMap, CardDef, CommandMode, EngineError, GameAction, GamePhase,
+    GameState, GameTelemetry, HexCoord, INITIAL_HAND_SIZE, PlacedCard, PlayerId, PlayerState,
+    RulesetSpec, default_canonical_deck,
 };
 use lablife_core::{CardId, DeckGenerationConfig, EdgeIdx, Seed, hash_seed, shuffle_with_rng};
 use powers::apply_power_action;
@@ -35,7 +29,7 @@ pub fn create_game(
     seed: &str,
     player_count: usize,
     target_points: i16,
-    ruleset: RulesetConfig,
+    ruleset: RulesetSpec,
     prebuilt_deck: Option<Arc<[CardDef]>>,
 ) -> Result<GameState, EngineError> {
     let seed = Seed::new(seed).map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
@@ -45,8 +39,6 @@ pub fn create_game(
             "player_count must be 2..=6, got {player_count}"
         )));
     }
-    crate::types::RulesetSpec::try_from_config(&ruleset)
-        .map_err(|e| EngineError::InvalidConfig(e.to_string()))?;
 
     let cards = match prebuilt_deck {
         Some(c) => c,
@@ -57,13 +49,11 @@ pub fn create_game(
         }
     };
 
-    let is_twin_explorers = player_count == 2 && ruleset.two_player_mode != TwoPlayerMode::Standard;
-    let seat_count = if is_twin_explorers { 4 } else { player_count };
-    let hand_size = ruleset.initial_hand_size as usize;
-    let required_cards = seat_count.saturating_mul(hand_size);
+    let hand_size = INITIAL_HAND_SIZE as usize;
+    let required_cards = player_count.saturating_mul(hand_size);
     if required_cards > cards.len() || cards.len() > u16::MAX as usize {
         return Err(EngineError::InvalidConfig(format!(
-            "deck has {} cards, need {required_cards}..={} for {seat_count} seats x {hand_size} initial hand",
+            "deck has {} cards, need {required_cards}..={} for {player_count} seats x {hand_size} initial hand",
             cards.len(),
             u16::MAX
         )));
@@ -71,43 +61,26 @@ pub fn create_game(
 
     let ids: Vec<CardId> = (1..=(cards.len() as CardId)).collect();
     let (mut draw_pile, rng_state) = shuffle_with_rng(&ids, hash_seed(&format!("shuffle:{seed}")));
-    let mut players = Vec::with_capacity(seat_count);
-    let mut ability_order = AvatarAbility::ALL;
-    let (shuffled_abilities, next_rng) = shuffle_with_rng(&ability_order, rng_state);
-    for (i, &ab) in shuffled_abilities.iter().enumerate() {
-        ability_order[i] = ab;
-    }
-    let rng_state = next_rng;
-    for idx in 0..seat_count {
+    let mut players = Vec::with_capacity(player_count);
+    for idx in 0..player_count {
         let hand: Vec<CardId> = draw_pile.drain(0..hand_size).collect();
+        let hand_known_by = vec![0u8; hand.len()];
         players.push(PlayerState {
             id: idx as PlayerId,
             score: 0,
             goal_card_id: None,
             hand,
+            hand_known_by,
             explorer: None,
             last_score_change_turn: 0,
-            avatar_ability: ability_order[idx % ability_order.len()],
-            avatar_charges: ruleset.avatar_ability_charges,
-            ward_until_turn: 0,
             sabotage_immune_until_turn: 0,
             perimeter_shield_coord: None,
             perimeter_shield_until_turn: 0,
-            perimeter_protects_inhabitants: false,
+            shielded_card_id: None,
+            card_shield_until_turn: 0,
             chapters_completed: 0,
         });
     }
-
-    let market_cards = market::init_market_cards(&mut draw_pile, &ruleset);
-    let crossroads_cards: Vec<CardId> = if ruleset.market_mode == MarketMode::BlindDeck
-        && ruleset.void_behavior == VoidBehavior::OptionalSwap
-        && ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
-    {
-        let take_n = 3usize.min(draw_pile.len());
-        draw_pile.drain(0..take_n).collect()
-    } else {
-        Vec::new()
-    };
 
     let deck_power_counts = GameState::compute_deck_power_counts(&cards);
     Ok(GameState {
@@ -122,10 +95,8 @@ pub fn create_game(
         players,
         active_player_index: 0,
         turn: 0,
-        sudden_death: false,
         turn_moved: false,
         turn_played_card: false,
-        turn_used_avatar: false,
         pending_hand_trim: false,
         bonus_move_steps: 0,
         turn_start_score: 0,
@@ -134,21 +105,15 @@ pub fn create_game(
         move_start_had_safe_path: false,
         move_start_had_safe_neg_path: false,
         turn_scored_coords: Vec::new(),
-        crossroads_cards,
-        market_cards,
-        market_blind_streak: 0,
         pending_chapter_pivots: 0,
-        is_twin_explorers,
-        final_round_triggered: false,
         side_hustle_followup: None,
-        paused_move: None,
-        deferred_greed_depth: None,
         phase: GamePhase::SetupGoal { player_index: 0 },
         telemetry: GameTelemetry::default(),
     })
 }
 
 #[inline]
+#[must_use]
 pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
     match &state.phase {
         GamePhase::SetupGoal { player_index }
@@ -156,16 +121,14 @@ pub fn get_acting_player_index(state: &GameState) -> Option<PlayerId> {
         | GamePhase::SetupExplorer { player_index } => Some(*player_index),
         GamePhase::Move(mv) => Some(mv.controller_player_id),
         GamePhase::ChooseVoidGoal { player_id, .. }
-        | GamePhase::SelectSwappedGoal { player_id, .. } => Some(*player_id),
+        | GamePhase::SelectSwappedGoal { player_id, .. }
+        | GamePhase::PickGoalFromHand { player_id, .. } => Some(*player_id),
         GamePhase::ChooseTurnOrder
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
-        | GamePhase::DraftMarket { .. }
+        | GamePhase::CharmSwap { .. }
         | GamePhase::TrimHand { .. } => Some(state.active_player_index),
-        GamePhase::DrawExhausted {
-            decider_player_id, ..
-        } => Some(*decider_player_id),
         GamePhase::GameOver { .. } => None,
     }
 }
@@ -179,6 +142,7 @@ pub struct InhabitedCoords {
 
 impl InhabitedCoords {
     #[inline]
+    #[must_use]
     pub fn from_state(state: &GameState) -> Self {
         let mut coords = [HexCoord::ORIGIN; 6];
         let mut len = 0usize;
@@ -195,6 +159,7 @@ impl InhabitedCoords {
     }
 
     #[inline]
+    #[must_use]
     pub fn as_slice(&self) -> &[HexCoord] {
         &self.coords[..self.len]
     }
@@ -205,16 +170,19 @@ impl InhabitedCoords {
     }
 
     #[inline]
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
     #[inline]
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     #[inline]
+    #[must_use]
     pub fn contains(&self, coord: HexCoord) -> bool {
         self.coords[..self.len].contains(&coord)
     }
@@ -231,59 +199,22 @@ impl<'a> IntoIterator for &'a InhabitedCoords {
 }
 
 #[inline]
-fn is_coord_in_scope_iter<'a>(
-    state: &GameState,
-    coord: HexCoord,
-    scope: BoardModifyScope,
-    mut inhabited: impl Iterator<Item = &'a HexCoord>,
-) -> bool {
-    match scope {
-        BoardModifyScope::AnyBoard => true,
-        BoardModifyScope::AdjacentToAnyPlayer => {
-            inhabited.any(|&inh| crate::hex::hex_distance(coord, inh) == 1)
-        }
-        BoardModifyScope::AdjacentToSelf => state.players[state.active_player_index as usize]
-            .explorer
-            .is_some_and(|ex| crate::hex::hex_distance(coord, ex.pos.coord) == 1),
-    }
-}
-
-#[inline]
-pub(crate) fn is_coord_in_scope_slice(
-    state: &GameState,
-    coord: HexCoord,
-    scope: BoardModifyScope,
-    inhabited: &[HexCoord],
-) -> bool {
-    is_coord_in_scope_iter(state, coord, scope, inhabited.iter())
-}
-
-#[inline]
+#[must_use]
 pub fn get_inhabited_coords(state: &GameState) -> InhabitedCoords {
     InhabitedCoords::from_state(state)
 }
 
-pub fn get_uninhabited_coords(state: &GameState) -> Vec<HexCoord> {
-    let inhabited = get_inhabited_coords(state);
+#[inline]
+#[must_use]
+pub fn is_card_id_shielded(state: &GameState, card_id: CardId) -> bool {
     state
-        .board
-        .keys()
-        .copied()
-        .filter(|&c| !inhabited.contains(c))
-        .collect()
+        .players
+        .iter()
+        .any(|p| p.card_shield_until_turn > state.turn && p.shielded_card_id == Some(card_id))
 }
 
 #[inline]
-pub fn is_coord_in_scope(
-    state: &GameState,
-    coord: HexCoord,
-    scope: BoardModifyScope,
-    inhabited: &InhabitedCoords,
-) -> bool {
-    is_coord_in_scope_slice(state, coord, scope, inhabited.as_slice())
-}
-
-#[inline]
+#[must_use]
 pub fn is_coord_perimeter_shielded(state: &GameState, coord: HexCoord) -> bool {
     state.players.iter().any(|p| {
         p.perimeter_shield_until_turn > state.turn
@@ -292,75 +223,55 @@ pub fn is_coord_perimeter_shielded(state: &GameState, coord: HexCoord) -> bool {
     })
 }
 
+/// True iff the tile at `coord` is protected by either a Sanctuary perimeter ring OR a
+/// Single-Card Sanctuary shield on the card currently sitting there.
+#[inline]
+#[must_use]
+pub fn is_coord_shielded(state: &GameState, coord: HexCoord) -> bool {
+    is_coord_perimeter_shielded(state, coord)
+        || state
+            .board
+            .get(&coord)
+            .is_some_and(|pc| is_card_id_shielded(state, pc.card_id))
+}
+
+#[must_use]
 pub fn get_modifiable_coords(state: &GameState) -> Vec<HexCoord> {
     let inhabited = get_inhabited_coords(state);
-    let scope = state.ruleset.board_modify_scope;
     state
         .board
         .keys()
         .copied()
-        .filter(|&c| {
-            !inhabited.contains(c)
-                && !is_coord_perimeter_shielded(state, c)
-                && is_coord_in_scope(state, c, scope, &inhabited)
-        })
+        .filter(|&c| !inhabited.contains(c) && !is_coord_shielded(state, c))
         .collect()
 }
 
 #[inline]
+#[must_use]
 pub fn active_goal_power_mask(state: &GameState, player: &PlayerState) -> u16 {
-    let Some(goal_id) = player.goal_card_id else {
-        return 0;
-    };
-    let card = state.card(goal_id);
-    if state.ruleset.avatar_single_power_goal {
-        card.powers[0].bit()
-    } else {
-        card.power_mask()
-    }
+    player
+        .goal_card_id
+        .map_or(0, |goal_id| state.card(goal_id).power_mask())
 }
 
 #[inline]
+#[must_use]
 pub fn shares_power_with_goal(state: &GameState, player: &PlayerState, card_id: CardId) -> bool {
     let goal_mask = active_goal_power_mask(state, player);
     goal_mask != 0 && (goal_mask & state.card(card_id).power_mask()) != 0
 }
 
 #[inline]
-pub fn is_player_warded(state: &GameState, player_id: PlayerId) -> bool {
-    state.players[player_id as usize].ward_until_turn > state.turn
-}
-
-#[inline]
+#[must_use]
 pub fn is_player_sabotage_protected(state: &GameState, player_id: PlayerId) -> bool {
-    let p = &state.players[player_id as usize];
-    if p.ward_until_turn > state.turn || p.sabotage_immune_until_turn > state.turn {
-        return true;
-    }
-    if let Some(ex) = p.explorer
-        && state.players.iter().any(|sp| {
-            sp.perimeter_protects_inhabitants
-                && sp.perimeter_shield_until_turn > state.turn
-                && sp
-                    .perimeter_shield_coord
-                    .is_some_and(|sc| crate::hex::hex_distance(ex.pos.coord, sc) <= 1)
-        })
-    {
-        return true;
-    }
-    false
+    state.players[player_id as usize].sabotage_immune_until_turn > state.turn
 }
 
 #[inline]
-pub(super) fn is_command_penalty_shielded(state: &GameState, target_player_id: PlayerId) -> bool {
-    target_player_id != state.active_player_index
-        && state.ruleset.command_mode == CommandMode::PositionalOnly
-}
-
-#[inline]
+#[must_use]
 pub fn move_scorer_id(state: &GameState, mv: ActiveMoveContext) -> PlayerId {
     if mv.target_player_id != state.active_player_index
-        && state.ruleset.command_mode == CommandMode::HijackScore
+        && state.ruleset.command == CommandMode::Hijack3
     {
         state.active_player_index
     } else {
@@ -368,21 +279,41 @@ pub fn move_scorer_id(state: &GameState, mv: ActiveMoveContext) -> PlayerId {
     }
 }
 
+#[must_use]
 pub fn get_leader_ids(state: &GameState) -> Vec<PlayerId> {
-    twin::get_leader_ids_for_state(state)
+    let best = state.players.iter().map(|p| p.score).max().unwrap_or(0);
+    state
+        .players
+        .iter()
+        .filter(|p| p.score == best)
+        .map(|p| p.id)
+        .collect()
 }
 
-pub fn get_exhaustion_decider_id(state: &GameState) -> PlayerId {
-    let leaders = get_leader_ids(state);
-    let mut chosen = leaders[0];
-    for &id in &leaders[1..] {
-        if state.players[id as usize].last_score_change_turn
-            < state.players[chosen as usize].last_score_change_turn
-        {
-            chosen = id;
-        }
+/// Records whether an explicit opponent-targeted sabotage (`Charm`/`Command`) targeted a current
+/// leader vs. a non-leader (for anti-Goodhart `leader_sabotage_share` diagnostics).
+pub(super) fn record_target_sabotage_telemetry(state: &mut GameState, target_player_id: PlayerId) {
+    if target_player_id == state.active_player_index {
+        return;
     }
-    chosen
+    let active = state.active_player_index;
+    let best_opp = state
+        .players
+        .iter()
+        .filter(|p| p.id != active)
+        .map(|p| p.score)
+        .max()
+        .unwrap_or(i16::MIN);
+    if state.players[target_player_id as usize].score == best_opp {
+        state.telemetry.leader_sabotage_uses += 1;
+    } else {
+        state.telemetry.non_leader_sabotage_uses += 1;
+    }
+}
+
+#[inline]
+pub(super) fn public_viewer_mask(player_count: usize) -> u8 {
+    (1u8 << player_count.min(6)) - 1
 }
 
 #[inline]
@@ -392,24 +323,12 @@ pub(super) fn place_card_in_board(
     coord: HexCoord,
     rotation: EdgeIdx,
     is_skyscraper: bool,
-    overflow_mode: PlacementOverflowMode,
 ) -> Option<CardId> {
     if is_skyscraper && let Some(existing) = board.get_mut(&coord) {
-        match overflow_mode {
-            PlacementOverflowMode::ReplaceToDiscard => {
-                let old_id = existing.card_id;
-                existing.card_id = card_id;
-                existing.rotation = rotation;
-                return Some(old_id);
-            }
-            PlacementOverflowMode::Stack => {
-                let old_id = existing.card_id;
-                existing.push_under_front(old_id);
-                existing.card_id = card_id;
-                existing.rotation = rotation;
-                return None;
-            }
-        }
+        let old_id = existing.card_id;
+        existing.card_id = card_id;
+        existing.rotation = rotation;
+        return Some(old_id);
     }
     board.insert(coord, PlacedCard::new(card_id, coord, rotation));
     None
@@ -464,9 +383,22 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
         }
         GamePhase::SelectSwappedGoal {
             player_id,
-            source,
-            mv,
-        } => phase_handlers::apply_select_swapped_goal(state, player_id, source, mv, action),
+            candidates,
+            resume,
+        } => {
+            phase_handlers::apply_select_swapped_goal(state, player_id, candidates, resume, action)
+        }
+        GamePhase::PickGoalFromHand {
+            player_id,
+            disallow_card_id,
+            resume,
+        } => phase_handlers::apply_pick_goal_from_hand(
+            state,
+            player_id,
+            disallow_card_id,
+            resume,
+            action,
+        ),
         GamePhase::PlayCard {
             is_greed_bonus,
             greed_depth,
@@ -475,30 +407,27 @@ pub fn apply_action_mut(state: &mut GameState, action: GameAction) -> Result<(),
             played_card_id,
             is_greed_bonus,
             greed_depth,
-            luck_chain,
+            side_hustle_chain,
         } => phase_handlers::apply_choose_power_phase(
             state,
             played_card_id,
             is_greed_bonus,
             greed_depth,
-            luck_chain,
+            side_hustle_chain,
             action,
         ),
         GamePhase::ResolvePower {
             pending,
             is_greed_bonus,
         } => apply_power_action(state, &pending, is_greed_bonus, action),
-        GamePhase::DraftMarket { resume } => {
-            let GameAction::DraftMarketCard { card_id } = action else {
-                return Err(EngineError::InvalidPhase("expected DraftMarketCard"));
-            };
-            market::apply_draft_market_action(state, resume, card_id)
+        GamePhase::CharmSwap {
+            target_player_id,
+            is_greed_bonus,
+        } => {
+            phase_handlers::apply_charm_swap_phase(state, target_player_id, is_greed_bonus, action)
         }
         GamePhase::TrimHand { max_hand, resume } => {
             phase_handlers::apply_trim_hand_phase(state, max_hand, resume, action)
-        }
-        GamePhase::DrawExhausted { resume, .. } => {
-            phase_handlers::apply_draw_exhausted_phase(state, resume, action)
         }
         GamePhase::GameOver { .. } => Err(EngineError::GameOver),
     };

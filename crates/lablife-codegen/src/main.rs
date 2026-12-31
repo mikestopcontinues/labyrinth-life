@@ -3,23 +3,19 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use lablife_core::{
-    AvatarAbility, AvatarRules, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec,
-    AxisSpec, BoardModifyScope, BoardTopology, CardDef, CardNLayoutMetrics, ChaptersMode,
-    CommandMode, ConfigKey, ConnectivityMode, CreativityMode, DeadlockMode, DeckCard,
-    DeckExhaustionMode, DeckGenerationConfig, DeckRules, DeckSpec, DefenseSlot, DevianceMode,
-    ExplorerState, Facing, FaithMode, FreshHexMode, GameReplay, GeneratedDeck, GoalSwapMode,
-    HazardMoveMode, HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode, LuckRule,
-    MarketMode, ModelId, OverdriveMode, PlacementOverflowMode, PlaymatRimMode, Portal, Power,
-    PowerChainMode, PowerRules, PowerSpec, PowerThemeMeta, PowerTone, RULESET_SCHEMA_VERSION,
-    RoleCandidate, RulesetConfig, RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec,
-    RulesetSelectOptionSpec, RulesetSpec, RulesetTunableDefaults, SanctuaryMode, ScoringRules,
-    Seed, SideHustleMode, SpecHash, StaticCardGeometry, StealthScoring, SweepAxisGroup,
-    ThemeCatalog, TilePos, TileType, TurnOrderChoice, TurnOrderMode, TurnRules, TwoPlayerMode,
-    VoidBehavior, VoidOnEmptyDeck, WireRulesetConfig, apply_axis_value, build_static_card_geometry,
+    ALLOW_NEGATIVE_SCORES, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec, AxisSpec,
+    BoardTopology, CardDef, CardNLayoutMetrics, ChaptersMode, CharmMode, CommandMode, ConfigKey,
+    DEAD_END_PENALTY, DeckCard, DeckGenerationConfig, DeckSpec, DefenseSlot, ExplorerState, Facing,
+    FreshHexMode, GameReplay, GeneratedDeck, GoalSwapMode, HazardMoveMode, HexCoord,
+    INITIAL_HAND_SIZE, LuckMode, MATCH_POINTS, MISMATCH_POINTS, ModelId, PhilosophyMode, Portal,
+    Power, PowerSpec, PowerThemeMeta, PowerTone, RULESET_SCHEMA_VERSION, RoleCandidate,
+    RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec, RulesetSelectOptionSpec,
+    RulesetSpec, STEPS_PER_MOVE, SanctuaryScope, Seed, SideHustleMode, SpecHash,
+    StaticCardGeometry, StealthMode, SweepAxisGroup, ThemeCatalog, TilePos, TileType,
+    TurnOrderChoice, VOID_PENALTY, apply_axis_value, build_static_card_geometry,
     canonical_axis_catalog, canonical_ruleset_field_catalog, canonical_theme_catalog,
     generate_tokens_css,
 };
-use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -53,7 +49,14 @@ fn render_types_ts() -> String {
     );
     let _ = writeln!(
         out,
-        "export const RULESET_SCHEMA_VERSION = {RULESET_SCHEMA_VERSION} as const;\n"
+        "export const RULESET_SCHEMA_VERSION = {RULESET_SCHEMA_VERSION} as const;\n\
+         export const STEPS_PER_MOVE = {STEPS_PER_MOVE} as const;\n\
+         export const INITIAL_HAND_SIZE = {INITIAL_HAND_SIZE} as const;\n\
+         export const MATCH_POINTS = {MATCH_POINTS} as const;\n\
+         export const MISMATCH_POINTS = {MISMATCH_POINTS} as const;\n\
+         export const DEAD_END_PENALTY = {DEAD_END_PENALTY} as const;\n\
+         export const VOID_PENALTY = {VOID_PENALTY} as const;\n\
+         export const ALLOW_NEGATIVE_SCORES = {ALLOW_NEGATIVE_SCORES} as const;\n"
     );
 
     // Primitives & branded IDs
@@ -78,52 +81,25 @@ fn render_types_ts() -> String {
     push_ts::<DeckCard>(&mut out, &cfg);
     push_ts::<GeneratedDeck>(&mut out, &cfg);
 
-    // Ruleset enums, nested algebraic RulesetSpec, flat RulesetConfig, and wire contracts
-    push_ts::<AvatarAbility>(&mut out, &cfg);
-    push_ts::<TurnOrderMode>(&mut out, &cfg);
+    // Algebraic RulesetSpec v4 & Replay
     push_ts::<TurnOrderChoice>(&mut out, &cfg);
-    push_ts::<BoardModifyScope>(&mut out, &cfg);
-    push_ts::<ConnectivityMode>(&mut out, &cfg);
-    push_ts::<PowerChainMode>(&mut out, &cfg);
-    push_ts::<StealthScoring>(&mut out, &cfg);
-    push_ts::<DeckExhaustionMode>(&mut out, &cfg);
-    push_ts::<VoidOnEmptyDeck>(&mut out, &cfg);
-    push_ts::<DeadlockMode>(&mut out, &cfg);
-    push_ts::<PlacementOverflowMode>(&mut out, &cfg);
-    push_ts::<PlaymatRimMode>(&mut out, &cfg);
-    push_ts::<OverdriveMode>(&mut out, &cfg);
-    push_ts::<DevianceMode>(&mut out, &cfg);
-    push_ts::<SanctuaryMode>(&mut out, &cfg);
-    push_ts::<KnowHowMode>(&mut out, &cfg);
-    push_ts::<LuckMode>(&mut out, &cfg);
-    push_ts::<CommandMode>(&mut out, &cfg);
-    push_ts::<VoidBehavior>(&mut out, &cfg);
+    push_ts::<BoardTopology>(&mut out, &cfg);
     push_ts::<HazardMoveMode>(&mut out, &cfg);
     push_ts::<FreshHexMode>(&mut out, &cfg);
     push_ts::<GoalSwapMode>(&mut out, &cfg);
+    push_ts::<SanctuaryScope>(&mut out, &cfg);
+    push_ts::<LuckMode>(&mut out, &cfg);
+    push_ts::<PhilosophyMode>(&mut out, &cfg);
+    push_ts::<DefenseSlot>(&mut out, &cfg);
+    push_ts::<CommandMode>(&mut out, &cfg);
+    push_ts::<StealthMode>(&mut out, &cfg);
+    push_ts::<CharmMode>(&mut out, &cfg);
     push_ts::<ChaptersMode>(&mut out, &cfg);
     push_ts::<SideHustleMode>(&mut out, &cfg);
-    push_ts::<MarketMode>(&mut out, &cfg);
-    push_ts::<CreativityMode>(&mut out, &cfg);
-    push_ts::<FaithMode>(&mut out, &cfg);
-    push_ts::<TwoPlayerMode>(&mut out, &cfg);
-    push_ts::<KnowHowAction>(&mut out, &cfg);
-    push_ts::<LuckRule>(&mut out, &cfg);
-    push_ts::<DefenseSlot>(&mut out, &cfg);
-    push_ts::<BoardTopology>(&mut out, &cfg);
-    push_ts::<TurnRules>(&mut out, &cfg);
-    push_ts::<ScoringRules>(&mut out, &cfg);
-    push_ts::<HazardRules>(&mut out, &cfg);
-    push_ts::<PowerRules>(&mut out, &cfg);
-    push_ts::<DeckRules>(&mut out, &cfg);
-    push_ts::<AvatarRules>(&mut out, &cfg);
     push_ts::<RulesetSpec>(&mut out, &cfg);
-    push_ts::<RulesetConfig>(&mut out, &cfg);
-    push_ts::<WireRulesetConfig>(&mut out, &cfg);
-    push_ts::<RulesetTunableDefaults>(&mut out, &cfg);
     push_ts::<GameReplay<String>>(&mut out, &cfg);
 
-    // Axes, 50-field Ruleset Catalog, Theme, and Card Geometry
+    // Axes, 11-field RulesetSpec Catalog, Theme, and Card Geometry
     push_ts::<AxisId>(&mut out, &cfg);
     push_ts::<AxisGroup>(&mut out, &cfg);
     push_ts::<SweepAxisGroup>(&mut out, &cfg);
@@ -150,14 +126,11 @@ fn render_axis_catalog_ts() -> Result<String> {
     let mut option_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut sweep_option_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut alias_map: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
-    let mut wire_patches: BTreeMap<&str, BTreeMap<&str, Map<String, Value>>> = BTreeMap::new();
 
-    let base_wire = serde_json::to_value(RulesetTunableDefaults::from_core(
-        &RulesetConfig::canonical(),
-    ))?;
-    let base_obj = base_wire
+    let base_val = serde_json::to_value(RulesetSpec::canonical())?;
+    let base_obj = base_val
         .as_object()
-        .context("canonical RulesetTunableDefaults must serialize as object")?;
+        .context("canonical RulesetSpec must serialize as object")?;
 
     for axis in &catalog.axes {
         let all_vals: Vec<&str> = axis.options.iter().map(|o| o.value).collect();
@@ -171,32 +144,24 @@ fn render_axis_catalog_ts() -> Result<String> {
         sweep_option_values.insert(axis.sweep_key, sweep_vals);
 
         let mut aliases: BTreeMap<&str, &str> = BTreeMap::new();
-        let mut axis_patches: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
         for opt in &axis.options {
             aliases.insert(opt.value, opt.value);
             for &alias in &opt.aliases {
                 aliases.insert(alias, opt.value);
             }
 
-            let mut cfg = RulesetConfig::canonical();
-            apply_axis_value(&mut cfg, axis.id, opt.value)
+            let mut spec = RulesetSpec::canonical();
+            apply_axis_value(&mut spec, axis.id, opt.value)
                 .map_err(|e| anyhow::anyhow!("codegen apply_axis_value failed: {e}"))?;
-            let wire_val = serde_json::to_value(RulesetTunableDefaults::from_core(&cfg))?;
-            let wire_obj = wire_val
+            let next_val = serde_json::to_value(spec)?;
+            let next_obj = next_val
                 .as_object()
-                .context("RulesetTunableDefaults must serialize as object")?;
-            let owned = axis.id.owned_wire_keys(opt.value);
-            let mut patch = Map::new();
-            for &key in owned {
-                let v = wire_obj
-                    .get(key)
-                    .with_context(|| format!("missing wire key {key} in RulesetTunableDefaults"))?;
-                patch.insert(key.to_owned(), v.clone());
-            }
-            for (k, v) in wire_obj {
-                if base_obj.get(k) != Some(v) && !patch.contains_key(k) {
+                .context("RulesetSpec must serialize as object")?;
+            let owned = axis.id.owned_spec_keys();
+            for (k, v) in next_obj {
+                if base_obj.get(k) != Some(v) && !owned.contains(&k.as_str()) {
                     bail!(
-                        "codegen invariant violation: apply_axis_value({:?}, {:?}) mutated wire key '{}' ({:?} -> {:?}) which is missing from owned_wire_keys",
+                        "codegen invariant violation: apply_axis_value({:?}, {:?}) mutated spec key '{}' ({:?} -> {:?}) which is missing from owned_spec_keys",
                         axis.id,
                         opt.value,
                         k,
@@ -205,10 +170,8 @@ fn render_axis_catalog_ts() -> Result<String> {
                     );
                 }
             }
-            axis_patches.insert(opt.value, patch);
         }
         alias_map.insert(axis.id.id(), aliases);
-        wire_patches.insert(axis.sweep_key, axis_patches);
     }
 
     let mut out = String::from(
@@ -241,41 +204,21 @@ fn render_axis_catalog_ts() -> Result<String> {
         "export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string, string>>>> = {};\n",
         serde_json::to_string_pretty(&alias_map)?
     );
-    let _ = writeln!(
-        out,
-        "export const AXIS_OPTION_WIRE_PATCHES: Readonly<\n\
-         \x20 Record<SweepAxisKey, Readonly<Record<string, Readonly<Record<string, string | number | boolean | null>>>>>\n\
-         > = {};\n",
-        serde_json::to_string_pretty(&wire_patches)?
-    );
     Ok(out)
 }
 
 fn render_ruleset_field_catalog_ts() -> Result<String> {
     let catalog = canonical_ruleset_field_catalog();
-
     let mut enum_values: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut numeric_bounds: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
-
     for field in &catalog.fields {
-        match &field.control {
-            RulesetFieldControl::Select { options } => {
-                enum_values.insert(field.wire_key, options.iter().map(|o| o.value).collect());
-            }
-            RulesetFieldControl::Number { min, max, .. }
-            | RulesetFieldControl::NullableNumber { min, max, .. } => {
-                let mut bounds = Map::new();
-                bounds.insert("min".to_owned(), Value::from(*min));
-                bounds.insert("max".to_owned(), Value::from(*max));
-                numeric_bounds.insert(field.wire_key, bounds);
-            }
-            RulesetFieldControl::Boolean | RulesetFieldControl::PowerList => {}
+        if let RulesetFieldControl::Select { options } = &field.control {
+            enum_values.insert(field.wire_key, options.iter().map(|o| o.value).collect());
         }
     }
 
     let mut out = String::from(
         "// AUTO-GENERATED by `lablife-codegen` from `lablife-core`. DO NOT EDIT BY HAND.\n\
-         import type { RulesetFieldCatalog, RulesetFieldSpec, RulesetTunableDefaults } from './types';\n\n",
+         import type { RulesetFieldCatalog, RulesetFieldSpec, RulesetSpec } from './types';\n\n",
     );
     let _ = writeln!(
         out,
@@ -286,7 +229,7 @@ fn render_ruleset_field_catalog_ts() -> Result<String> {
         catalog.fields.iter().map(|f| (f.wire_key, f)).collect();
     let _ = writeln!(
         out,
-        "export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetTunableDefaults, RulesetFieldSpec>> = {};\n",
+        "export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetSpec, RulesetFieldSpec>> = {};\n",
         serde_json::to_string_pretty(&fields_by_key)?
     );
     let _ = writeln!(
@@ -296,12 +239,7 @@ fn render_ruleset_field_catalog_ts() -> Result<String> {
     );
     let _ = writeln!(
         out,
-        "export const RULESET_NUMERIC_BOUNDS = {} as const;\n",
-        serde_json::to_string_pretty(&numeric_bounds)?
-    );
-    let _ = writeln!(
-        out,
-        "export const CANONICAL_RULESET_DEFAULTS: Readonly<RulesetTunableDefaults> = {};\n",
+        "export const CANONICAL_RULESET_SPEC: Readonly<RulesetSpec> = {};\n",
         serde_json::to_string_pretty(&catalog.canonical_defaults)?
     );
     Ok(out)
@@ -311,10 +249,7 @@ fn write_or_check(path: &Path, expected: &str, check: bool) -> Result<bool> {
     if check {
         let actual = std::fs::read_to_string(path)
             .with_context(|| format!("missing generated contract file {}", path.display()))?;
-        if actual != expected {
-            return Ok(false);
-        }
-        return Ok(true);
+        return Ok(actual == expected);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -381,8 +316,7 @@ fn main() -> Result<()> {
     let mut drifted = Vec::new();
     for (filename, content) in outputs {
         let target = args.out.join(filename);
-        let ok = write_or_check(&target, content, args.check)?;
-        if !ok {
+        if !write_or_check(&target, content, args.check)? {
             drifted.push(target);
         }
     }
@@ -435,29 +369,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn axis_wire_patches_omit_clobbering_sanctuary_resets_and_default_know_how() {
+    fn axis_catalog_and_owned_keys_match_ruleset_spec_v4() {
         let rendered = render_axis_catalog_ts().expect("render axisCatalog.ts");
-        assert!(rendered.contains("reshuffle-discard"));
-        assert_eq!(
-            AxisId::KnowHowOverride.owned_wire_keys("default"),
-            &[] as &[&str]
-        );
-        assert_eq!(
-            AxisId::SanctuarySlot.owned_wire_keys("deviance"),
-            &["devianceMode"]
-        );
-        assert_eq!(
-            AxisId::SanctuarySlot.owned_wire_keys("know-how"),
-            &["devianceMode", "knowHowMode"]
-        );
-        assert_eq!(
-            AxisId::SanctuarySlot.owned_wire_keys("luck"),
-            &["devianceMode", "luckMode"]
-        );
-        assert_eq!(
-            AxisId::SanctuarySlot.owned_wire_keys("none"),
-            &["devianceMode"]
-        );
+        assert!(rendered.contains("card-only"));
+        assert!(rendered.contains("peek-and-swap"));
+        assert!(rendered.contains("discard-draw2-pick1"));
+        assert_eq!(AxisId::ALL.len(), 14);
+        assert_eq!(AxisId::SanctuarySlot.owned_spec_keys(), &["defense"]);
+        assert_eq!(AxisId::Luck.owned_spec_keys(), &["defense"]);
+        assert_eq!(AxisId::Philosophy.owned_spec_keys(), &["defense"]);
+        assert_eq!(AxisId::Stealth.owned_spec_keys(), &["stealth"]);
+        assert_eq!(AxisId::Charm.owned_spec_keys(), &["charm"]);
     }
 
     #[test]

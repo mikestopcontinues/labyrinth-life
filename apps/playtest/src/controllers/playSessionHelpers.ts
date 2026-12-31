@@ -1,23 +1,20 @@
+import { CANONICAL_RULESET_SPEC, type RulesetSpec } from '@lablife/contract';
 import {
   diffRulesetFromBase,
   getActingPlayerIndex,
   getDefaultTargetPoints,
-  ONLINE_RULESET_POLICY,
   POWER_NAMES,
   TILE_TYPES,
   type CardDef,
   type GameState,
-  type OnlinePolicyViolation,
   type PlayerConfig,
-  type RulesetConfig,
 } from '@lablife/engine';
 import * as v from 'valibot';
-import { PLAYTEST_CANONICAL_RULESET } from '../lockedRulesetAxes';
 import type { HistoryEntry } from '../playHelpers';
 import {
   buildPlayersFromSearch,
-  collectResolvedViolations,
   getPlayConfigKey,
+  resolvePresetById,
   resolveRulesetFromSearch,
   type AiSpeed,
   type PlaySearch,
@@ -25,7 +22,6 @@ import {
 import { isAlphaZeroDifficulty } from '../worker/protocol';
 
 export type PlayInteractionMode =
-  | { readonly kind: 'policy-blocked'; readonly violations: readonly OnlinePolicyViolation[] }
   | { readonly kind: 'config-loading' }
   | { readonly kind: 'replay'; readonly replayIndex: number }
   | { readonly kind: 'game-over' }
@@ -33,14 +29,10 @@ export type PlayInteractionMode =
   | { readonly kind: 'live-human' };
 
 export const derivePlayInteractionMode = (input: {
-  readonly policyViolations: readonly OnlinePolicyViolation[];
   readonly configLoading: boolean;
   readonly replayIndex: number | null;
   readonly state: GameState;
 }): PlayInteractionMode => {
-  if (input.policyViolations.length > 0) {
-    return { kind: 'policy-blocked', violations: input.policyViolations };
-  }
   if (input.configLoading) {
     return { kind: 'config-loading' };
   }
@@ -101,10 +93,8 @@ export const fetchOrStoreDeck = async (
 
 export interface ResolvedPlaySessionConfig {
   readonly seed: string;
-  readonly basePreset: RulesetConfig;
-  readonly ruleset: RulesetConfig;
-  readonly safeEngineRuleset: RulesetConfig;
-  readonly policyViolations: readonly OnlinePolicyViolation[];
+  readonly basePresetId: string;
+  readonly ruleset: RulesetSpec;
   readonly players: readonly PlayerConfig[];
   readonly targetPoints: number;
   readonly speed: AiSpeed;
@@ -116,21 +106,18 @@ export const resolvePlaySessionConfig = (
   search: PlaySearch,
   seed: string,
 ): ResolvedPlaySessionConfig => {
-  const resolved = resolveRulesetFromSearch(search, ONLINE_RULESET_POLICY);
+  const resolved = resolveRulesetFromSearch(search);
+  const preset = resolvePresetById(resolved.basePresetId);
   const players = buildPlayersFromSearch(search);
-  const targetPoints = search.target ?? getDefaultTargetPoints(players.length, resolved.ruleset);
+  const targetPoints =
+    search.target ?? getDefaultTargetPoints(players.length, preset.targetPointsByPlayerCount);
   const speed: AiSpeed = search.speed ?? 'normal';
   const goals = search.goals ?? true;
-  const policyViolations = collectResolvedViolations(resolved);
 
   return {
     seed,
-    basePreset: resolved.basePreset,
+    basePresetId: resolved.basePresetId,
     ruleset: resolved.ruleset,
-    safeEngineRuleset: resolved.coherenceValidation.ok
-      ? resolved.ruleset
-      : PLAYTEST_CANONICAL_RULESET,
-    policyViolations,
     players,
     targetPoints,
     speed,
@@ -144,15 +131,13 @@ export const resolvePlaySessionConfig = (
   };
 };
 
-export const formatActiveRulesSummary = (
-  ruleset: RulesetConfig,
-  basePreset: RulesetConfig,
-): string => {
-  const diffsFromCanonical = diffRulesetFromBase(ruleset, PLAYTEST_CANONICAL_RULESET);
-  if (diffsFromCanonical.length === 0) return 'Canonical rules';
-  const diffsFromBase = diffRulesetFromBase(ruleset, basePreset);
-  if (diffsFromBase.length === 0) return basePreset.name;
-  return `${basePreset.name} · ${diffsFromCanonical.length} custom`;
+export const formatActiveRulesSummary = (ruleset: RulesetSpec, basePresetId: string): string => {
+  const preset = resolvePresetById(basePresetId);
+  const diffsFromCanonical = diffRulesetFromBase(ruleset, CANONICAL_RULESET_SPEC);
+  if (diffsFromCanonical.length === 0) return 'Canonical v13 rules';
+  const diffsFromBase = diffRulesetFromBase(ruleset, preset.spec);
+  if (diffsFromBase.length === 0) return preset.name;
+  return `${preset.name} · ${diffsFromCanonical.length} custom`;
 };
 
 export const hasAlphaZeroSeat = (players: readonly PlayerConfig[]): boolean =>

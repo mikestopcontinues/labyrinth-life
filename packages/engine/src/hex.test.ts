@@ -90,7 +90,7 @@ describe('hex coordinate, edge, and pixel math', () => {
   });
 });
 
-describe('Infinite Play Mat rim loops across full18-loops, half9-loops, and six-loops', () => {
+describe('Infinite Play Mat rim loops across full18-loops and half9-loops', () => {
   test('returns null for all interior edges and all 6 corner-tip void exits', () => {
     const r = INFINITE_PLAYMAT_RADIUS;
     const cornerTips: readonly HexCoord[] = [
@@ -101,7 +101,7 @@ describe('Infinite Play Mat rim loops across full18-loops, half9-loops, and six-
       { q: r, r: -r },
       { q: -r, r: r },
     ];
-    for (const mode of ['full18-loops', 'half9-loops', 'six-loops'] as const) {
+    for (const mode of ['full18-loops', 'half9-loops'] as const) {
       // Interior hex (0, 0) never exits the rim
       for (const edge of ALL_EDGES) {
         expect(getPlaymatRimExit({ q: 0, r: 0 }, edge, r, mode)).toBeNull();
@@ -123,11 +123,10 @@ describe('Infinite Play Mat rim loops across full18-loops, half9-loops, and six-
     }
   });
 
-  test('produces exact symmetric loop counts across full18-loops (18), half9-loops (9), and six-loops (6)', () => {
+  test('produces exact symmetric loop counts across full18-loops (18) and half9-loops (9)', () => {
     const cases: readonly (readonly [PlaymatRimMode, number])[] = [
       ['full18-loops', 18],
       ['half9-loops', 9],
-      ['six-loops', 6],
     ];
 
     for (const [mode, expectedCount] of cases) {
@@ -160,16 +159,14 @@ describe('Infinite Play Mat rim loops across full18-loops, half9-loops, and six-
       }
     }
 
-    // Half9 and Six must both be strict subsets of Full18 outCoords
+    // Half9 must be a strict subset of Full18 outCoords
     const fullOutKeys = new Set(
       getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, 'full18-loops').loops.map((l) =>
         coordKey(l.outCoord),
       ),
     );
-    for (const subMode of ['half9-loops', 'six-loops'] as const) {
-      for (const loop of getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, subMode).loops) {
-        expect(fullOutKeys.has(coordKey(loop.outCoord))).toBe(true);
-      }
+    for (const loop of getPlaymatRimFeatures(INFINITE_PLAYMAT_RADIUS, 'half9-loops').loops) {
+      expect(fullOutKeys.has(coordKey(loop.outCoord))).toBe(true);
     }
   });
 });

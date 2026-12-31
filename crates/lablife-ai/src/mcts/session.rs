@@ -287,10 +287,8 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
     if a.phase != b.phase
         || a.turn != b.turn
         || a.active_player_index != b.active_player_index
-        || a.sudden_death != b.sudden_death
         || a.turn_moved != b.turn_moved
         || a.turn_played_card != b.turn_played_card
-        || a.turn_used_avatar != b.turn_used_avatar
         || a.pending_hand_trim != b.pending_hand_trim
         || a.bonus_move_steps != b.bonus_move_steps
         || a.turn_start_score != b.turn_start_score
@@ -301,20 +299,12 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
         || a.draw_pile.len() != b.draw_pile.len()
         || a.discard_pile.len() != b.discard_pile.len()
         || a.telemetry.reshuffles != b.telemetry.reshuffles
-        || a.telemetry.armageddons != b.telemetry.armageddons
         || a.telemetry.dead_ends != b.telemetry.dead_ends
         || a.telemetry.voids != b.telemetry.voids
         || a.players.len() != b.players.len()
-        || a.crossroads_cards != b.crossroads_cards
-        || a.market_cards != b.market_cards
-        || a.market_blind_streak != b.market_blind_streak
         || a.pending_chapter_pivots != b.pending_chapter_pivots
-        || a.is_twin_explorers != b.is_twin_explorers
         || a.turn_scored_coords != b.turn_scored_coords
-        || a.final_round_triggered != b.final_round_triggered
         || a.side_hustle_followup != b.side_hustle_followup
-        || a.paused_move != b.paused_move
-        || a.deferred_greed_depth != b.deferred_greed_depth
         || a.board != b.board
     {
         return false;
@@ -325,28 +315,35 @@ fn public_and_actor_state_eq(a: &GameState, b: &GameState, actor: PlayerId) -> b
             || pa.goal_card_id != pb.goal_card_id
             || pa.explorer != pb.explorer
             || pa.last_score_change_turn != pb.last_score_change_turn
-            || pa.avatar_ability != pb.avatar_ability
-            || pa.avatar_charges != pb.avatar_charges
-            || pa.ward_until_turn != pb.ward_until_turn
             || pa.sabotage_immune_until_turn != pb.sabotage_immune_until_turn
             || pa.perimeter_shield_coord != pb.perimeter_shield_coord
             || pa.perimeter_shield_until_turn != pb.perimeter_shield_until_turn
-            || pa.perimeter_protects_inhabitants != pb.perimeter_protects_inhabitants
+            || pa.shielded_card_id != pb.shielded_card_id
+            || pa.card_shield_until_turn != pb.card_shield_until_turn
             || pa.chapters_completed != pb.chapters_completed
             || pa.hand.len() != pb.hand.len()
+            || pa.hand_known_by != pb.hand_known_by
         {
             return false;
         }
-        if pa.id == actor && pa.hand != pb.hand {
-            return false;
+        if pa.id == actor {
+            if pa.hand != pb.hand {
+                return false;
+            }
+        } else {
+            for pos in 0..pa.hand.len() {
+                if pa.card_known_by(pos, actor) && pa.hand[pos] != pb.hand[pos] {
+                    return false;
+                }
+            }
         }
     }
     true
 }
 
 /// Root Determinization (ISMCTS): shuffles all cards hidden from `root_actor`
-/// (the draw pile + every opponent's hand) while preserving all public information
-/// (board, discard pile, all public Goal cards, scores, explorers, and `root_actor`'s own hand).
+/// (draw pile + *unknown* opponent hand cards) while preserving all public info,
+/// `root_actor`'s own hand, and opponent hand cards explicitly revealed to `root_actor`.
 pub fn determinize_hidden_info(
     state: &GameState,
     root_actor: PlayerId,
@@ -357,7 +354,11 @@ pub fn determinize_hidden_info(
     hidden_pool.extend_from_slice(&det.draw_pile);
     for p in &det.players {
         if p.id != root_actor {
-            hidden_pool.extend_from_slice(&p.hand);
+            for (pos, &cid) in p.hand.iter().enumerate() {
+                if !p.card_known_by(pos, root_actor) {
+                    hidden_pool.push(cid);
+                }
+            }
         }
     }
     shuffle_in_place(&mut hidden_pool, rng_state);
@@ -365,11 +366,12 @@ pub fn determinize_hidden_info(
     let mut cursor = 0usize;
     for p in &mut det.players {
         if p.id != root_actor {
-            let hlen = p.hand.len();
-            p.hand.clear();
-            p.hand
-                .extend_from_slice(&hidden_pool[cursor..cursor + hlen]);
-            cursor += hlen;
+            for pos in 0..p.hand.len() {
+                if !p.card_known_by(pos, root_actor) {
+                    p.hand[pos] = hidden_pool[cursor];
+                    cursor += 1;
+                }
+            }
         }
     }
     det.draw_pile.clear();
@@ -426,19 +428,11 @@ pub fn abs_to_ego(abs: &[f32; MAX_PLAYERS], actor_id: PlayerId, n: usize) -> [f3
 }
 
 #[inline]
-pub(super) fn actor_val_sum(is_twin: bool, value_sum: &[f32; MAX_PLAYERS], actor: usize) -> f32 {
-    if is_twin {
-        value_sum[actor] + value_sum[actor ^ 2]
-    } else {
-        value_sum[actor]
-    }
+pub(super) fn actor_val_sum(value_sum: &[f32; MAX_PLAYERS], actor: usize) -> f32 {
+    value_sum[actor]
 }
 
 #[inline]
-pub(super) fn ego_team_val(is_twin: bool, ego_v: &[f32; MAX_PLAYERS]) -> f32 {
-    if is_twin {
-        ego_v[0] + ego_v[2]
-    } else {
-        ego_v[0]
-    }
+pub(super) fn ego_team_val(ego_v: &[f32; MAX_PLAYERS]) -> f32 {
+    ego_v[0]
 }

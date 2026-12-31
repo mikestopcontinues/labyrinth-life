@@ -23,7 +23,7 @@ use gumbel::{
 };
 use lablife_nn::poll_ready_once;
 use lablife_rules::engine::get_acting_player_index;
-use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapMode, PlayerId};
+use lablife_rules::types::{GameAction, GamePhase, GameState, PlayerId};
 use session::{CachedTree, MctsNode, actor_val_sum, ego_team_val, ego_to_abs};
 use tree::{DecisionTransTable, RootSlotPlan, descend_and_eval_batch_async};
 
@@ -198,7 +198,7 @@ where
             if cn.visits > 0 {
                 let v = cn.visits as f32;
                 visits[i] = v;
-                q_sums[i] = actor_val_sum(r.state.is_twin_explorers, &cn.value_sum, actor_u);
+                q_sums[i] = actor_val_sum(&cn.value_sum, actor_u);
                 q_counts[i] = v;
             }
         }
@@ -341,18 +341,24 @@ where
     let total_sims = cfg.simulations();
     let temperature = cfg.temperature();
 
-    // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed),
+    // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed/Philosophy),
     // automatically split the simulation budget across >= 8 independent determinizations so
     // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
-    let is_blind_void_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
-        && (root_state.ruleset.goal_swap_mode != GoalSwapMode::Crossroads3
-            || root_state.crossroads_cards.is_empty());
+    let is_blind_void_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. });
     let is_blind_root = is_blind_void_root
-        || matches!(root_state.phase, GamePhase::DraftMarket { .. })
         || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
             let ps = root_state.card(played_card_id).powers;
             (ps.contains(&lablife_rules::types::Power::Luck)
-                && root_state.ruleset.luck_mode != lablife_rules::types::LuckMode::Sanctuary)
+                && root_state.ruleset.luck_mode().is_some())
+                || (ps.contains(&lablife_rules::types::Power::Philosophy)
+                    && matches!(
+                        root_state.ruleset.philosophy_mode(),
+                        Some(
+                            lablife_rules::types::PhilosophyMode::DiscardBlindTop
+                                | lablife_rules::types::PhilosophyMode::DiscardDraw2Pick1
+                                | lablife_rules::types::PhilosophyMode::DiscardDraw1Hand
+                        )
+                    ))
                 || ps.contains(&lablife_rules::types::Power::Greed)
         });
 
@@ -511,7 +517,6 @@ where
             &root_priors,
             &root_logits,
             &ego_v,
-            root_state.is_twin_explorers,
             n,
             temperature,
             rng_state,
@@ -523,7 +528,7 @@ where
             &agg_visits,
             &agg_q_sum,
             &agg_q_cnt,
-            ego_team_val(root_state.is_twin_explorers, &ego_v),
+            ego_team_val(&ego_v),
             prune_policy_target,
             temperature,
             rng_state,

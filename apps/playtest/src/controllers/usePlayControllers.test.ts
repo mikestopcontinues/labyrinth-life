@@ -1,10 +1,9 @@
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   createGame,
   PLAYER_COLORS,
   type GameAction,
   type GameState,
-  type OnlinePolicyViolation,
 } from '@lablife/engine';
 import type * as SolidRouter from '@solidjs/router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,29 +22,19 @@ type MockSearchState = {
   seed?: string;
   kit?: string;
   bd?: string;
-  to?: string;
-  pu?: string;
-  fh?: string;
-  hz?: string;
   hm?: string;
-  vr?: string;
+  fh?: string;
   gs?: string;
-  de?: string;
-  lk?: string;
-  cm?: string;
   ss?: string;
   sm?: string;
-  kh?: string;
-  ms?: string;
-  tp?: string;
-  mk?: string;
+  lk?: string;
+  ph?: string;
+  cm?: string;
+  st?: string;
+  ca?: string;
+  ch?: string;
   sh?: string;
   gr?: string;
-  cr?: string;
-  fa?: string;
-  ch?: string;
-  ll?: string;
-  rx?: string;
   players?: number;
   ai?: string;
   seats?: string;
@@ -111,7 +100,7 @@ function makeAiTurnState(): GameState {
       { name: 'Bot A', control: 'easy', color: PLAYER_COLORS[0]! },
       { name: 'You', control: 'human', color: PLAYER_COLORS[1]! },
     ],
-    ruleset: CANONICAL_ONLINE_RULESET,
+    ruleset: CANONICAL_RULESET,
   });
 }
 
@@ -122,34 +111,21 @@ function makeHumanTurnState(): GameState {
       { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
       { name: 'Bot A', control: 'easy', color: PLAYER_COLORS[1]! },
     ],
-    ruleset: CANONICAL_ONLINE_RULESET,
+    ruleset: CANONICAL_RULESET,
   });
 }
 
 describe('derivePlayInteractionMode', () => {
-  it('enforces strict precedence across all 6 interaction modes', () => {
+  it('enforces strict precedence across all 5 interaction modes', () => {
     const humanState = makeHumanTurnState();
     const aiState = makeAiTurnState();
     const gameOverState: GameState = {
       ...humanState,
       phase: { kind: 'game-over', winnerIds: [0], reason: 'Winner' },
     };
-    const violations: readonly OnlinePolicyViolation[] = [
-      { key: 'sabotageCooldownTurns', label: 'Sabotage cooldown', value: 2, reason: 'Disabled' },
-    ];
 
     expect(
       derivePlayInteractionMode({
-        policyViolations: violations,
-        configLoading: true,
-        replayIndex: 0,
-        state: gameOverState,
-      }),
-    ).toEqual({ kind: 'policy-blocked', violations });
-
-    expect(
-      derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: true,
         replayIndex: 0,
         state: humanState,
@@ -158,7 +134,6 @@ describe('derivePlayInteractionMode', () => {
 
     expect(
       derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: false,
         replayIndex: 3,
         state: humanState,
@@ -167,7 +142,6 @@ describe('derivePlayInteractionMode', () => {
 
     expect(
       derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: false,
         replayIndex: null,
         state: gameOverState,
@@ -176,7 +150,6 @@ describe('derivePlayInteractionMode', () => {
 
     expect(
       derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: false,
         replayIndex: null,
         state: aiState,
@@ -185,7 +158,6 @@ describe('derivePlayInteractionMode', () => {
 
     expect(
       derivePlayInteractionMode({
-        policyViolations: [],
         configLoading: false,
         replayIndex: null,
         state: humanState,
@@ -252,13 +224,11 @@ describe('useAiTurnScheduler explicit state machine', () => {
       expect(scheduler.aiThinking()).toBe(true);
       const firstCall = pendingAiCalls[0]!;
 
-      // Rapid modal open -> immediately aborts first call AND clears aiThinking synchronously
       setPausedByModal(true);
       flush();
       expect(firstCall.signal?.aborted).toBe(true);
       expect(scheduler.aiThinking()).toBe(false);
 
-      // Rapid modal close BEFORE awaiting microtasks -> schedules cleanly without stalling!
       setPausedByModal(false);
       flush();
       vi.advanceTimersByTime(50);
@@ -267,13 +237,11 @@ describe('useAiTurnScheduler explicit state machine', () => {
       expect(scheduler.aiThinking()).toBe(true);
       const secondCall = pendingAiCalls[1]!;
 
-      // Rapid replay toggle -> aborts second call & clears thinking
       setMode({ kind: 'replay', replayIndex: 0 });
       flush();
       expect(secondCall.signal?.aborted).toBe(true);
       expect(scheduler.aiThinking()).toBe(false);
 
-      // Exit replay -> schedules 3rd call cleanly
       setMode({ kind: 'live-ai' });
       flush();
       vi.advanceTimersByTime(50);
@@ -282,7 +250,6 @@ describe('useAiTurnScheduler explicit state machine', () => {
       expect(scheduler.aiThinking()).toBe(true);
       const thirdCall = pendingAiCalls[2]!;
 
-      // Pause then unpause -> aborts 3rd call and schedules 4th call cleanly
       setSpeed('paused');
       flush();
       expect(thirdCall.signal?.aborted).toBe(true);
@@ -295,7 +262,6 @@ describe('useAiTurnScheduler explicit state machine', () => {
       expect(pendingAiCalls).toHaveLength(4);
       expect(scheduler.aiThinking()).toBe(true);
 
-      // Resolve 4th call -> dispatches action once and clears aiThinking
       const fourthCall = pendingAiCalls[3]!;
       fourthCall.resolve({
         action: { type: 'setup-goal', cardId: initial.players[0]!.hand[0]! },
@@ -353,8 +319,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       flush();
       expect(session.interactionMode()).toEqual({ kind: 'live-human' });
 
-      // Rapid synchronous double-dispatch WITHOUT flushing SolidJS 2 microtasks between calls:
-      // Player 0 picks goal -> Player 1 picks goal in the same tick!
       const p0Card = session.getLatestState().players[0]!.hand[0]!;
       const afterP0 = session.dispatch({ type: 'setup-goal', cardId: p0Card });
       expect(afterP0).not.toBeNull();
@@ -366,14 +330,12 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(afterP1?.phase).toEqual({ kind: 'setup-place', playerIndex: 0 });
 
       flush();
-      // History must contain two distinct monotonic snapshots (actionCount 0 then 1), never duplicated!
       expect(session.history()).toHaveLength(2);
       expect(session.history()[0]?.actionCount).toBe(0);
       expect(session.history()[1]?.actionCount).toBe(1);
       expect(session.history()[0]?.state.phase).toEqual({ kind: 'setup-goal', playerIndex: 0 });
       expect(session.history()[1]?.state.phase).toEqual({ kind: 'setup-goal', playerIndex: 1 });
 
-      // Entering replay mode blocks dispatch & dispatchSequence synchronously!
       session.setReplayIndex(0);
       expect(session.dispatch({ type: 'step-move' })).toBeNull();
       expect(session.dispatchSequence([{ type: 'step-move' }])).toBeNull();
@@ -383,7 +345,7 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
     }
   });
 
-  it('blocks dispatch & dispatchSequence when policy-blocked and defers prevSession.dispose() on config swap', async () => {
+  it('defers prevSession.dispose() on config swap while entering config-loading', async () => {
     vi.stubGlobal('window', {
       localStorage: {
         getItem: () => null,
@@ -404,10 +366,9 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
 
     const { session, setSearchState, dispose } = createRoot((d) => {
       const [searchState, setSearch] = createSignal<MockSearchState>({
-        seed: 'policy-blocked-seed',
+        seed: 'initial-seed',
         players: 2,
         seats: 'human,human',
-        rx: 'sabotageCooldownTurns:2',
       });
       mockSearchGetter = searchState;
       mockSetSearch = (patch) => setSearch((prev) => ({ ...prev, ...patch }));
@@ -423,14 +384,8 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
 
     try {
       flush();
-      expect(session.interactionMode().kind).toBe('policy-blocked');
-      expect(session.legalActions()).toEqual([]);
+      expect(session.interactionMode()).toEqual({ kind: 'live-human' });
 
-      const handCard = session.getLatestState().players[0]!.hand[0]!;
-      expect(session.dispatch({ type: 'setup-goal', cardId: handCard })).toBeNull();
-      expect(session.dispatchSequence([{ type: 'setup-goal', cardId: handCard }])).toBeNull();
-
-      // Switch to canonical rules -> enters configLoading until fetch resolves, then swaps sessions
       const prevSession = session.gameSession();
       const disposeSpy = vi.spyOn(prevSession, 'dispose');
 
@@ -438,18 +393,16 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
         seed: 'canonical-swap-seed',
         players: 2,
         seats: 'human,human',
-        rx: undefined,
+        bd: 'pm18',
       });
       flush();
 
-      // Resolve deck fetch with 404 (falls back to deterministic local WASM deck)
       expect(resolveDeckFetch).not.toBeNull();
       resolveDeckFetch!(new Response(null, { status: 404 }));
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
 
-      // SolidJS 2 commits the new session before the queued microtask disposes prevSession
       flush();
       expect(session.gameSession()).not.toBe(prevSession);
       expect(session.interactionMode()).toEqual({ kind: 'live-human' });
@@ -479,13 +432,13 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
 
     const onCancelAi = vi.fn();
     const { session, dispose } = createRoot((d) => {
-      const [searchState, setSearch] = createSignal<MockSearchState>({
+      const [searchState, setSearchState] = createSignal<MockSearchState>({
         seed: 'session-ops-seed',
         players: 2,
         seats: 'human,human',
       });
       mockSearchGetter = searchState;
-      mockSetSearch = (patch) => setSearch((prev) => ({ ...prev, ...patch }));
+      mockSetSearch = (patch) => setSearchState((prev) => ({ ...prev, ...patch }));
 
       const s = usePlaySession({
         onCancelAi,
@@ -503,11 +456,9 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(session.cardFaceOverrides()).toBeDefined();
       expect(session.isHumanTurn()).toBe(true);
 
-      // Empty dispatchSequence returns current state without mutating history
       const beforeState = session.getLatestState();
       expect(session.dispatchSequence([])).toBe(beforeState);
 
-      // Valid sequence of two setup-goal actions advances both players atomically
       const p0Goal = beforeState.players[0]!.hand[0]!;
       const p1Goal = beforeState.players[1]!.hand[0]!;
       const seqResult = session.dispatchSequence([
@@ -518,7 +469,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       flush();
       expect(session.history()).toHaveLength(2);
 
-      // Sequence where second action is illegal rolls back cleanly to pre-sequence actionCount
       const legalSetupPlace = session.legalActions()[0]!;
       const failedSeq = session.dispatchSequence([
         legalSetupPlace,
@@ -529,7 +479,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(session.errorMsg()).toBeTruthy();
       expect(session.history()).toHaveLength(2);
 
-      // Scrub into replay mode, inspect displayedState, then branch from replay index 0
       session.setReplayIndex(0);
       flush();
       expect(session.isReplayMode()).toBe(true);
@@ -540,7 +489,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(session.history()).toHaveLength(0);
       expect(session.getLatestState().phase).toEqual({ kind: 'setup-goal', playerIndex: 0 });
 
-      // Apply 1 move then undo back to 0
       session.dispatch({ type: 'setup-goal', cardId: p0Goal });
       flush();
       expect(session.history()).toHaveLength(1);
@@ -549,7 +497,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(session.history()).toHaveLength(0);
       expect(onCancelAi).toHaveBeenCalled();
 
-      // Speed, goal highlight toggles, replay save, and navigation triggers
       session.changeAiSpeed('fast');
       session.changeAiSpeed('normal');
       session.persistPausedSpeed();
@@ -560,7 +507,6 @@ describe('usePlaySession batching soundness and PlayInteractionMode guards', () 
       expect(session.savedReplayId()).toBe('rpl-saved-123');
 
       session.handlePlayAgain();
-      session.handleResetToCanonical();
     } finally {
       dispose();
     }

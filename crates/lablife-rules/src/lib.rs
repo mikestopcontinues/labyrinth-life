@@ -14,17 +14,18 @@ pub mod types;
 pub use session::{GameEvent, GameSession, TurnDelta, synthesize_turn_events};
 
 pub use lablife_core::{
-    CardId, DeckCard, DeckGenerationConfig, DeckSpec, EdgeIdx, GeneratedDeck, Portal, PowerId,
-    RoleCandidate, TileLoop, TileType, allowed_tile_loops, card_tile_value, generate_deck,
-    hash_seed, next_rng, shuffle_with_rng,
+    ALLOW_NEGATIVE_SCORES, BoardTopology, CardId, ChaptersMode, CharmMode, CommandMode,
+    DEAD_END_PENALTY, DeckCard, DeckGenerationConfig, DeckSpec, DefenseSlot, EdgeIdx, FreshHexMode,
+    GeneratedDeck, GoalSwapMode, HazardMoveMode, INITIAL_HAND_SIZE, LuckMode, MATCH_POINTS,
+    MISMATCH_POINTS, PhilosophyMode, Portal, PowerId, RULESET_SCHEMA_VERSION, RoleCandidate,
+    RulesetError, RulesetSpec, STEPS_PER_MOVE, SanctuaryScope, SideHustleMode, StealthMode,
+    TileLoop, TileType, TurnOrderChoice, VOID_PENALTY, allowed_tile_loops, card_tile_value,
+    generate_deck, hash_seed, next_rng, shuffle_with_rng,
 };
 pub use types::{
-    ActiveMoveContext, AfterMove, BoardMap, CardDef, ChaptersMode, CommandMode, ConnectivityMode,
-    CreativityMode, DeadlockMode, DeckExhaustionMode, DevianceMode, EngineError, ExhaustionChoice,
-    ExhaustionResume, ExplorerState, Facing, FaithMode, FreshHexMode, GameAction, GameOverReason,
-    GamePhase, GameState, GameTelemetry, GoalSwapMode, HazardMoveMode, HexCoord, KnowHowMode,
-    LuckMode, MarketMode, OverdriveMode, PendingPowerContext, PlacedCard, PlacementOverflowMode,
-    PlayerId, PlayerState, PlaymatRimMode, Power, PowerChainMode, PowerSourceKey, PowerSpec,
-    RulesetConfig, STEPS_PER_MOVE, SanctuaryMode, SideHustleMode, StealthScoring, TilePos,
-    TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, default_canonical_deck, resolve_deck_cards,
+    ActiveMoveContext, AfterMove, BoardMap, CardDef, EngineError, ExplorerState, Facing,
+    GameAction, GameOverReason, GamePhase, GameState, GameTelemetry, GoalPickResume,
+    GoalSwapResume, HexCoord, PendingPowerContext, PlacedCard, PlayerId, PlayerState,
+    PlaymatRimMode, PlaymatSpec, Power, PowerSourceKey, SanctuaryTarget, SideHustleChainState,
+    TilePos, TurnResume, default_canonical_deck, resolve_deck_cards,
 };

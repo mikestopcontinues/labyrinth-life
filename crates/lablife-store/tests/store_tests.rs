@@ -6,8 +6,8 @@ use lablife_store::io::{
     unique_sibling_tmp_path, wal_checkpoint_truncate, write_json_atomic,
 };
 use lablife_store::mp::{
-    IN_CLAUSE_CHUNK_SIZE, SqliteConfigRow, SqliteSurrogateRow, SqliteTargetCurveRow,
-    SweepSqliteReader, SweepSqliteWriter,
+    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, SqliteConfigRow,
+    SqliteSurrogateRow, SqliteTargetCurveRow, SweepSqliteReader, SweepSqliteWriter,
 };
 use lablife_store::solo::{
     SoloAblationRow, SoloConfigRow, SoloEvalRow, SoloScoreRow, SoloSqliteReader, SoloSqliteWriter,
@@ -29,16 +29,19 @@ fn sample_config(key: &str, avg_n: i32, joint: f64) -> SqliteConfigRow {
         id: key.to_owned(),
         label: format!("Label {key}"),
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
-        hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "none".to_owned(),
-        sanctuary_mode: "none".to_owned(),
-        know_how_override: "canonical".to_owned(),
-        command: "canonical".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        hazard_move: "stop".to_owned(),
+        fresh_hex: "off".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw3-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "on".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -1099,4 +1102,186 @@ async fn solo_upsert_cell_atomic_commits_all_rows_and_rolls_back_on_error() {
     assert_eq!(ds.ablations.len(), 1);
     assert_eq!(ds.ablations[0].ablation_config_id, "cfg-hunt-abl");
     assert_eq!(ds.ablations[0].policy_jsd, ablations[0].policy_jsd);
+}
+
+#[tokio::test]
+async fn mp_v4_strict_schema_fails_closed_on_legacy_dbs_and_roundtrips_14_axes() {
+    use sqlx::Row;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let dir = test_temp_dir("mp-v4-strict");
+    let v4_path = dir.path().join("mp-v4.sqlite");
+    let mut writer = SweepSqliteWriter::open(&v4_path).await.expect("open v4 db");
+
+    for table in [
+        "meta",
+        "runs",
+        "configs",
+        "surrogate_models",
+        "target_curves",
+    ] {
+        let ddl: String =
+            sqlx::query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(writer.pool())
+                .await
+                .expect("table ddl")
+                .try_get(0)
+                .expect("decode ddl");
+        assert!(
+            ddl.to_uppercase().contains("STRICT"),
+            "{table} must be STRICT: {ddl}"
+        );
+    }
+
+    // Attempt to overwrite meta.schemaVersion with wrong value must fail before bumping seq.
+    let bad_meta = [(MP_SWEEP_SCHEMA_META_KEY, "3".to_owned())];
+    assert!(
+        writer
+            .publish_snapshot(&bad_meta, &[], &[], &[], false)
+            .await
+            .is_err()
+    );
+    assert_eq!(writer.publish_seq(), 0);
+
+    let cfg = sample_config("v13-k0", 24, 88.5);
+    writer
+        .publish_snapshot(&[], &[cfg], &[], &[], false)
+        .await
+        .expect("publish v4 row");
+    writer.close(true).await;
+
+    let ro = SweepSqliteReader::open_read_only(&v4_path)
+        .await
+        .expect("open v4 ro");
+    let mut conn = ro.acquire().await.expect("acquire");
+    let meta = SweepSqliteReader::read_meta(&mut conn).await.expect("meta");
+    assert_eq!(
+        meta.get(MP_SWEEP_SCHEMA_META_KEY),
+        Some(&MP_SWEEP_SCHEMA_VERSION.to_string())
+    );
+    let cols: Vec<String> = sqlx::query("PRAGMA table_info(configs)")
+        .fetch_all(&mut *conn)
+        .await
+        .expect("pragma table_info")
+        .into_iter()
+        .map(|r| r.try_get::<String, _>("name").expect("col name"))
+        .collect();
+    for expected_col in [
+        "board",
+        "hazard_move",
+        "fresh_hex",
+        "goal_swap",
+        "sanctuary_slot",
+        "sanctuary_mode",
+        "luck",
+        "philosophy_mode",
+        "command",
+        "stealth_mode",
+        "charm_mode",
+        "chapters_mode",
+        "side_hustle_mode",
+        "greed_reinvention",
+    ] {
+        assert!(
+            cols.iter().any(|c| c == expected_col),
+            "missing v4 column {expected_col}"
+        );
+    }
+    let stored_phil: String =
+        sqlx::query_scalar("SELECT philosophy_mode FROM configs WHERE key = 'v13-k0'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("select philosophy_mode");
+    assert_eq!(stored_phil, "discard-blind-top");
+    drop(conn);
+    ro.close().await;
+
+    // 1. Legacy v12-style DB (no schemaVersion meta, old v3 columns) must fail closed on BOTH open paths.
+    let legacy_path = dir.path().join("legacy-v12.sqlite");
+    let legacy_rw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&legacy_path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("create legacy");
+    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")
+        .execute(&legacy_rw)
+        .await
+        .expect("legacy meta");
+    sqlx::query("CREATE TABLE configs (key TEXT PRIMARY KEY, turn_order TEXT NOT NULL) STRICT")
+        .execute(&legacy_rw)
+        .await
+        .expect("legacy configs");
+    sqlx::query("INSERT INTO meta VALUES ('publishSeq', '42')")
+        .execute(&legacy_rw)
+        .await
+        .expect("legacy seq");
+    legacy_rw.close().await;
+
+    assert!(SweepSqliteWriter::open(&legacy_path).await.is_err());
+    assert!(
+        SweepSqliteReader::open_read_only(&legacy_path)
+            .await
+            .is_err()
+    );
+
+    // 2. DB stamped schemaVersion = 3 must fail closed on BOTH open paths.
+    let v3_path = dir.path().join("wrong-version.sqlite");
+    let v3_rw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&v3_path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("create v3");
+    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")
+        .execute(&v3_rw)
+        .await
+        .expect("v3 meta");
+    sqlx::query("INSERT INTO meta VALUES ('schemaVersion', '3')")
+        .execute(&v3_rw)
+        .await
+        .expect("v3 stamp");
+    v3_rw.close().await;
+
+    assert!(SweepSqliteWriter::open(&v3_path).await.is_err());
+    assert!(SweepSqliteReader::open_read_only(&v3_path).await.is_err());
+
+    // 3. Spoofed schemaVersion = 4 over legacy columns must fail closed.
+    let spoof_path = dir.path().join("spoofed-v4.sqlite");
+    let spoof_rw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&spoof_path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("create spoof");
+    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")
+        .execute(&spoof_rw)
+        .await
+        .expect("spoof meta");
+    sqlx::query("INSERT INTO meta VALUES ('schemaVersion', '4')")
+        .execute(&spoof_rw)
+        .await
+        .expect("spoof stamp");
+    sqlx::query("CREATE TABLE configs (key TEXT PRIMARY KEY, board TEXT NOT NULL) STRICT")
+        .execute(&spoof_rw)
+        .await
+        .expect("spoof configs");
+    spoof_rw.close().await;
+
+    assert!(SweepSqliteWriter::open(&spoof_path).await.is_err());
+    assert!(
+        SweepSqliteReader::open_read_only(&spoof_path)
+            .await
+            .is_err()
+    );
 }

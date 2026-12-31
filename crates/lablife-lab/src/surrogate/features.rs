@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashSet};
 /// Canonical per-player-count center targets `[0, 0, 24, 20, 18, 16, 15]` for cell-specific `z_p`.
 pub const CANON_TARGET_BY_P: [f64; 7] = [0.0, 0.0, 24.0, 20.0, 18.0, 16.0, 15.0];
 
-/// Precomputed target-independent rule features for a ruleset `ax`, enabling ultra-fast
-/// 21-target curve evaluation across `target_min..=target_max` with zero redundant string matching.
+/// Precomputed target-independent rule features for a ruleset `ax`, enabling fast target curve
+/// evaluation across `target_min..=target_max` with zero redundant string matching.
 #[derive(Debug, Clone)]
 pub struct RuleBaseFeatures {
     /// Nonzero rule main-effect & Rule×Rule interaction column indices (all with value `1.0`).
@@ -26,7 +26,7 @@ pub struct RuleBaseFeatures {
 
 #[must_use]
 pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &RulesetAxes) -> RuleBaseFeatures {
-    let mut static_ones = Vec::with_capacity(28);
+    let mut static_ones = Vec::with_capacity(24);
     static_ones.push(0u16);
     let mut col = 1usize;
 
@@ -41,28 +41,18 @@ pub fn precompute_rule_base(spec: &FeaturePlanSpec, ax: &RulesetAxes) -> RuleBas
     let sk_key = n.sk_key();
 
     push_one_hot(&spec.boards, n.board);
-    push_one_hot(&spec.turns, n.turn_order);
-    push_one_hot(&spec.hazards, n.hazards);
-    push_one_hot(&spec.voids, n.void_rule);
     push_one_hot(&spec.hmoves, n.hazard_move);
-    push_one_hot(&spec.lucks, n.luck);
-    push_one_hot(&spec.sks, &sk_key);
-    push_one_hot(&spec.cmds, n.command);
-    push_one_hot(&spec.decks, n.deck_exhaustion);
-    push_one_hot(&spec.ladders, "");
-    push_one_hot(&spec.move_steps, n.move_steps);
-    push_one_hot(&spec.power_uses, n.power_use);
     push_one_hot(&spec.fresh_hexes, n.fresh_hex);
     push_one_hot(&spec.goal_swaps, n.goal_swap);
-    push_one_hot(&spec.market_modes, n.market_mode);
+    push_one_hot(&spec.lucks, n.luck);
+    push_one_hot(&spec.philosophies, n.philosophy_mode);
+    push_one_hot(&spec.sks, &sk_key);
+    push_one_hot(&spec.cmds, n.command);
+    push_one_hot(&spec.stealth_modes, n.stealth_mode);
+    push_one_hot(&spec.charm_modes, n.charm_mode);
     push_one_hot(&spec.chapters_modes, n.chapters_mode);
     push_one_hot(&spec.side_hustle_modes, n.side_hustle_mode);
     push_one_hot(&spec.greed_reinventions, n.greed_reinvention);
-    push_one_hot(&spec.last_lap_finales, n.last_lap_finale);
-    push_one_hot(&spec.mid_stride_plays, n.mid_stride_play);
-    push_one_hot(&spec.creativity_modes, n.creativity_mode);
-    push_one_hot(&spec.faith_modes, n.faith_mode);
-    push_one_hot(&spec.two_player_modes, n.two_player_mode);
 
     let z_col = col as u16;
     if spec.use_cont_target {
@@ -155,8 +145,7 @@ pub fn eval_feature_sparse_from_base(
     SparseRow { idx, val }
 }
 
-/// Evaluates `FeaturePlanSpec` v2 features for ANY cell `(ax, players, target_p)` using bounded
-/// Gaussian RBF knots + clamped linear `z_p` + Rule×`z_p` slope interactions.
+/// Evaluates `FeaturePlanSpec` v2 features for ANY cell `(ax, players, target_p)`.
 #[must_use]
 pub fn eval_feature_sparse_for_cell(
     spec: &FeaturePlanSpec,
@@ -168,8 +157,7 @@ pub fn eval_feature_sparse_for_cell(
     eval_feature_sparse_from_base(spec, &base, players, target_p)
 }
 
-/// Evaluates 4-player-count (`2P..=5P`) averaged `FeaturePlanSpec` v2 features for a ruleset
-/// at `targets_by_p` (used for `players = 0` Audience ridge surrogates and config-level D-optimal leverage).
+/// Evaluates 4-player-count (`2P..=5P`) averaged `FeaturePlanSpec` v2 features for a ruleset.
 #[must_use]
 pub fn eval_feature_sparse_avg(
     spec: &FeaturePlanSpec,
@@ -251,27 +239,18 @@ pub fn build_feature_plan_spec(
 
     let main_end = 1
         + d.boards.len()
-        + d.turns.len()
-        + d.hazards.len()
-        + d.voids.len()
         + d.hmoves.len()
-        + d.lucks.len()
-        + d.sks.len()
-        + d.cmds.len()
-        + d.decks.len()
-        + d.move_steps.len()
-        + d.power_uses.len()
         + d.fresh_hexes.len()
         + d.goal_swaps.len()
-        + d.market_modes.len()
+        + d.lucks.len()
+        + d.philosophies.len()
+        + d.sks.len()
+        + d.cmds.len()
+        + d.stealth_modes.len()
+        + d.charm_modes.len()
         + d.chapters_modes.len()
         + d.side_hustle_modes.len()
         + d.greed_reinventions.len()
-        + d.last_lap_finales.len()
-        + d.mid_stride_plays.len()
-        + d.creativity_modes.len()
-        + d.faith_modes.len()
-        + d.two_player_modes.len()
         + usize::from(use_cont_target)
         + target_rbf_knots.len();
 
@@ -286,22 +265,19 @@ pub fn build_feature_plan_spec(
             }
         };
         push_slopes("board", d.boards);
-        push_slopes("turn_order", d.turns);
-        push_slopes("move_steps", d.move_steps);
-        push_slopes("hazards", &d.hazards[..d.hazards.len().min(4)]);
         push_slopes("hazard_move", d.hmoves);
+        push_slopes("fresh_hex", d.fresh_hexes);
         push_slopes("luck", d.lucks);
-        push_slopes("deck_exhaustion", d.decks);
+        push_slopes("philosophy_mode", d.philosophies);
+        push_slopes("command", d.cmds);
+        push_slopes("stealth_mode", d.stealth_modes);
+        push_slopes("charm_mode", d.charm_modes);
         push_slopes("chapters_mode", d.chapters_modes);
-        push_slopes("mid_stride_play", d.mid_stride_plays);
         push_slopes("side_hustle_mode", d.side_hustle_modes);
-        push_slopes("market_mode", d.market_modes);
-        push_slopes("last_lap_finale", d.last_lap_finales);
-        push_slopes("two_player_mode", d.two_player_modes);
+        push_slopes("greed_reinvention", d.greed_reinventions);
     }
 
-    // Cap total dim <= 300 (fits u16 indices cleanly; keeps 300x300 Cholesky sub-millisecond
-    // while giving full coverage for Wave-A/B Priority-0 + physical interactions).
+    // Cap total dim <= 300 (fits u16 indices cleanly; keeps Cholesky sub-millisecond).
     let max_inter = 300usize.saturating_sub(main_end + target_slope_interactions.len());
     let mut interactions = Vec::with_capacity(max_inter);
     let mut seen_inter: HashSet<(&'static str, String, &'static str, String)> = HashSet::new();
@@ -324,110 +300,81 @@ pub fn build_feature_plan_spec(
         }
     };
 
-    // Priority 0: Wave-A/B structural synergy pairs
-    for mkt in d.market_modes {
-        for ch in d.chapters_modes {
-            push_inter("market_mode", mkt, "chapters_mode", ch);
-        }
-        for cr in d.creativity_modes {
-            push_inter("market_mode", mkt, "creativity_mode", cr);
-        }
-        for gs in d.goal_swaps {
-            push_inter("market_mode", mkt, "goal_swap", gs);
-        }
-    }
-    for mid in d.mid_stride_plays {
+    // Priority 0: Core structural synergy pairs across the 14 v13 axes.
+    for b in d.boards {
         for hm in d.hmoves {
-            push_inter("mid_stride_play", mid, "hazard_move", hm);
+            push_inter("board", b, "hazard_move", hm);
         }
-        for tr in d.turns {
-            push_inter("mid_stride_play", mid, "turn_order", tr);
+        for st in d.stealth_modes {
+            push_inter("board", b, "stealth_mode", st);
+        }
+        for fh in d.fresh_hexes {
+            push_inter("board", b, "fresh_hex", fh);
         }
     }
     for sl in d.slots {
         for sh in d.side_hustle_modes {
             push_inter("sanctuary_slot", sl, "side_hustle_mode", sh);
         }
+        for cmd in d.cmds {
+            push_inter("sanctuary_slot", sl, "command", cmd);
+        }
+        for ca in d.charm_modes {
+            push_inter("sanctuary_slot", sl, "charm_mode", ca);
+        }
     }
     for ch in d.chapters_modes {
         for gs in d.goal_swaps {
             push_inter("chapters_mode", ch, "goal_swap", gs);
         }
-        for ll in d.last_lap_finales {
-            push_inter("chapters_mode", ch, "last_lap_finale", ll);
+        for ph in d.philosophies {
+            push_inter("chapters_mode", ch, "philosophy_mode", ph);
         }
         for gr in d.greed_reinventions {
             push_inter("chapters_mode", ch, "greed_reinvention", gr);
         }
     }
-    for tp in d.two_player_modes {
-        for b in d.boards {
-            push_inter("two_player_mode", tp, "board", b);
+    for ph in d.philosophies {
+        for gs in d.goal_swaps {
+            push_inter("philosophy_mode", ph, "goal_swap", gs);
         }
-        for mkt in d.market_modes {
-            push_inter("two_player_mode", tp, "market_mode", mkt);
+        for gr in d.greed_reinventions {
+            push_inter("philosophy_mode", ph, "greed_reinvention", gr);
+        }
+    }
+    for cmd in d.cmds {
+        for ca in d.charm_modes {
+            push_inter("command", cmd, "charm_mode", ca);
+        }
+        for hm in d.hmoves {
+            push_inter("command", cmd, "hazard_move", hm);
         }
     }
 
-    // Priority 1: Core physical pacing/friction interactions
-    for b in d.boards {
-        for ms in d.move_steps {
-            push_inter("board", b, "move_steps", ms);
-        }
-        for tr in d.turns {
-            push_inter("board", b, "turn_order", tr);
-        }
-    }
-    for tr in d.turns {
-        for hz in d.hazards.iter().take(6) {
-            push_inter("turn_order", tr, "hazards", hz);
-        }
-        for hm in d.hmoves {
-            push_inter("turn_order", tr, "hazard_move", hm);
-        }
-        for vr in d.voids {
-            push_inter("turn_order", tr, "void_rule", vr);
-        }
-    }
-    for hz in d.hazards.iter().take(6) {
-        for vr in d.voids {
-            push_inter("hazards", hz, "void_rule", vr);
-        }
-        for hm in d.hmoves {
-            push_inter("hazards", hz, "hazard_move", hm);
-        }
-    }
-
-    // Priority 2: Cross-group interactions
+    // Priority 1: Remaining cross-axis pairs up to dim cap.
     let mut group_a: Vec<(&'static str, &str)> = Vec::new();
-    for v in d.voids {
-        group_a.push(("void_rule", v.as_str()));
-    }
     for v in d.hmoves {
         group_a.push(("hazard_move", v.as_str()));
-    }
-    for v in d.turns {
-        group_a.push(("turn_order", v.as_str()));
-    }
-    for v in d.hazards.iter().take(4) {
-        group_a.push(("hazards", v.as_str()));
     }
     for v in d.boards {
         group_a.push(("board", v.as_str()));
     }
-    for v in d.market_modes {
-        group_a.push(("market_mode", v.as_str()));
-    }
     for v in d.chapters_modes {
         group_a.push(("chapters_mode", v.as_str()));
+    }
+    for v in d.slots {
+        group_a.push(("sanctuary_slot", v.as_str()));
+    }
+    for v in d.cmds {
+        group_a.push(("command", v.as_str()));
     }
 
     let mut group_b: Vec<(&'static str, &str)> = Vec::new();
     for v in d.lucks {
         group_b.push(("luck", v.as_str()));
     }
-    for v in d.power_uses {
-        group_b.push(("power_use", v.as_str()));
+    for v in d.philosophies {
+        group_b.push(("philosophy_mode", v.as_str()));
     }
     for v in d.fresh_hexes {
         group_b.push(("fresh_hex", v.as_str()));
@@ -435,20 +382,17 @@ pub fn build_feature_plan_spec(
     for v in d.goal_swaps {
         group_b.push(("goal_swap", v.as_str()));
     }
-    for v in d.slots {
-        group_b.push(("sanctuary_slot", v.as_str()));
+    for v in d.stealth_modes {
+        group_b.push(("stealth_mode", v.as_str()));
     }
-    for v in d.cmds {
-        group_b.push(("command", v.as_str()));
+    for v in d.charm_modes {
+        group_b.push(("charm_mode", v.as_str()));
     }
     for v in d.side_hustle_modes {
         group_b.push(("side_hustle_mode", v.as_str()));
     }
-    for v in d.mid_stride_plays {
-        group_b.push(("mid_stride_play", v.as_str()));
-    }
-    for v in d.last_lap_finales {
-        group_b.push(("last_lap_finale", v.as_str()));
+    for v in d.greed_reinventions {
+        group_b.push(("greed_reinvention", v.as_str()));
     }
 
     for &(aa, av) in &group_a {
@@ -462,28 +406,18 @@ pub fn build_feature_plan_spec(
         dim: main_end + interactions.len() + target_slope_interactions.len(),
         main_end,
         boards: d.boards.to_vec(),
-        turns: d.turns.to_vec(),
-        hazards: d.hazards.to_vec(),
-        voids: d.voids.to_vec(),
         hmoves: d.hmoves.to_vec(),
-        lucks: d.lucks.to_vec(),
-        sks: d.sks.to_vec(),
-        cmds: d.cmds.to_vec(),
-        decks: d.decks.to_vec(),
-        ladders: Vec::new(),
-        move_steps: d.move_steps.to_vec(),
-        power_uses: d.power_uses.to_vec(),
         fresh_hexes: d.fresh_hexes.to_vec(),
         goal_swaps: d.goal_swaps.to_vec(),
-        market_modes: d.market_modes.to_vec(),
+        lucks: d.lucks.to_vec(),
+        philosophies: d.philosophies.to_vec(),
+        sks: d.sks.to_vec(),
+        cmds: d.cmds.to_vec(),
+        stealth_modes: d.stealth_modes.to_vec(),
+        charm_modes: d.charm_modes.to_vec(),
         chapters_modes: d.chapters_modes.to_vec(),
         side_hustle_modes: d.side_hustle_modes.to_vec(),
         greed_reinventions: d.greed_reinventions.to_vec(),
-        last_lap_finales: d.last_lap_finales.to_vec(),
-        mid_stride_plays: d.mid_stride_plays.to_vec(),
-        creativity_modes: d.creativity_modes.to_vec(),
-        faith_modes: d.faith_modes.to_vec(),
-        two_player_modes: d.two_player_modes.to_vec(),
         use_cont_target,
         cont_target_center: 18.6,
         cont_target_scale: 5.0,
@@ -504,25 +438,17 @@ impl FeaturePlanSpec {
     pub fn axis_domains_map(&self) -> BTreeMap<AxisId, Vec<String>> {
         let mut out = BTreeMap::new();
         out.insert(AxisId::Board, self.boards.clone());
-        out.insert(AxisId::TurnOrder, self.turns.clone());
-        out.insert(AxisId::Hazards, self.hazards.clone());
-        out.insert(AxisId::VoidRule, self.voids.clone());
         out.insert(AxisId::HazardMove, self.hmoves.clone());
-        out.insert(AxisId::Luck, self.lucks.clone());
-        out.insert(AxisId::Command, self.cmds.clone());
-        out.insert(AxisId::DeckExhaustion, self.decks.clone());
-        out.insert(AxisId::PowerUse, self.power_uses.clone());
         out.insert(AxisId::FreshHex, self.fresh_hexes.clone());
         out.insert(AxisId::GoalSwap, self.goal_swaps.clone());
-        out.insert(AxisId::Market, self.market_modes.clone());
+        out.insert(AxisId::Luck, self.lucks.clone());
+        out.insert(AxisId::Philosophy, self.philosophies.clone());
+        out.insert(AxisId::Command, self.cmds.clone());
+        out.insert(AxisId::Stealth, self.stealth_modes.clone());
+        out.insert(AxisId::Charm, self.charm_modes.clone());
         out.insert(AxisId::Chapters, self.chapters_modes.clone());
         out.insert(AxisId::SideHustle, self.side_hustle_modes.clone());
         out.insert(AxisId::GreedReinvention, self.greed_reinventions.clone());
-        out.insert(AxisId::LastLap, self.last_lap_finales.clone());
-        out.insert(AxisId::MidStride, self.mid_stride_plays.clone());
-        out.insert(AxisId::Creativity, self.creativity_modes.clone());
-        out.insert(AxisId::Faith, self.faith_modes.clone());
-        out.insert(AxisId::TwoPlayerMode, self.two_player_modes.clone());
         out
     }
 }

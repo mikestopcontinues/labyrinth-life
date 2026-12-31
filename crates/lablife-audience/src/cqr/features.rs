@@ -18,14 +18,14 @@ struct PacingSummary {
     brisk_pacing: f64,
 }
 
-fn compute_pacing(p: &AxisProjections<'_>, ai: &CqrTelemetryInput) -> PacingSummary {
+fn compute_pacing(p: &AxisProjections, ai: &CqrTelemetryInput) -> PacingSummary {
     let sd_frac = (ai.sd_pct / 100.0).clamp(0.0, 1.0);
     let empirical_skill = (0.16 + 0.62 * (ai.skill.clamp(0.0, 100.0) / 100.0)).clamp(0.08, 0.88);
     let dead_turn_excess = match ai.scoring_rate {
         Some(sr) => (0.55 - sr).clamp(0.0, 0.35),
         None => ((90.0 - ai.pacing.clamp(30.0, 100.0)) / 180.0).clamp(0.0, 0.25),
     };
-    let sec_per_turn_4p = p.base_sec_4p + p.steps_sec + p.wave.sec_4p;
+    let sec_per_turn_4p = p.base_sec_4p + p.wave.sec_4p;
     let est_turns_4p = (ai.turns * 0.93).clamp(10.0, 160.0);
     let play_time_minutes = js_round(((est_turns_4p * sec_per_turn_4p) / 60.0).clamp(10.0, 120.0));
     let brisk_pacing = round4(
@@ -54,7 +54,7 @@ struct SeatCurveSummary {
 /// Canonical 1-5P + 8 Bold-Hue Minis box framing:
 /// - Loop strictly over supported multiplayer seats 2..=5 (no hardcoded 6P downtime leak).
 /// - Anchor 1P seat curve empirically from Wave-5.5 crowned solo champions (`best=0.34, notRec=0.11`).
-fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatCurveSummary {
+fn compute_seat_curves(p: &AxisProjections, pacing: &PacingSummary) -> SeatCurveSummary {
     let max_box_players = 5usize;
     let mut best_share_by_seat = [0.0f64; 7];
     let mut not_rec_by_seat = [0.0f64; 7];
@@ -67,13 +67,7 @@ fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatC
 
     for p_count in 2usize..=max_box_players {
         let turns_scale = match p_count {
-            2 => {
-                if p.wave.is_twin_2p {
-                    0.98
-                } else {
-                    0.84
-                }
-            }
+            2 => 0.84,
             3 => 0.93,
             4 => 1.0,
             5 => 1.06,
@@ -90,12 +84,6 @@ fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatC
         let two_p_solitaire = if p_count == 2 { 0.02f64 } else { 0.0 };
         let crowd_chaos = if p_count >= 5 {
             0.115 * ((p_count - 4) as f64) * p.cmd_crowd_factor
-                + p.steps_chaos * ((p_count - 4) as f64)
-        } else {
-            0.0
-        };
-        let seat_two_p_ap_tax = if p_count == 2 {
-            p.wave.two_p_ap_tax
         } else {
             0.0
         };
@@ -104,8 +92,7 @@ fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatC
             - 0.24 * duration_pen
             - 0.48 * sd_pen
             - two_p_solitaire
-            - crowd_chaos
-            - 0.35 * (p.swap_ap_tax + p.wave.ap_tax + seat_two_p_ap_tax))
+            - crowd_chaos)
             .clamp(0.04, 0.96);
         let not_rec_pct = ((1.0 - quality) * 100.0 * 0.92).clamp(2.0, 92.0);
         let remaining = 100.0 - not_rec_pct;
@@ -175,13 +162,14 @@ struct LatentMetrics {
 
 fn compute_latent_and_exec(
     axes: &RulesetAxes,
-    p: &AxisProjections<'_>,
+    p: &AxisProjections,
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
     pacing: &PacingSummary,
     seats: &SeatCurveSummary,
 ) -> (LatentMetrics, ExecutionDiagnostics) {
-    let neg_channels = f64::from(p.neg_mismatch + p.neg_dead_end + p.neg_void);
+    // Baked v13 constant: hazards=physical-only (neg_mismatch=0, neg_dead_end=1, neg_void=1).
+    let neg_channels = 2.0_f64;
     let mean_sd = 0.9 * pacing.sd_frac;
     let mean_dl = 0.1 * pacing.sd_frac;
     let mean_fizzle =
@@ -194,18 +182,7 @@ fn compute_latent_and_exec(
     let wall_dodge_term = 0.16 * (ai.ded / 1.1).clamp(0.0, 1.6);
     let live_void_exploit_term = 0.22 * (excess_live_void_per_100t / 1.0).clamp(0.0, 1.6);
     let scaled_exploit_penalty = (wall_dodge_term + live_void_exploit_term).clamp(0.0, 0.45);
-
-    let scaled_flatness_penalty = if p.neg_dead_end == 0 && p.neg_mismatch == 0 && p.neg_void == 0 {
-        0.36
-    } else if p.neg_dead_end == 0 && p.neg_mismatch == 0 {
-        0.25
-    } else if p.neg_dead_end == 0 {
-        0.12
-    } else if p.neg_void == 0 && p.neg_mismatch == 0 {
-        0.03
-    } else {
-        0.0
-    };
+    let scaled_flatness_penalty = 0.0_f64;
 
     let derived_loss_penalty =
         (0.45 * loss_frac + 0.65 * audience.loss_aversion.clamp(0.0, 1.0)).clamp(0.0, 0.95);
@@ -214,45 +191,25 @@ fn compute_latent_and_exec(
         + p.turn_teach
         + p.board_teach
         + p.hm_teach
-        + if p.know_how_mode == "remove-and-draw" {
-            0.28
-        } else {
-            0.0
-        }
         + match axes.sanctuary_slot.as_str() {
-            "know-how" | "deviance" | "luck" => 0.14,
+            "know-how" | "luck" | "philosophy" => 0.14,
             _ => 0.0,
         }
         + p.cmd_teach
-        + p.luck_teach
         + p.power_teach
         + p.fresh_teach
         + p.swap_teach
-        + p.deck_teach
-        + p.wave.teach_min
-        + 0.16 * (neg_channels - 2.0).max(0.0))
-    .max(2.5);
+        + p.wave.teach_min)
+        .max(2.5);
     let teach_extra = (computed_teach_min - 4.64).max(0.0);
 
     let excess_live_void_ratio = (excess_live_void_per_100t / 1.0).clamp(0.0, 1.8);
-    let unprinted_legib_tax = if p.know_how_mode == "remove-and-draw" {
-        0.032
-    } else {
-        0.0
-    } + p.hm_legib_tax
-        + p.fresh_clutter
-        + p.swap_legib_tax
-        + p.wave.legib_tax;
-    let unprinted_hesit_tax = if p.know_how_mode == "remove-and-draw" {
-        0.016
-    } else {
-        0.0
-    } + if neg_channels >= 3.0 { 0.024 } else { 0.0 }
-        + 0.6 * p.fresh_clutter;
+    let unprinted_legib_tax = p.hm_legib_tax + p.wave.legib_tax;
 
+    // Baked v13 constant: turn_order=choice (+0.11 weight).
     let weight = round4(
         (1.5 + 0.025 * 16.0
-            + if p.is_choice { 0.11 } else { 0.0 }
+            + 0.11
             + if p.has_sanctuary { 0.03 } else { 0.0 }
             + 0.025 * neg_channels.min(2.0)
             + 0.08 * teach_extra
@@ -260,10 +217,7 @@ fn compute_latent_and_exec(
             .clamp(1.2, 3.2),
     );
     let living_spatial_map = round4(
-        (p.board_spatial + p.fresh_spatial + p.steps_spatial
-            - 0.34 * scaled_exploit_penalty
-            - 0.42 * scaled_flatness_penalty)
-            .clamp(0.35, 0.96),
+        (p.board_spatial + p.fresh_spatial - 0.34 * scaled_exploit_penalty).clamp(0.35, 0.96),
     );
     let agency_control = round4(
         (0.42
@@ -274,50 +228,29 @@ fn compute_latent_and_exec(
             + p.fresh_agency
             + p.swap_agency
             + p.wave.agency
-            + p.hm_soft_wall
             - 0.18 * pacing.dead_turn_excess
             - 0.35 * mean_sd
             - 0.25 * mean_fizzle
             - 0.16 * derived_loss_penalty
-            - 0.36 * scaled_exploit_penalty
-            - 0.38 * scaled_flatness_penalty)
+            - 0.36 * scaled_exploit_penalty)
             .clamp(0.08, 0.98),
     );
     let stall_ap_lockout_risk = round4(
         (0.04
             + 0.55 * mean_dl
             + 0.38 * mean_sd
-            + 0.28 * ((pacing.est_turns_4p + p.steps_sec * 0.8 - 36.0) / 28.0).clamp(0.0, 1.0)
+            + 0.28 * ((pacing.est_turns_4p - 36.0) / 28.0).clamp(0.0, 1.0)
             + 0.32 * derived_loss_penalty
             + 0.05 * (neg_channels - 1.0).max(0.0) * (mean_hazards / 6.0).clamp(0.0, 1.0)
             + 0.07 * (5usize.saturating_sub(seats.sweet_max) as f64)
-            + 0.14 * excess_live_void_ratio
-            + p.swap_ap_tax
-            + p.wave.ap_tax
-            + 0.25 * p.wave.two_p_ap_tax
-            + unprinted_hesit_tax)
+            + 0.14 * excess_live_void_ratio)
             .clamp(0.02, 0.95),
     );
 
-    let theft_sharpness = 0.2
-        + if axes.sanctuary_slot == "deviance" {
-            0.0
-        } else {
-            0.08
-        };
-    let wall_trap_teeth_factor = if scaled_flatness_penalty >= 0.3 {
-        0.56
-    } else if scaled_flatness_penalty >= 0.2 {
-        0.68
-    } else if scaled_flatness_penalty >= 0.1 {
-        0.86
-    } else {
-        1.0
-    };
-    let direct_conflict_teeth = round4(
-        ((0.24f64 + p.cmd_sharpness + theft_sharpness) * wall_trap_teeth_factor).clamp(0.08, 0.95),
-    );
-    let peaceful_cozy_signal = round4((0.08 + 1.55 * scaled_flatness_penalty).clamp(0.08, 0.72));
+    let theft_sharpness = 0.28_f64;
+    let direct_conflict_teeth =
+        round4((0.24f64 + p.cmd_sharpness + theft_sharpness).clamp(0.08, 0.95));
+    let peaceful_cozy_signal = 0.08_f64;
     let arbitrary_chaos_risk = round4(
         (0.08
             + 0.32 * mean_sd
@@ -325,9 +258,6 @@ fn compute_latent_and_exec(
             + 0.32 * scaled_exploit_penalty
             + if p.has_sanctuary { 0.0 } else { 0.012 }
             + p.cmd_active_chaos
-            + p.luck_chaos
-            + p.deck_chaos
-            + p.steps_chaos
             + p.swap_chaos
             + p.wave.chaos)
             .clamp(0.03, 0.88),
@@ -356,22 +286,9 @@ fn compute_latent_and_exec(
     );
     let ergonomic_legibility = round4((0.91 - unprinted_legib_tax).clamp(0.2, 0.98));
 
-    let rule_clutter_incidence = round4(
-        (0.03
-            + 0.11 * teach_extra
-            + 2.1 * unprinted_legib_tax
-            + if neg_channels >= 3.0 { 0.14 } else { 0.0 })
-        .clamp(0.0, 1.0),
-    );
-    let flat_toothless_incidence = round4(
-        (1.15 * scaled_flatness_penalty
-            + if p.neg_dead_end == 0 && p.neg_void == 0 {
-                0.12
-            } else {
-                0.0
-            })
-        .clamp(0.0, 1.0),
-    );
+    let rule_clutter_incidence =
+        round4((0.03 + 0.11 * teach_extra + 2.1 * unprinted_legib_tax).clamp(0.0, 1.0));
+    let flat_toothless_incidence = round4((1.15 * scaled_flatness_penalty).clamp(0.0, 1.0));
     let tactical_combo_crispness_centered = round4(
         (pacing.empirical_skill - 0.58
             + p.turn_crisp
@@ -525,10 +442,10 @@ pub(super) struct DynamicTagFlags {
     pub open_drafting: bool,
 }
 
-fn dynamic_tag_flags(p: &AxisProjections<'_>) -> DynamicTagFlags {
+fn dynamic_tag_flags(p: &AxisProjections) -> DynamicTagFlags {
     DynamicTagFlags {
-        map_reduction: !p.know_how_mode.is_empty(),
-        open_drafting: p.wave.has_open_drafting,
+        map_reduction: p.know_how_is_active,
+        open_drafting: false,
     }
 }
 

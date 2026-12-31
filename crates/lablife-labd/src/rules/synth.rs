@@ -12,8 +12,8 @@ use lablife_audience::{
 };
 use lablife_core::fnv1a_64_bytes;
 use lablife_lab::surrogate::{
-    FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, is_zero_void_hazard, parse_config_key_axes_strict,
-    semantic_cell_key, solve_monotonic_targets,
+    FeaturePlanSpec, MetricId, PRIMARY_PLAYERS, parse_config_key_axes_strict, semantic_cell_key,
+    solve_monotonic_targets,
 };
 use lablife_lab::{OnDemandCellPrediction, OnDemandEvaluation, OnDemandSurrogateEngine};
 use rayon::prelude::*;
@@ -498,9 +498,9 @@ pub(crate) fn synthesize_unmaterialized_config_typed(
 
     let label = format!(
         "{} · {} · {} · {}",
-        axes.board, axes.turn_order, axes.hazards, axes.command
+        axes.board, axes.hazard_move, axes.sanctuary_slot, axes.command
     );
-    let coherent = !(axes.void_rule == "optional-swap" && is_zero_void_hazard(&axes.hazards));
+    let coherent = lablife_audience::try_build_ruleset_from_axes(&axes).is_ok();
     let synth_id = format!("synth-{:016x}", fnv1a_64_bytes(key.as_bytes()));
 
     let record = JointSummaryRecord {

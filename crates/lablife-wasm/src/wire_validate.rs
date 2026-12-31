@@ -1,8 +1,8 @@
 use crate::error::{WasmError, WasmResult};
 use crate::wire::{WireCardDef, WirePlacedCard, parse_coord_key};
-use lablife_core::{CardDef, CardId, EdgeIdx, PlayerId, Power, RulesetSpec};
+use lablife_core::{CardDef, CardId, EdgeIdx, PlayerId, Power};
 use lablife_rules::types::{
-    ActiveMoveContext, AfterMove, ExhaustionResume, GamePhase, GameState, GoalSwapSource,
+    ActiveMoveContext, AfterMove, GamePhase, GameState, GoalPickResume, GoalSwapResume,
     PowerSourceKey,
 };
 use std::collections::BTreeMap;
@@ -173,24 +173,9 @@ fn validate_move_context(
     Ok(())
 }
 
-fn validate_exhaustion_resume(
-    resume: ExhaustionResume,
-    player_count: usize,
-    total_cards: usize,
-) -> WasmResult<()> {
-    if let ExhaustionResume::VoidGoal { player_id, mv } = resume {
-        validate_player_id(player_id, player_count, "resume.voidGoal.playerId")?;
-        validate_move_context(mv, player_count, total_cards, "resume.voidGoal.move")?;
-    }
-    Ok(())
-}
-
 fn validate_source_key(src: PowerSourceKey, total_cards: usize, label: &str) -> WasmResult<()> {
     match src {
-        PowerSourceKey::Played(id)
-        | PowerSourceKey::Faith(id)
-        | PowerSourceKey::Lust(id)
-        | PowerSourceKey::Luck(id) => {
+        PowerSourceKey::Played(id) | PowerSourceKey::Faith(id) | PowerSourceKey::Lust(id) => {
             validate_card_id(id, total_cards, label)?;
         }
         PowerSourceKey::Wit(_) => {}
@@ -206,12 +191,6 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
             "players count must be 2..=6, got {player_count}"
         )));
     }
-    if state.is_twin_explorers && player_count != 4 {
-        return Err(WasmError::Validation(format!(
-            "isTwinExplorers requires exactly 4 seats, got {player_count}"
-        )));
-    }
-    RulesetSpec::try_from_config(&state.ruleset)?;
     validate_player_id(state.active_player_index, player_count, "activePlayerIndex")?;
     validate_board_cards(&state.board, total_cards)?;
 
@@ -221,12 +200,6 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
     for &id in &state.discard_pile {
         validate_card_id(id, total_cards, "discardPile")?;
     }
-    for &id in &state.crossroads_cards {
-        validate_card_id(id, total_cards, "crossroadsCards")?;
-    }
-    for &id in &state.market_cards {
-        validate_card_id(id, total_cards, "marketCards")?;
-    }
     for (seat_idx, p) in state.players.iter().enumerate() {
         if usize::from(p.id) != seat_idx {
             return Err(WasmError::Validation(format!(
@@ -234,8 +207,19 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
                 p.id
             )));
         }
+        if p.hand.len() != p.hand_known_by.len() {
+            return Err(WasmError::Validation(format!(
+                "player {} hand/handKnownBy length mismatch ({} != {})",
+                p.id,
+                p.hand.len(),
+                p.hand_known_by.len()
+            )));
+        }
         if let Some(gid) = p.goal_card_id {
             validate_card_id(gid, total_cards, "player.goalCardId")?;
+        }
+        if let Some(scid) = p.shielded_card_id {
+            validate_card_id(scid, total_cards, "player.shieldedCardId")?;
         }
         for &cid in &p.hand {
             validate_card_id(cid, total_cards, "player.hand")?;
@@ -266,9 +250,6 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
     for &(pid, _) in &state.turn_scored_coords {
         validate_player_id(pid, player_count, "turnScoredCoords")?;
     }
-    if let Some(mv) = state.paused_move {
-        validate_move_context(mv, player_count, total_cards, "pausedMove")?;
-    }
 
     match &state.phase {
         GamePhase::SetupGoal { player_index }
@@ -285,25 +266,43 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
         }
         GamePhase::SelectSwappedGoal {
             player_id,
-            source,
-            mv,
+            candidates,
+            resume,
         } => {
             validate_player_id(*player_id, player_count, "phase.selectSwappedGoal.playerId")?;
-            validate_move_context(
-                *mv,
-                player_count,
-                total_cards,
-                "phase.selectSwappedGoal.move",
-            )?;
-            if let GoalSwapSource::Drawn(cands) = source {
-                for &cid in cands {
-                    validate_card_id(cid, total_cards, "phase.selectSwappedGoal.candidateCardId")?;
-                }
+            for &cid in candidates {
+                validate_card_id(cid, total_cards, "phase.selectSwappedGoal.candidateCardId")?;
+            }
+            if let GoalSwapResume::VoidMove { mv } = resume {
+                validate_move_context(
+                    *mv,
+                    player_count,
+                    total_cards,
+                    "phase.selectSwappedGoal.move",
+                )?;
+            }
+        }
+        GamePhase::PickGoalFromHand {
+            player_id,
+            disallow_card_id,
+            resume,
+        } => {
+            validate_player_id(*player_id, player_count, "phase.pickGoalFromHand.playerId")?;
+            if let Some(cid) = disallow_card_id {
+                validate_card_id(*cid, total_cards, "phase.pickGoalFromHand.disallowCardId")?;
+            }
+            if let GoalPickResume::VoidMove { mv } = resume {
+                validate_move_context(
+                    *mv,
+                    player_count,
+                    total_cards,
+                    "phase.pickGoalFromHand.move",
+                )?;
             }
         }
         GamePhase::ChoosePower {
             played_card_id,
-            luck_chain,
+            side_hustle_chain,
             ..
         } => {
             validate_card_id(
@@ -311,9 +310,13 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
                 total_cards,
                 "phase.choosePower.playedCardId",
             )?;
-            if let Some(lc) = luck_chain {
-                for &src in &lc.chain_sources {
-                    validate_source_key(src, total_cards, "phase.choosePower.luckChainSource")?;
+            if let Some(sh) = side_hustle_chain {
+                for &src in &sh.chain_sources {
+                    validate_source_key(
+                        src,
+                        total_cards,
+                        "phase.choosePower.sideHustleChainSource",
+                    )?;
                 }
             }
         }
@@ -327,26 +330,21 @@ pub fn validate_core_state(state: &GameState) -> WasmResult<()> {
                 validate_source_key(src, total_cards, "phase.resolvePower.chainSource")?;
             }
         }
-        GamePhase::DraftMarket { resume } | GamePhase::TrimHand { resume, .. } => {
-            validate_exhaustion_resume(*resume, player_count, total_cards)?;
-        }
-        GamePhase::DrawExhausted {
-            decider_player_id,
-            resume,
+        GamePhase::CharmSwap {
+            target_player_id, ..
         } => {
             validate_player_id(
-                *decider_player_id,
+                *target_player_id,
                 player_count,
-                "phase.drawExhausted.deciderPlayerId",
+                "phase.charmSwap.targetPlayerId",
             )?;
-            validate_exhaustion_resume(*resume, player_count, total_cards)?;
         }
         GamePhase::GameOver { winner_ids, .. } => {
             for &wid in winner_ids {
                 validate_player_id(wid, player_count, "phase.gameOver.winnerId")?;
             }
         }
-        GamePhase::ChooseTurnOrder | GamePhase::PlayCard { .. } => {}
+        GamePhase::ChooseTurnOrder | GamePhase::PlayCard { .. } | GamePhase::TrimHand { .. } => {}
     }
     Ok(())
 }

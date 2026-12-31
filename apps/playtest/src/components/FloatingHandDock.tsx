@@ -19,6 +19,7 @@ export type FloatingHandDockProps = {
   readonly elevated: boolean;
   readonly isReplayMode: boolean;
   readonly showGoalCard?: boolean;
+  readonly disabledCardIds?: ReadonlySet<number>;
   readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
   readonly onSelectHandCard: (cardId: number) => void;
@@ -323,7 +324,8 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
           {(cardId, idx) => {
             const card = () => props.cardsById[cardId]!;
             const isSelected = () => !props.isReplayMode && props.selectedHandCardId === cardId;
-            const isExpanded = () => activeExpandedId() === cardId;
+            const isDisabled = () => props.disabledCardIds?.has(cardId) ?? false;
+            const isExpanded = () => !isDisabled() && activeExpandedId() === cardId;
             const fanDeg = () => computeFanAngle(idx(), fanHand().length);
             const fanArc = () => computeFanArcFactor(idx(), fanHand().length);
             const partDir = () => {
@@ -335,7 +337,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
 
             return (
               <div
-                class={`${styles.cardSlot}${isSelected() ? ` ${styles.isSelected}` : ''}${isExpanded() ? ` ${styles.isExpanded}` : ''}`}
+                class={`${styles.cardSlot}${isSelected() ? ` ${styles.isSelected}` : ''}${isExpanded() ? ` ${styles.isExpanded}` : ''}${isDisabled() ? ` ${styles.isDisabledCard}` : ''}`}
                 style={{
                   '--fan-deg': `${fanDeg().toFixed(2)}deg`,
                   '--fan-arc': String(fanArc()),
@@ -343,7 +345,7 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                   '--card-idx': String(idx()),
                 }}
                 onPointerEnter={(e) => {
-                  if (e.pointerType === 'mouse') setHoveredCardId(cardId);
+                  if (e.pointerType === 'mouse' && !isDisabled()) setHoveredCardId(cardId);
                 }}
                 onPointerLeave={(e) => {
                   if (e.pointerType === 'mouse') {
@@ -351,7 +353,11 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                   }
                 }}
                 onFocusIn={(e) => {
-                  if (e.target instanceof Element && e.target.matches(':focus-visible')) {
+                  if (
+                    !isDisabled() &&
+                    e.target instanceof Element &&
+                    e.target.matches(':focus-visible')
+                  ) {
                     setHoveredCardId(null);
                     setFocusedCardId(cardId);
                   }
@@ -364,9 +370,18 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                   <button
                     type="button"
                     class={styles.handCardBtn}
-                    aria-label={`${roleLabel()} (${card().powers[0]}, ${card().powers[1]})`}
+                    disabled={isDisabled()}
+                    aria-disabled={isDisabled() ? 'true' : undefined}
+                    aria-label={
+                      isDisabled()
+                        ? `${roleLabel()} (cannot pick your previous Goal)`
+                        : `${roleLabel()} (${card().powers[0]}, ${card().powers[1]})`
+                    }
                     aria-pressed={isSelected() ? 'true' : 'false'}
-                    onClick={(e) => handleCardClick(cardId, e.currentTarget)}
+                    onClick={(e) => {
+                      if (isDisabled()) return;
+                      handleCardClick(cardId, e.currentTarget);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       props.onInspectCard(cardId, `${props.player.name}'s hand`);

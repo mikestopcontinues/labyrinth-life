@@ -6,10 +6,10 @@ use crate::wire::{
 use lablife_core::Portal;
 use lablife_rules::graph::{
     StealthDestination, StepOutcome, get_all_board_tiles, get_card_tiles,
-    get_path_connected_neighbors, get_stealth_shortcuts, is_board_connectivity_valid,
-    step_explorer,
+    get_path_connected_neighbors, get_stealth_destinations, get_stealth_shortcuts,
+    is_board_connectivity_valid, step_explorer,
 };
-use lablife_rules::types::{CardDef, ConnectivityMode, PlaymatRimMode, PlaymatSpec};
+use lablife_rules::types::{CardDef, PlaymatRimMode, PlaymatSpec, StealthMode};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -113,14 +113,6 @@ pub fn parse_playmat_spec_inner(
     let rim_mode = match playmat_rim_mode {
         None | Some("full18-loops") => PlaymatRimMode::Full18Loops,
         Some("half9-loops") => PlaymatRimMode::Half9Loops,
-        Some("six-loops") => {
-            if radius % 2 == 0 {
-                return Err(WasmError::InvalidPlaymat(format!(
-                    "playmatRimMode 'six-loops' requires an odd playmatRadius, got {radius}"
-                )));
-            }
-            PlaymatRimMode::SixLoops
-        }
         Some(other) => {
             return Err(WasmError::InvalidPlaymat(format!(
                 "unknown playmatRimMode: {other}"
@@ -149,17 +141,21 @@ fn stealth_shortcuts_json_inner(
     board_json: &str,
     cards_json: &str,
     pos_json: &str,
-    allow_revisit_card: bool,
+    stealth_mode_json: Option<&str>,
+    playmat_radius: i32,
+    playmat_rim_mode: Option<&str>,
 ) -> WasmResult<String> {
     let (board, cards) = parse_validated_board_and_cards(board_json, cards_json)?;
     let wp: WireTilePos = serde_json::from_str(pos_json)?;
     let pos = wp.to_core()?;
-    let res = stealth_dests_to_wire(get_stealth_shortcuts(
-        &board,
-        &cards,
-        pos,
-        allow_revisit_card,
-    ));
+    let pm = parse_playmat_spec_inner(playmat_radius, playmat_rim_mode)?;
+    let dests = if let Some(raw_mode) = stealth_mode_json {
+        let mode: StealthMode = serde_json::from_str(raw_mode)?;
+        get_stealth_destinations(&board, &cards, pos, mode, pm)
+    } else {
+        get_stealth_shortcuts(&board, &cards, pos, true)
+    };
+    let res = stealth_dests_to_wire(dests);
     Ok(serde_json::to_string(&res)?)
 }
 
@@ -206,21 +202,17 @@ fn is_board_connectivity_valid_inner(
     board_json: &str,
     cards_json: &str,
     touched_json: &str,
-    mode_json: &str,
     playmat_radius: i32,
     playmat_rim_mode: Option<&str>,
 ) -> WasmResult<bool> {
     let (board, cards) = parse_validated_board_and_cards(board_json, cards_json)?;
     let touched_keys: Vec<String> = serde_json::from_str(touched_json)?;
-    let mode: ConnectivityMode = serde_json::from_str(mode_json)?;
     let mut touched = Vec::with_capacity(touched_keys.len());
     for k in touched_keys {
         touched.push(parse_coord_key(&k)?);
     }
     let pm = parse_playmat_spec_inner(playmat_radius, playmat_rim_mode)?;
-    Ok(is_board_connectivity_valid(
-        &board, &cards, &touched, mode, pm,
-    ))
+    Ok(is_board_connectivity_valid(&board, &cards, &touched, pm))
 }
 
 #[wasm_bindgen]
@@ -243,14 +235,24 @@ pub fn wasm_step_explorer(
 }
 
 #[wasm_bindgen]
+#[allow(clippy::needless_pass_by_value)]
 pub fn wasm_get_stealth_shortcuts(
     board_json: &str,
     cards_json: &str,
     pos_json: &str,
-    allow_revisit_card: bool,
+    stealth_mode_json: Option<String>,
+    playmat_radius: i32,
+    playmat_rim_mode: Option<String>,
 ) -> Result<String, JsValue> {
-    stealth_shortcuts_json_inner(board_json, cards_json, pos_json, allow_revisit_card)
-        .map_err(JsValue::from)
+    stealth_shortcuts_json_inner(
+        board_json,
+        cards_json,
+        pos_json,
+        stealth_mode_json.as_deref(),
+        playmat_radius,
+        playmat_rim_mode.as_deref(),
+    )
+    .map_err(JsValue::from)
 }
 
 #[wasm_bindgen]
@@ -288,7 +290,6 @@ pub fn wasm_is_board_connectivity_valid(
     board_json: &str,
     cards_json: &str,
     touched_json: &str,
-    mode_json: &str,
     playmat_radius: i32,
     playmat_rim_mode: Option<String>,
 ) -> Result<bool, JsValue> {
@@ -296,7 +297,6 @@ pub fn wasm_is_board_connectivity_valid(
         board_json,
         cards_json,
         touched_json,
-        mode_json,
         playmat_radius,
         playmat_rim_mode.as_deref(),
     )

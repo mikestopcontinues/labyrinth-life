@@ -353,11 +353,7 @@ pub(super) fn build_batch_from_plan(
                             }
                             best_t
                         } else {
-                            resolve_auto_targets(
-                                &cand_cfg.axes.turn_order,
-                                &cand_cfg.axes.hazards,
-                                4,
-                            )[cand_p]
+                            resolve_auto_targets(4)[cand_p]
                                 .clamp(space.target_range.min, space.target_range.max)
                         };
                         let lev = if d_opt_dim > 0 && cov_eff.len() == d_opt_dim * d_opt_dim {
@@ -407,11 +403,10 @@ pub(super) fn build_batch_from_plan(
         String::new()
     };
     let summary = format!(
-        "Batch #{batch_num}: {} cells{prio_tag} ({planned_eff_games} eff-games: O:{} PM18:{} PM9:{})",
+        "Batch #{batch_num}: {} cells{prio_tag} ({planned_eff_games} eff-games: O:{} PM18:{})",
         tasks.len(),
         picked_by_board[&BoardId::Open],
         picked_by_board[&BoardId::Pm18],
-        picked_by_board[&BoardId::Pm9]
     );
     BuiltBatch {
         tasks,

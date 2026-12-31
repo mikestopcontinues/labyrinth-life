@@ -1,4 +1,4 @@
-import { CANONICAL_ONLINE_RULESET, SOLO_MODE_PRESETS, type SoloPresetId } from '@lablife/engine';
+import { CANONICAL_RULESET, SOLO_MODE_PRESETS, type SoloPresetId } from '@lablife/engine';
 import { useNavigate } from '@solidjs/router';
 import { createMemo, createSignal, Errored, lazy, Loading, onSettled, Show } from 'solid-js';
 import { buildSoloSearchParams, rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
@@ -267,7 +267,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
                 {(c) => (
                   <InspectCardModal
                     card={c()}
-                    ruleset={CANONICAL_ONLINE_RULESET}
+                    ruleset={CANONICAL_RULESET}
                     subtitle={insp().subtitle}
                     titleOverrides={EMPTY_OVERRIDES}
                     blurbOverrides={EMPTY_OVERRIDES}
@@ -303,7 +303,7 @@ export function SoloPlayTabletop(props: SoloPlayTabletopProps) {
           >
             <Loading fallback={null}>
               <HowToPlayModal
-                ruleset={CANONICAL_ONLINE_RULESET}
+                ruleset={CANONICAL_RULESET}
                 targetPoints={solo.state()!.targetPoints}
                 onClose={() => setShowHowToPlay(false)}
               />

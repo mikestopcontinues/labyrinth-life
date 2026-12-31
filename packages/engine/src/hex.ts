@@ -1,5 +1,4 @@
-import type { PlaymatRimMode } from '@lablife/contract';
-import type { CoordKey, EdgeIdx, HexCoord } from './types';
+import type { CoordKey, EdgeIdx, HexCoord, PlaymatRimMode } from './types';
 
 export const SQRT3 = Math.sqrt(3);
 
@@ -154,8 +153,7 @@ const resolveRawPlaymatRimExit = (
  * Resolves an outer edge exiting the boundary of an Infinite Play Mat of the given radius and
  * rim loop density (exact parity with Rust `lablife_rules::hex::get_playmat_rim_exit_with_spec`):
  * - `'full18-loops'`: all 18 side-boundary U-turn loops (6 corner tips remain open voids).
- * - `'half9-loops'`: 9 evenly-alternating rim U-turn loops + 15 open rim voids.
- * - `'six-loops'`: 6 centered side-boundary U-turn loops (1 per hex side).
+ * - `'half9-loops'`: 9 evenly-alternating rim U-turn loops + 15 open rim voids (Solo playmat).
  */
 export const getPlaymatRimExit = (
   coord: HexCoord,
@@ -174,15 +172,6 @@ export const getPlaymatRimExit = (
   const o = exit.outCoord;
   const ring = radius + 1;
   const s = -o.q - o.r;
-
-  if (rimMode === 'six-loops') {
-    const half = Math.trunc(ring / 2);
-    const countHalf =
-      (Math.abs(o.q) === half ? 1 : 0) +
-      (Math.abs(o.r) === half ? 1 : 0) +
-      (Math.abs(s) === half ? 1 : 0);
-    return countHalf >= 2 ? exit : null;
-  }
 
   // half9-loops: keep even global perimeter slot indices 0..(6 * (ring - 1))
   const sideSlots = ring - 1;

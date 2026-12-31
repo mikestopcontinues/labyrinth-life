@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use lablife_ai::heuristic::choose_ai_action;
 use lablife_ai::mcts::run_mcts_with_session;
 use lablife_rules::engine::get_acting_player_index;
-use lablife_rules::types::{GamePhase, Power, RulesetConfig};
+use lablife_rules::types::{GamePhase, Power, RulesetSpec};
 use rayon::prelude::*;
 
 /// Plays `games` seat-rotated matches in parallel across all CPU cores (optionally on a custom power subset).
@@ -15,7 +15,7 @@ pub fn run_arena_match(
     label: &str,
     agents: &[SeatAgent<'_>],
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     power_subset: Option<&[Power]>,
     games: usize,
 ) -> Result<ArenaMatchResult> {

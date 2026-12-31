@@ -113,7 +113,7 @@ test('splash screen -> play tabletop flow, on-board staging, card inspect, and h
   expect(pageErrors).toEqual([]);
 });
 
-test('advanced settings page syncs engine variations, shows online policy gate, and launches custom game', async ({
+test('advanced settings page syncs algebraic v13 ruleset axes and launches custom game', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -129,53 +129,35 @@ test('advanced settings page syncs engine variations, shows online policy gate, 
   await page.goto('/');
   await page.getByRole('link', { name: /Advanced Settings/ }).click();
   await expect(page).toHaveURL(/\/settings/);
-  await expect(
-    page.getByRole('heading', { name: 'Advanced Settings & Rules Variations' }),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Advanced Settings & v13 Rules' })).toBeVisible();
 
-  // Expand collapsed "Unavailable online" section and verify retired engine rules are shown transparently
-  const unavailableSummary = page.locator('summary', { hasText: 'Unavailable online' });
-  await expect(unavailableSummary).toBeVisible();
-  await unavailableSummary.click();
-  await expect(page.getByText('Sabotage cooldown')).toBeVisible();
-
-  // Verify the 5 locked MP rule axes (7 wire keys) are absent from both active and collapsed sections
-  await Promise.all(
-    [
-      'Turn order',
-      'Non-match points',
-      'Dead-end wall penalty',
-      'Void penalty',
-      'Empty deck rule',
-      'Optional power activation',
-      'Know-How power',
-    ].map((lockedLabel) => expect(page.getByText(lockedLabel, { exact: true })).toHaveCount(0)),
-  );
-
-  // Sanctuary replaces lets users switch Know-How <-> Luck <-> Deviance without exposing Know-How power
-  const sanctuarySelect = page.getByRole('combobox', { name: 'Sanctuary replaces' });
-  await expect(sanctuarySelect).toHaveValue('deviance');
-  await sanctuarySelect.selectOption('know-how');
+  // Sanctuary Slot lets users switch Know-How <-> Luck <-> Philosophy <-> None cleanly
+  const sanctuarySelect = page.getByRole('combobox', { name: 'Sanctuary Slot' });
   await expect(sanctuarySelect).toHaveValue('know-how');
   await sanctuarySelect.selectOption('luck');
   await expect(sanctuarySelect).toHaveValue('luck');
-  await sanctuarySelect.selectOption('deviance');
-  await expect(sanctuarySelect).toHaveValue('deviance');
+  await sanctuarySelect.selectOption('philosophy');
+  await expect(sanctuarySelect).toHaveValue('philosophy');
+  await sanctuarySelect.selectOption('none');
+  await expect(sanctuarySelect).toHaveValue('none');
+  await sanctuarySelect.selectOption('know-how');
+  await expect(sanctuarySelect).toHaveValue('know-how');
 
-  // Toggle an enabled variation (Mid-stride play) -> Modified pill + change counter
-  await page.getByRole('checkbox', { name: 'Mid-stride play' }).check();
+  // Update Sanctuary Scope to Single-Card Sanctuary (self-or-card) -> 1 change from Canonical
+  const scopeSelect = page.getByRole('combobox', { name: 'Sanctuary Scope' });
+  await scopeSelect.selectOption('self-or-card');
   await expect(page.getByText('1 change from Canonical')).toBeVisible();
 
   // Launch custom game directly from Settings
   await page.getByRole('button', { name: 'Start Game' }).click();
-  await expect(page).toHaveURL(/\/play\?.*ms=on/);
+  await expect(page).toHaveURL(/\/play\?.*sm=self-or-card/);
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
 
-test('enforces online policy on gated shared URLs and runs AlphaZero v12 via R2 /api/models with zero errors', async ({
+test('supports v13 Single-Card Sanctuary, Charm Peek & Swap, and graceful AlphaZero weight fallback', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -195,109 +177,31 @@ test('enforces online policy on gated shared URLs and runs AlphaZero v12 via R2 
     }
   });
 
-  // 1. Direct navigation to a gated variation URL alerts clearly and recovers via 1-click button
-  await page.goto('/play?seed=gated-check&rx=sabotageCooldownTurns:2');
-  const alert = page.getByRole('alert');
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText('Sabotage cooldown');
-  await alert.getByRole('button', { name: 'Use Canonical Rules' }).click();
-  await expect(page.getByRole('alert')).toBeHidden();
-  await expect(page.getByText('Choose your Goal')).toBeVisible();
-  // Deterministic Kit 1 card-face check on static Turn-0 hand (`gated-check` deals a Luck card).
-  const gatedSvgTexts = await page.locator('svg text').allTextContents();
-  expect(gatedSvgTexts).not.toContain('replace hand');
-  expect(gatedSvgTexts).toContain('draw 3, keep 3');
-
-  // 2. Two AlphaZero v12 Novice agents complete setup & Turn 1+ with Kit 1 card-face overrides
-  await page.goto('/play?seed=smoke-az-turn&players=2&seats=az-novice,az-novice&speed=fast');
-  await page.getByRole('button', { name: 'Toggle history drawer' }).click();
-  await expect(page.locator('ol li', { hasText: /^T[2-9]/ }).first()).toBeVisible({
-    timeout: 30_000,
-  });
-
-  // Scrub to deterministic Step 1 (`smoke-az-turn` deals a Deviance->Sanctuary card) so fast AI turns never race the DOM snapshot.
-  await page.getByRole('button', { name: 'First recorded step' }).click();
-  const svgTexts = await page.locator('svg text').allTextContents();
-  expect(svgTexts).not.toContain('DEVIANCE');
-  expect(svgTexts).not.toContain('swap cards');
-  expect(svgTexts).not.toContain('replace hand');
-  expect(svgTexts).toContain('SANCTUARY');
-
-  // 3. AlphaZero Club (48 Gumbel sims) executes in Web Worker without blocking UI
-  await page.goto('/play?seed=smoke-az-club&kit=kit3&players=2&ai=az-club&speed=fast');
+  // 1. Canonical v13 Single-Card Sanctuary preset renders card-face overrides cleanly
+  await page.goto(
+    '/play?seed=v13-sc-smoke&kit=v13-single-card-sanctuary&players=2&ai=easy&speed=fast',
+  );
   await expect(page.getByText('Choose your Goal')).toBeVisible();
   const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
     has: page.locator('svg'),
   });
   await handButtons.first().click();
-  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 
+  // 2. Charm Peek & Swap + Keep-Goal Philosophy deep-link starts cleanly with zero errors
+  await page.goto('/play?seed=v13-peek-smoke&kit=v13-peek-and-swap&players=2&ai=easy&speed=fast');
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+
+  // 3. AlphaZero seats still request /api/models/mp.alphazero.active and fall back safely if weights hash mismatches
+  await page.goto('/play?seed=smoke-az-fallback&players=2&ai=az-novice&speed=fast');
+  await expect(page.getByText('Choose your Goal')).toBeVisible();
+  await handButtons.first().click();
+  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 30_000 });
   expect(
     modelResponses.some(
       (r) => r.path === '/api/models/mp.alphazero.active' && (r.status === 200 || r.status === 304),
     ),
   ).toBe(true);
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
-});
-
-test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play without softlocks', async ({
-  page,
-}) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => {
-    pageErrors.push(err.message);
-  });
-
-  await page.goto(
-    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&mk=open-3&ms=on&gr=on&cr=board-or-market',
-  );
-  await expect(page.getByText('Choose your Goal')).toBeVisible();
-
-  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
-    has: page.locator('svg'),
-  });
-  await handButtons.first().click();
-
-  await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
-  await page.locator('g[role="button"][aria-label^="Place card at"]').first().click();
-  const onBoardToolbar = page.getByRole('toolbar', { name: 'Staged action controls' });
-  await onBoardToolbar.getByRole('button', { name: 'Place Card' }).click();
-
-  await expect(page.getByText('Place your explorer')).toBeVisible({ timeout: 20_000 });
-  await page.locator('g[role="button"][aria-label^="Tile "]').first().click();
-  await onBoardToolbar.getByRole('button', { name: 'Place Explorer' }).click();
-
-  // Turn 1 begins in Move phase -> Mid-Stride button is visible!
-  const midStrideBtn = page.getByRole('button', { name: 'Play Card Mid-Stride' });
-  await expect(midStrideBtn).toBeVisible({ timeout: 20_000 });
-  await midStrideBtn.click();
-
-  // Place a card mid-stride -> decline optional power -> Open Market draft picker opens!
-  await expect(page.getByText('Play a card')).toBeVisible();
-  await page.locator('g[role="button"][aria-label^="Place card at"]').first().click();
-  await onBoardToolbar.getByRole('button', { name: 'Play Card' }).click();
-
-  await expect(page.getByRole('button', { name: 'Skip' })).toBeVisible();
-  await page.getByRole('button', { name: 'Skip' }).click();
-
-  // Open Market draft dialog renders 3 face-up market cards + Draw Blind button
-  const marketDialog = page.getByRole('dialog', { name: 'Draft from Open Market' });
-  await expect(marketDialog).toBeVisible({ timeout: 15_000 });
-  await expect(marketDialog.getByRole('button', { name: 'Draw Blind from Deck' })).toBeVisible();
-  await marketDialog.locator('button[aria-label^="Draft "]').first().click();
-
-  // Drafting resolves cleanly and resumes the remaining Move steps (zero softlock!)
-  await expect(marketDialog).toBeHidden();
-  await expect(page.getByText(/Move \d+ steps?|Pick fork|Void ahead|Dead-end ahead/)).toBeVisible({
-    timeout: 15_000,
-  });
-
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
@@ -344,41 +248,6 @@ test('loads zero .wasm/model assets on Splash (/) and zero /api/models weights o
 
   expect(wasmUrls.length).toBeGreaterThan(0);
   expect(modelUrls).toEqual([]);
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
-});
-
-test('recovers safely from incoherent shared URLs on canonical fallback and clears alert via Use Canonical Rules', async ({
-  page,
-}) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => {
-    pageErrors.push(err.message);
-  });
-
-  // 1. Duplicate Sanctuary slot (deviance is already sanctuary in Canonical + knowHowMode:sanctuary)
-  await page.goto('/play?seed=incoherent-sanctuary&players=2&ai=easy&rx=knowHowMode:sanctuary');
-  const sanctuaryAlert = page.getByRole('alert');
-  await expect(sanctuaryAlert).toBeVisible();
-  await expect(sanctuaryAlert).toContainText('Ruleset Coherence');
-  await sanctuaryAlert.getByRole('button', { name: 'Use Canonical Rules' }).click();
-  await expect(page.getByRole('alert')).toBeHidden();
-  await expect(page.getByText('Choose your Goal')).toBeVisible();
-
-  // 2. Creativity board-or-market without Open Market
-  await page.goto('/play?seed=incoherent-creativity&players=2&ai=easy&cr=board-or-market');
-  const creativityAlert = page.getByRole('alert');
-  await expect(creativityAlert).toBeVisible();
-  await expect(creativityAlert).toContainText('Ruleset Coherence');
-  await creativityAlert.getByRole('button', { name: 'Use Canonical Rules' }).click();
-  await expect(page.getByRole('alert')).toBeHidden();
-  await expect(page.getByText('Choose your Goal')).toBeVisible();
-
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

@@ -13,6 +13,7 @@ pub mod metal_eval;
 pub mod model;
 pub mod rules_lab;
 pub mod selfplay;
+pub mod smoke_v13;
 #[cfg(feature = "metal-train")]
 pub mod trainer;
 pub mod trainer_guards;

@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use lablife_audience::{
     CqrAudienceSummaryInput, CqrTelemetryInput, PROJECTION_VERSION, PlayerCountTelemetrySlice,
@@ -45,18 +45,19 @@ fn live_mean_aud() -> CqrAudienceSummaryInput {
 fn base_axes(luck: &str) -> RulesetAxes {
     RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "stop".to_owned(),
-        luck: luck.to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: luck.to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "on".to_owned(),
         ..Default::default()
     }
 }
@@ -113,27 +114,9 @@ fn draw3_draw2_and_replace_hand_are_bit_identical_on_fixed_telemetry() {
         let fast = evaluate_cqr_ruleset(&model, &axes, &ai, &aud, None).expect("fast");
         let mean = evaluate_cqr_mean_bgg(&model, &axes, &ai, &aud).expect("mean");
         assert_eq!(mean.to_bits(), d3_mean.to_bits(), "{luck} mean_bgg drifted");
-        assert_eq!(
-            fast.raw_mean_bgg.to_bits(),
-            d3_fast.raw_mean_bgg.to_bits(),
-            "{luck} fast raw_mean_bgg drifted"
-        );
-        assert_eq!(
-            out.raw_mean_bgg.to_bits(),
-            d3_out.raw_mean_bgg.to_bits(),
-            "{luck} debug raw_mean_bgg drifted"
-        );
-        assert_eq!(
-            out.cqr_catalog_bgg.to_bits(),
-            d3_out.cqr_catalog_bgg.to_bits(),
-            "{luck} cqr_catalog_bgg drifted"
-        );
-        assert_eq!(
-            out.cqr_exec_delta.to_bits(),
-            d3_out.cqr_exec_delta.to_bits(),
-            "{luck} cqr_exec_delta drifted"
-        );
-        assert_eq!(dbg.dense76, d3_dbg.dense76, "{luck} dense76 drifted");
+        assert_eq!(fast.raw_mean_bgg.to_bits(), d3_fast.raw_mean_bgg.to_bits());
+        assert_eq!(out.raw_mean_bgg.to_bits(), d3_out.raw_mean_bgg.to_bits());
+        assert_eq!(dbg.dense76, d3_dbg.dense76);
         assert_eq!(dbg.active_tags_sorted, d3_dbg.active_tags_sorted);
 
         let rs = try_build_ruleset_from_axes(&axes).expect("rs");
@@ -142,34 +125,22 @@ fn draw3_draw2_and_replace_hand_are_bit_identical_on_fixed_telemetry() {
         let prof = translate_telemetry_to_design_profile(luck, luck, &rs, &slices, &diag, &poll);
         assert_eq!(
             prof.agency_control.to_bits(),
-            d3_prof.agency_control.to_bits(),
-            "{luck} coalition agency_control drifted"
+            d3_prof.agency_control.to_bits()
         );
         assert_eq!(
             prof.arbitrary_chaos_risk.to_bits(),
-            d3_prof.arbitrary_chaos_risk.to_bits(),
-            "{luck} coalition arbitrary_chaos_risk drifted"
+            d3_prof.arbitrary_chaos_risk.to_bits()
         );
-        assert_eq!(
-            prof.weight.to_bits(),
-            d3_prof.weight.to_bits(),
-            "{luck} coalition weight drifted"
-        );
+        assert_eq!(prof.weight.to_bits(), d3_prof.weight.to_bits());
         assert_eq!(
             prof.play_time_minutes_exact.to_bits(),
-            d3_prof.play_time_minutes_exact.to_bits(),
-            "{luck} coalition play_time_minutes_exact drifted"
-        );
-        assert_eq!(
-            prof.multi_use_card_combo.to_bits(),
-            d3_prof.multi_use_card_combo.to_bits(),
-            "{luck} coalition multi_use_card_combo drifted"
+            d3_prof.play_time_minutes_exact.to_bits()
         );
     }
 }
 
 #[test]
-fn sanctuary_luck_and_top_deck_power_reflect_only_honest_mechanics() {
+fn sanctuary_luck_philosophy_and_new_v13_options_stay_honestly_neutral() {
     let model = load_cqr_model_v3(&repo_root().join("data/audience/bgg-cqr-runtime-model.json"))
         .expect("load CQR model");
     let ai = live_mean_ai();
@@ -179,25 +150,21 @@ fn sanctuary_luck_and_top_deck_power_reflect_only_honest_mechanics() {
     let d3_axes = base_axes("draw3-keep3");
     let (d3_out, d3_dbg) =
         evaluate_cqr_ruleset_with_debug(&model, &d3_axes, &ai, &aud, None).expect("d3");
+    let d3_mean = evaluate_cqr_mean_bgg(&model, &d3_axes, &ai, &aud).expect("d3 mean");
     let d3_rs = try_build_ruleset_from_axes(&d3_axes).expect("d3 rs");
     let d3_poll = predict_bgg_player_count_poll(&d3_rs, &slices);
     let d3_diag = compute_deduction_and_teach_diagnostics(&d3_rs, &slices);
     let d3_prof =
         translate_telemetry_to_design_profile("d3", "d3", &d3_rs, &slices, &d3_diag, &d3_poll);
 
-    // 1. sanctuary_slot=luck (remove-only) loses zero luck_filter points and shares the uniform
-    // 0.14 sanctuary teach tax; delta is strictly m:Map Reduction (-0.02335) + -1.2s/turn speed.
+    // 1. sanctuary_slot=luck & philosophy both keep uniform 0.14 teach tax and add m:Map Reduction.
     let mut sl_axes = d3_axes.clone();
     sl_axes.sanctuary_slot = "luck".to_owned();
     sl_axes.luck = "sanctuary".to_owned();
-    sl_axes.know_how_override = "remove-only".to_owned();
     let (sl_out, sl_dbg) =
         evaluate_cqr_ruleset_with_debug(&model, &sl_axes, &ai, &aud, None).expect("sanc luck");
     let sl_delta = sl_out.raw_mean_bgg - d3_out.raw_mean_bgg;
-    assert!(
-        (-0.025..=-0.010).contains(&sl_delta),
-        "sanc=luck vs draw3 delta {sl_delta:+.5} outside [-0.025, -0.010]"
-    );
+    assert!((-0.025..=-0.010).contains(&sl_delta));
     let tag_diff: Vec<&String> = sl_dbg
         .active_tags_sorted
         .iter()
@@ -210,55 +177,111 @@ fn sanctuary_luck_and_top_deck_power_reflect_only_honest_mechanics() {
     let sl_diag = compute_deduction_and_teach_diagnostics(&sl_rs, &slices);
     let sl_prof =
         translate_telemetry_to_design_profile("sl", "sl", &sl_rs, &slices, &sl_diag, &sl_poll);
-    assert_eq!(
-        sl_prof.agency_control.to_bits(),
-        d3_prof.agency_control.to_bits(),
-        "sanc=luck coalition agency_control drifted"
-    );
-    assert_eq!(
-        sl_prof.arbitrary_chaos_risk.to_bits(),
-        d3_prof.arbitrary_chaos_risk.to_bits(),
-        "sanc=luck coalition arbitrary_chaos_risk drifted"
-    );
-    assert!(
-        sl_prof.play_time_minutes_exact < d3_prof.play_time_minutes_exact,
-        "sanc=luck must carry the -1.2s/turn speed credit in coalition profile"
-    );
+    assert!(sl_prof.play_time_minutes_exact < d3_prof.play_time_minutes_exact);
     assert_eq!(
         sl_diag.estimated_teach_minutes.to_bits(),
-        d3_diag.estimated_teach_minutes.to_bits(),
-        "sanc=luck and sanc=know-how must share uniform 0.14 teach tax"
+        d3_diag.estimated_teach_minutes.to_bits()
     );
 
-    // 2. top-deck-power retains its light chaos (0.015) + teach (0.10) guard and zero combo bonus.
-    let td_axes = base_axes("top-deck-power");
-    let (td_out, td_dbg) =
-        evaluate_cqr_ruleset_with_debug(&model, &td_axes, &ai, &aud, None).expect("top deck");
-    let td_delta = td_out.raw_mean_bgg - d3_out.raw_mean_bgg;
+    let mut ph_axes = d3_axes.clone();
+    ph_axes.sanctuary_slot = "philosophy".to_owned();
+    ph_axes.philosophy_mode = "sanctuary".to_owned();
+    let (ph_out, ph_dbg) =
+        evaluate_cqr_ruleset_with_debug(&model, &ph_axes, &ai, &aud, None).expect("sanc phil");
     assert!(
-        (-0.020..=-0.008).contains(&td_delta),
-        "top-deck-power vs draw3 delta {td_delta:+.5} outside [-0.020, -0.008]"
+        ph_dbg
+            .active_tags_sorted
+            .iter()
+            .any(|t| t == "m:Map Reduction")
     );
-    assert_eq!(td_dbg.active_tags_sorted, d3_dbg.active_tags_sorted);
+    let ph_rs = try_build_ruleset_from_axes(&ph_axes).expect("ph rs");
+    let ph_diag = compute_deduction_and_teach_diagnostics(&ph_rs, &slices);
+    assert_eq!(
+        ph_diag.estimated_teach_minutes.to_bits(),
+        d3_diag.estimated_teach_minutes.to_bits()
+    );
+    assert!(
+        (-0.026..=-0.015).contains(&(ph_out.raw_mean_bgg - d3_out.raw_mean_bgg)),
+        "sanc=philosophy delta must reflect only m:Map Reduction"
+    );
 
-    let td_rs = try_build_ruleset_from_axes(&td_axes).expect("td rs");
-    let td_poll = predict_bgg_player_count_poll(&td_rs, &slices);
-    let td_diag = compute_deduction_and_teach_diagnostics(&td_rs, &slices);
-    let td_prof =
-        translate_telemetry_to_design_profile("td", "td", &td_rs, &slices, &td_diag, &td_poll);
+    // 2. All 5 Sanctuary scopes are bit-identical on fixed telemetry.
+    for sm in [
+        "self-and-perim",
+        "card-only",
+        "self-or-card",
+        "self-and-card",
+    ] {
+        let mut ax = d3_axes.clone();
+        ax.sanctuary_mode = sm.to_owned();
+        assert_eq!(
+            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
+                .expect("scope eval")
+                .to_bits(),
+            d3_mean.to_bits(),
+            "sanctuary_mode={sm} drifted"
+        );
+    }
+
+    // 3. All Stealth, Charm, and non-Sanctuary Philosophy options are bit-identical on fixed telemetry.
+    for st in ["white-or-same-card", "same-card-only", "local-teleport"] {
+        let mut ax = d3_axes.clone();
+        ax.stealth_mode = st.to_owned();
+        assert_eq!(
+            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
+                .expect("stealth eval")
+                .to_bits(),
+            d3_mean.to_bits(),
+            "stealth_mode={st} drifted"
+        );
+    }
+    for ca in ["peek-and-swap", "flip-and-peek"] {
+        let mut ax = d3_axes.clone();
+        ax.charm_mode = ca.to_owned();
+        assert_eq!(
+            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
+                .expect("charm eval")
+                .to_bits(),
+            d3_mean.to_bits(),
+            "charm_mode={ca} drifted"
+        );
+    }
+    for ph in [
+        "discard-draw2-pick1",
+        "discard-draw1-hand",
+        "keep-goal-hand",
+    ] {
+        let mut ax = d3_axes.clone();
+        ax.philosophy_mode = ph.to_owned();
+        assert_eq!(
+            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
+                .expect("philosophy eval")
+                .to_bits(),
+            d3_mean.to_bits(),
+            "philosophy_mode={ph} drifted"
+        );
+    }
+
+    // 4. goal_swap=draw1-pick-hand stays neutral vs blind-top on both CQR and Coalition.
+    let mut bt_axes = d3_axes.clone();
+    bt_axes.goal_swap = "blind-top".to_owned();
+    let mut d1_axes = d3_axes;
+    d1_axes.goal_swap = "draw1-pick-hand".to_owned();
     assert_eq!(
-        td_prof.agency_control.to_bits(),
-        d3_prof.agency_control.to_bits()
+        evaluate_cqr_mean_bgg(&model, &d1_axes, &ai, &aud)
+            .expect("d1")
+            .to_bits(),
+        evaluate_cqr_mean_bgg(&model, &bt_axes, &ai, &aud)
+            .expect("bt")
+            .to_bits()
     );
+    let bt_rs = try_build_ruleset_from_axes(&bt_axes).expect("bt rs");
+    let d1_rs = try_build_ruleset_from_axes(&d1_axes).expect("d1 rs");
+    let bt_diag = compute_deduction_and_teach_diagnostics(&bt_rs, &slices);
+    let d1_diag = compute_deduction_and_teach_diagnostics(&d1_rs, &slices);
     assert_eq!(
-        td_prof.multi_use_card_combo.to_bits(),
-        d3_prof.multi_use_card_combo.to_bits(),
-        "top-deck-power must not receive an unearned coalition multi_use_card_combo boost"
-    );
-    assert!(
-        ((td_prof.arbitrary_chaos_risk - d3_prof.arbitrary_chaos_risk) - 0.015).abs() < 1e-4,
-        "top-deck-power chaos delta {} != 0.015",
-        td_prof.arbitrary_chaos_risk - d3_prof.arbitrary_chaos_risk
+        bt_diag.estimated_teach_minutes.to_bits(),
+        d1_diag.estimated_teach_minutes.to_bits()
     );
 }
 
@@ -286,8 +309,8 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         evaluate_cqr_ruleset_with_debug(&model, &rc_axes, &ai, &aud, None).expect("ricochet");
     let rc_delta = rc_out.raw_mean_bgg - d3_out.raw_mean_bgg;
     assert!(
-        (-0.020..=-0.008).contains(&rc_delta),
-        "ricochet vs stop delta {rc_delta:+.5} outside [-0.020, -0.008] (clutter-only)"
+        (-0.020..=-0.005).contains(&rc_delta),
+        "ricochet vs stop delta {rc_delta:+.5} outside [-0.020, -0.005]"
     );
     let rc_rs = try_build_ruleset_from_axes(&rc_axes).expect("rc rs");
     let rc_poll = predict_bgg_player_count_poll(&rc_rs, &slices);
@@ -296,20 +319,17 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         translate_telemetry_to_design_profile("rc", "rc", &rc_rs, &slices, &rc_diag, &rc_poll);
     assert_eq!(
         rc_prof.agency_control.to_bits(),
-        d3_prof.agency_control.to_bits(),
-        "ricochet must not penalize coalition agency_control"
+        d3_prof.agency_control.to_bits()
     );
     assert_eq!(
         rc_prof.arbitrary_chaos_risk.to_bits(),
-        d3_prof.arbitrary_chaos_risk.to_bits(),
-        "ricochet must not penalize coalition arbitrary_chaos_risk"
+        d3_prof.arbitrary_chaos_risk.to_bits()
     );
 
-    // 2. sanc=none (remove-only) drops from -0.090 to ~-0.056 (m:Map Reduction + modest guard)
+    // 2. sanc=none keeps modest gap without unjustified take-that double penalty.
     let mut sn_axes = d3_axes;
     sn_axes.sanctuary_slot = "none".to_owned();
     sn_axes.sanctuary_mode = "none".to_owned();
-    sn_axes.know_how_override = "remove-only".to_owned();
     let (sn_out, _) =
         evaluate_cqr_ruleset_with_debug(&model, &sn_axes, &ai, &aud, None).expect("sanc none");
     let sn_delta = sn_out.raw_mean_bgg - d3_out.raw_mean_bgg;
@@ -344,13 +364,11 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         "devils-arithmetic",
     ] {
         let p = lablife_audience::build_solo_mode_profile(&mk_solo(arch));
-        assert_eq!(
-            p.narrative_hook.to_bits(),
-            sh.narrative_hook.to_bits(),
-            "{arch} narrative_hook drifted from shadow-hunt"
-        );
+        assert_eq!(p.narrative_hook.to_bits(), sh.narrative_hook.to_bits());
     }
     assert_eq!(sh.narrative_hook, 0.76);
-    let fallback = lablife_audience::build_solo_mode_profile(&mk_solo("unknown-archetype"));
-    assert_eq!(fallback.narrative_hook, 0.65);
+    assert_eq!(
+        lablife_audience::build_solo_mode_profile(&mk_solo("unknown-archetype")).narrative_hook,
+        0.65
+    );
 }

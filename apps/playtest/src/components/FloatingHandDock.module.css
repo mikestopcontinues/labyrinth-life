@@ -364,6 +364,12 @@
     }
   }
 
+  .cardSlot.isDisabledCard {
+    opacity: 0.42;
+    filter: grayscale(0.65);
+    pointer-events: none;
+  }
+
   .cardSlot.isExpanded .inspectBadge {
     pointer-events: auto;
     opacity: 1;

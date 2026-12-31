@@ -17,7 +17,7 @@ import { createGame, getLegalActions } from './engine';
 import { RULESET_PRESETS } from './ruleset';
 import { createDefaultPlayers, runSimulation } from './simulate';
 
-const MP_ENCODER_HASH = 0xdadb_4720_b656_310en;
+const MP_ENCODER_HASH = 0x419b_39eb_ac5b_8c57n;
 
 /**
  * Constructs a valid, finite, deterministic `LLNN` v1 MP AlphaZero weight buffer in memory
@@ -105,7 +105,7 @@ function buildDeterministicMpLlnnBytes(): Uint8Array {
   return out;
 }
 
-function loadLocalV12OrSyntheticLlnn(): Uint8Array {
+function localLegacyV12LlnnIfPresent(): Uint8Array | null {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const v12Path = path.resolve(
     here,
@@ -114,7 +114,7 @@ function loadLocalV12OrSyntheticLlnn(): Uint8Array {
   if (fs.existsSync(v12Path)) {
     return new Uint8Array(fs.readFileSync(v12Path));
   }
-  return buildDeterministicMpLlnnBytes();
+  return null;
 }
 
 describe('AI difficulty levels and headless simulation', () => {
@@ -149,17 +149,14 @@ describe('AI difficulty levels and headless simulation', () => {
     expect(report.seatWinRates[1]!).toBeGreaterThan(report.seatWinRates[0]!);
   }, 30_000);
 
-  test('supports v8 human playtesting kit presets with 0 invariant failures', () => {
+  test('supports all v13 ruleset presets with 0 invariant failures', () => {
     for (const presetId of [
-      'v8-kit1-double-crown',
-      'v8-kit2-simpler-ring',
-      'v8-kit3-max-bgg-open',
-      'v8-kit4-purist-1edit',
-      'v8-kit1-playmat-pm9',
-      'mp-frontier-open',
-      'mp-frontier-pm18',
-      'mp-frontier-pm9',
-      'all-cards-connected',
+      'v13-open-canonical',
+      'v13-pm18-canonical',
+      'v13-single-card-sanctuary',
+      'v13-peek-and-swap',
+      'v13-keep-goal-hand',
+      'v13-local-teleport',
     ]) {
       const preset = RULESET_PRESETS.find((p) => p.id === presetId);
       expect(preset, `preset ${presetId} must exist`).toBeDefined();
@@ -169,7 +166,7 @@ describe('AI difficulty levels and headless simulation', () => {
         playerCount: 2,
         difficulties: ['medium', 'medium'],
         targetPoints: 10,
-        ruleset: preset!,
+        ruleset: preset!.spec,
         checkInvariants: true,
       });
       expect(report.gamesCompleted).toBe(2);
@@ -177,10 +174,10 @@ describe('AI difficulty levels and headless simulation', () => {
     }
   }, 45_000);
 
-  test('loads LLNN v12 weights (or deterministic LLNN fallback in clean CI) and runs calibrated AlphaZero tiers inside Rust WASM', async () => {
-    const validBytes = loadLocalV12OrSyntheticLlnn();
+  test('loads deterministic v13 LLNN weights inside Rust WASM and rejects legacy v12 hash mismatch cleanly', async () => {
+    const validBytes = buildDeterministicMpLlnnBytes();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lablife-llnn-test-'));
-    const tmpModelPath = path.join(tmpDir, 'test-v12.llnn');
+    const tmpModelPath = path.join(tmpDir, 'test-v13.llnn');
     try {
       fs.writeFileSync(tmpModelPath, validBytes);
       await initEngine({ alphazeroWeightsPath: tmpModelPath });
@@ -189,20 +186,29 @@ describe('AI difficulty levels and headless simulation', () => {
       expect(hasModelSlot('default')).toBe(true);
       expect(hasModelSlot('nonexistent-slot')).toBe(false);
 
-      // Explicitly verify the deterministic in-memory LLNN builder also loads cleanly into Rust WASM
       loadModelSlot('preview', buildDeterministicMpLlnnBytes());
       expect(hasModelSlot('preview')).toBe(true);
       expect(lastWeightLoadError()).toBeNull();
 
-      const kit1 = RULESET_PRESETS.find((p) => p.id === 'v8-kit1-double-crown');
-      expect(kit1).toBeDefined();
+      const legacyV12 = localLegacyV12LlnnIfPresent();
+      if (legacyV12) {
+        expect(() => loadModelSlot('legacy-v12', legacyV12)).toThrow();
+        expect(hasModelSlot('legacy-v12')).toBe(false);
+        expect(lastWeightLoadError()).not.toBeNull();
+        // Reload valid v13 default to leave clean state
+        loadAlphaZeroWeights(validBytes);
+        expect(lastWeightLoadError()).toBeNull();
+      }
+
+      const singleCard = RULESET_PRESETS.find((p) => p.id === 'v13-single-card-sanctuary');
+      expect(singleCard).toBeDefined();
       const report = runSimulation({
         games: 4,
-        seedPrefix: 'wasm-az-v12-test',
+        seedPrefix: 'wasm-az-v13-test',
         playerCount: 2,
         difficulties: ['az-club', 'az-novice'],
         targetPoints: 12,
-        ruleset: kit1!,
+        ruleset: singleCard!.spec,
         alphazeroSims: 16,
         checkInvariants: true,
       });
@@ -213,7 +219,7 @@ describe('AI difficulty levels and headless simulation', () => {
       const state = createGame({
         seed: 'az-default-sims-check',
         players: createDefaultPlayers(2, ['az-novice', 'az-novice']),
-        ruleset: kit1!,
+        ruleset: singleCard!.spec,
       });
       const spy = vi.spyOn(ensureWasmReady(), 'wasm_choose_ai_action');
       try {

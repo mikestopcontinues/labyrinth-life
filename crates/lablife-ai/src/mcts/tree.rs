@@ -5,7 +5,7 @@ use crate::encoder::{
 };
 use lablife_nn::LeafCache;
 use lablife_rules::engine::{apply_action, apply_action_mut, get_legal_actions};
-use lablife_rules::types::{GameAction, GamePhase, GameState, GoalSwapSource};
+use lablife_rules::types::{GameAction, GamePhase, GameState};
 
 /// 4-way ILP 128-bit hash over exact `(state_feat, action_feats)` neural-net inputs (~100 ns/leaf).
 /// Breaks the serial multiply dependency chain so Apple Silicon executes 4 lanes per cycle while
@@ -91,16 +91,13 @@ pub(super) fn advance_forced_child(
         }
         if let GamePhase::SelectSwappedGoal {
             player_id,
-            ref source,
+            ref candidates,
             ..
         } = next_state.phase
         {
             let mut stack_cands = [0u16; 4];
             let mut overflow_cands = Vec::new();
-            let src_slice: &[lablife_core::CardId] = match source {
-                GoalSwapSource::Crossroads => &next_state.crossroads_cards,
-                GoalSwapSource::Drawn(c) => c,
-            };
+            let src_slice: &[lablife_core::CardId] = candidates;
             let cands: &[lablife_core::CardId] = if src_slice.len() <= stack_cands.len() {
                 stack_cands[..src_slice.len()].copy_from_slice(src_slice);
                 &stack_cands[..src_slice.len()]
@@ -208,13 +205,10 @@ pub(super) fn select_puct_slot(
     fpu_reduction: f32,
 ) -> usize {
     let node = &nodes[node_idx];
-    let is_twin = node.state.is_twin_explorers;
     let total_v = (node.visits + node.in_flight as u32).max(1) as f32;
     let parent_sqrt = total_v.sqrt();
     let parent_q = if node.visits > 0 {
-        actor_val_sum(is_twin, &node.value_sum, actor) / (node.visits as f32)
-    } else if is_twin {
-        0.5
+        actor_val_sum(&node.value_sum, actor) / (node.visits as f32)
     } else {
         1.0 / (node.state.players.len().max(1) as f32)
     };
@@ -228,7 +222,7 @@ pub(super) fn select_puct_slot(
                 let cn = &nodes[c_idx];
                 let eff_v = cn.visits + cn.in_flight as u32;
                 if cn.visits > 0 {
-                    let base_q = actor_val_sum(is_twin, &cn.value_sum, actor) / (cn.visits as f32);
+                    let base_q = actor_val_sum(&cn.value_sum, actor) / (cn.visits as f32);
                     let vl_q = (base_q - 0.04 * (cn.in_flight as f32)).max(0.0);
                     (vl_q, eff_v)
                 } else {

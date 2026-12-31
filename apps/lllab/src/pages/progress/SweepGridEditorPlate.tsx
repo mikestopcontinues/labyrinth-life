@@ -21,9 +21,9 @@ const AXIS_GROUPS: readonly {
   readonly key: SweepAxisMeta['group'];
   readonly title: string;
 }[] = [
-  { key: 'turn', title: 'Board & Turn' },
+  { key: 'turn', title: 'Table & Movement' },
   { key: 'hazards', title: 'Hazards' },
-  { key: 'void', title: 'Void & Market' },
+  { key: 'void', title: 'Void Swap' },
   { key: 'powers', title: 'Powers' },
 ];
 
@@ -40,10 +40,8 @@ function AxisCard(props: AxisCardProps) {
   const selected = () => readAxisValues(props.draft.axes, props.meta.key);
   const isDimmed = () =>
     (props.meta.key === 'sanctuary_mode' && !props.stats.usesSanctuaryMode) ||
-    (props.meta.key === 'know_how_override' && !props.stats.usesKnowHow) ||
-    (props.meta.key === 'goal_swap' && !props.stats.usesGoalSwap) ||
     (props.meta.key === 'luck' && !props.stats.usesLuck) ||
-    (props.meta.key === 'creativity_mode' && !props.stats.usesCreativityMode);
+    (props.meta.key === 'philosophy_mode' && !props.stats.usesPhilosophy);
 
   return (
     <Plate class={cx(styles.axisCard, isDimmed() && styles.isDimmed)}>
@@ -54,14 +52,10 @@ function AxisCard(props: AxisCardProps) {
       <Show when={isDimmed()}>
         <div class={styles.dimBanner}>
           {props.meta.key === 'sanctuary_mode'
-            ? 'Applies when Sanctuary replaces Know-How, Luck, or Deviance.'
-            : props.meta.key === 'goal_swap'
-              ? 'Applies when Void = Optional goal swap.'
-              : props.meta.key === 'luck'
-                ? 'Applies when Sanctuary does not replace Luck.'
-                : props.meta.key === 'creativity_mode'
-                  ? 'Applies when Open Market (2 or 3) is active.'
-                  : 'Applies when Know-How remains in the deck.'}
+            ? 'Applies when Sanctuary replaces Know-How, Luck, or Philosophy.'
+            : props.meta.key === 'luck'
+              ? 'Applies when Sanctuary does not replace Luck.'
+              : 'Applies when Sanctuary does not replace Philosophy.'}
         </div>
       </Show>
 
@@ -222,7 +216,7 @@ export function SweepGridEditorPlate(props: SweepGridEditorPlateProps) {
                   <span>{TARGET_RANGE_MIN_BOUND}</span>
                   <span>15</span>
                   <span>25</span>
-                  <span>35</span>
+                  <span>34</span>
                   <span>{TARGET_RANGE_MAX_BOUND}</span>
                 </div>
               </div>

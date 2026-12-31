@@ -2,14 +2,13 @@
 // Regenerate with `UPDATE_WASM_TYPES=1 cargo test -p lablife-wasm --features ts --test wire_tests wasm_wire_types_ts_matches_generated_contract`.
 
 import type {
-AvatarAbility,
 Facing,
 HexCoord,
 Portal,
 Power,
+RulesetSpec,
 TileType,
 TurnOrderChoice,
-WireRulesetConfig,
 } from './types';
 
 export type WireDeckConfig = { maxDelta: number, maxTries: number, spanValue: number, exitValue: number, };
@@ -26,7 +25,7 @@ export type WirePlacedCard = { cardId: number, coord: HexCoord, rotation: number
 
 export type WirePlayerConfig = { name: string, control: string, color: string, };
 
-export type WirePlayerState = { id: number, name: string, control: string, color: string, score: number, goalCardId: number | null, hand: Array<number>, explorer: WireExplorerState | null, lastScoreChangeTurn: number, avatarAbility: AvatarAbility, avatarCharges: number, wardUntilTurn: number, sabotageImmuneUntilTurn: number, perimeterShieldCoord?: HexCoord, perimeterShieldUntilTurn: number, perimeterProtectsInhabitants: boolean, chaptersCompleted: number, };
+export type WirePlayerState = { id: number, name: string, control: string, color: string, score: number, goalCardId: number | null, hand: Array<number>, handKnownBy: Array<number>, explorer: WireExplorerState | null, lastScoreChangeTurn: number, sabotageImmuneUntilTurn: number, perimeterShieldCoord?: HexCoord, perimeterShieldUntilTurn: number, shieldedCardId?: number, cardShieldUntilTurn: number, chaptersCompleted: number, };
 
 export type WireAfterMove = "play-card" | "choose-power" | "finish-power" | "finish-greed-power" | "end-turn" | "chapter-pivot-end-turn";
 
@@ -34,19 +33,23 @@ export type WireActiveMoveContext = { targetPlayerId: number, controllerPlayerId
 
 export type WirePendingPowerContext = { power: Power, sourceKey: string, chainSources: Array<string>, chainPowers: Array<Power>, greedDepth: number, };
 
-export type WireExhaustionResume = { "kind": "end-turn" } | { "kind": "after-play-move" } | { "kind": "greed-first-draw", greedDepth: number, } | { "kind": "greed-bonus", greedDepth: number, } | { "kind": "void-goal", playerId: number, move: WireActiveMoveContext, } | { "kind": "luck-draw", remaining: number, isGreedBonus: boolean, } | { "kind": "philosophy-draw", isGreedBonus: boolean, };
+export type WireTurnResume = { "kind": "end-turn" } | { "kind": "after-play-move" } | { "kind": "greed-first-draw", greedDepth: number, } | { "kind": "greed-bonus", greedDepth: number, } | { "kind": "luck-draw", remaining: number, isGreedBonus: boolean, } | { "kind": "philosophy-draw", isGreedBonus: boolean, };
 
-export type WireGameOverReason = "target-reached" | "sudden-death-ended" | "draw-exhausted" | "deadlock-tie";
+export type WireGoalSwapResume = { "kind": "void-move", move: WireActiveMoveContext, } | { "kind": "chapter-pivot" } | { "kind": "philosophy", isGreedBonus: boolean, };
 
-export type WireGamePhase = { "kind": "setup-goal", playerIndex: number, } | { "kind": "setup-place", playerIndex: number, } | { "kind": "setup-explorer", playerIndex: number, } | { "kind": "choose-turn-order" } | { "kind": "move", move: WireActiveMoveContext, } | { "kind": "choose-void-goal", playerId: number, move: WireActiveMoveContext, } | { "kind": "select-swapped-goal", playerId: number, candidateCardIds: Array<number>, sourceKind: "crossroads" | "drawn", move: WireActiveMoveContext, } | { "kind": "play-card", isGreedBonus: boolean, greedDepth: number, } | { "kind": "choose-power", playedCardId: number, isGreedBonus: boolean, greedDepth: number, luckChainSources?: Array<string>, luckChainPowers?: Array<Power>, } | { "kind": "resolve-power", pending: WirePendingPowerContext, isGreedBonus: boolean, } | { "kind": "draft-market", resume: WireExhaustionResume, } | { "kind": "trim-hand", maxHand: number, resume: WireExhaustionResume, } | { "kind": "draw-exhausted", deciderPlayerId: number, resume: WireExhaustionResume, } | { "kind": "game-over", winnerIds: Array<number>, reason: string, reasonKind?: WireGameOverReason, };
+export type WireGoalPickResume = { "kind": "void-move", move: WireActiveMoveContext, } | { "kind": "philosophy", isGreedBonus: boolean, };
+
+export type WireSanctuaryTarget = { "kind": "none" } | { "kind": "perimeter" } | { "kind": "card", cardId: number, };
+
+export type WireGameOverReason = "target-reached" | "draw-exhausted" | "deadlock-tie";
+
+export type WireGamePhase = { "kind": "setup-goal", playerIndex: number, } | { "kind": "setup-place", playerIndex: number, } | { "kind": "setup-explorer", playerIndex: number, } | { "kind": "choose-turn-order" } | { "kind": "move", move: WireActiveMoveContext, } | { "kind": "choose-void-goal", playerId: number, move: WireActiveMoveContext, } | { "kind": "select-swapped-goal", playerId: number, candidates: Array<number>, resume: WireGoalSwapResume, } | { "kind": "pick-goal-from-hand", playerId: number, disallowCardId?: number, resume: WireGoalPickResume, } | { "kind": "play-card", isGreedBonus: boolean, greedDepth: number, } | { "kind": "choose-power", playedCardId: number, isGreedBonus: boolean, greedDepth: number, sideHustleChainSources?: Array<string>, sideHustleChainPowers?: Array<Power>, } | { "kind": "resolve-power", pending: WirePendingPowerContext, isGreedBonus: boolean, } | { "kind": "charm-swap", targetPlayerId: number, isGreedBonus: boolean, } | { "kind": "trim-hand", maxHand: number, resume: WireTurnResume, } | { "kind": "game-over", winnerIds: Array<number>, reason: string, reasonKind?: WireGameOverReason, };
 
 export type WireGameEvent = { seq: number, turn: number, playerId: number, kind: string, summary: string, power?: Power, fizzled?: boolean, pointsDelta?: number, };
 
-export type WireGameState = { seed: string, rngState: number, ruleset: WireRulesetConfig, targetPoints: number, cardsById: { [key in string]: WireCardDef }, drawPile: Array<number>, discardPile: Array<number>, board: { [key in string]: WirePlacedCard }, players: Array<WirePlayerState>, activePlayerIndex: number, turn: number, suddenDeath: boolean, reshuffles: number, turnMoved: boolean, turnPlayedCard: boolean, turnUsedAvatar: boolean, pendingHandTrim: boolean, bonusMoveSteps: number, crossroadsCards: Array<number>, marketCards: Array<number>, marketBlindStreak: number, pendingChapterPivots: number, isTwinExplorers: boolean, turnScoredCoords: Array<[number, HexCoord]>, finalRoundTriggered: boolean, sideHustleFollowup?: [number, Power, number], pausedMove?: WireActiveMoveContext, deferredGreedDepth?: number, phase: WireGamePhase, events: Array<WireGameEvent>, };
+export type WireGameState = { seed: string, rngState: number, ruleset: RulesetSpec, targetPoints: number, cardsById: { [key in string]: WireCardDef }, drawPile: Array<number>, discardPile: Array<number>, board: { [key in string]: WirePlacedCard }, players: Array<WirePlayerState>, activePlayerIndex: number, turn: number, reshuffles: number, turnMoved: boolean, turnPlayedCard: boolean, pendingHandTrim: boolean, bonusMoveSteps: number, pendingChapterPivots: number, turnScoredCoords: Array<[number, HexCoord]>, sideHustleFollowup?: [number, Power, number], phase: WireGamePhase, events: Array<WireGameEvent>, };
 
-export type WireExhaustionModeChoice = "sudden-death" | "armageddon";
-
-export type WireGameAction = { "type": "setup-goal", cardId: number, } | { "type": "setup-place", cardId: number, coord: HexCoord, rotation: number, } | { "type": "setup-explorer", pos: WireTilePos, facing: Facing, } | { "type": "choose-turn-order", order: TurnOrderChoice, } | { "type": "use-avatar-ability" } | { "type": "step-move", branch?: Portal, } | { "type": "choose-void-goal", swapGoal: boolean, } | { "type": "select-swapped-goal", cardId: number, } | { "type": "play-card", cardId: number, coord: HexCoord, rotation: number, } | { "type": "choose-power", power: Power, } | { "type": "decline-power" } | { "type": "power-fizzle" } | { "type": "power-curiosity", facing: Facing, } | { "type": "power-charm", targetPlayerId: number, facing: Facing, } | { "type": "power-gusto" } | { "type": "power-command", targetPlayerId: number, } | { "type": "power-stealth", dest: WireTilePos, facing: Facing, } | { "type": "power-logic", cardKey: string, rotation: number, } | { "type": "power-brawn", fromKey: string, toCoord: HexCoord, rotation: number, } | { "type": "power-deviance", keyA: string, keyB: string, rotationA: number, rotationB: number, } | { "type": "power-creativity", handCardId: number, targetKey: string, rotation: number, } | { "type": "power-creativity-market", handCardId: number, marketCardId: number, } | { "type": "power-know-how", cardKey: string, } | { "type": "power-sanctuary", protectPerimeter: boolean, } | { "type": "power-luck" } | { "type": "power-philosophy", newGoalCardId: number, } | { "type": "power-faith", power: Power, } | { "type": "power-wit", power: Power, } | { "type": "power-greed" } | { "type": "power-lust", handCardId: number, power: Power, } | { "type": "discard-hand-card", cardId: number, } | { "type": "draft-market-card", cardId: number | null, } | { "type": "choose-exhaustion", mode: WireExhaustionModeChoice, } | { "type": "greed-reinvent-goal", cardId: number, } | { "type": "pause-move-to-play" };
+export type WireGameAction = { "type": "setup-goal", cardId: number, } | { "type": "setup-place", cardId: number, coord: HexCoord, rotation: number, } | { "type": "setup-explorer", pos: WireTilePos, facing: Facing, } | { "type": "choose-turn-order", order: TurnOrderChoice, } | { "type": "step-move", branch?: Portal, } | { "type": "choose-void-goal", swapGoal: boolean, } | { "type": "select-swapped-goal", cardId: number, } | { "type": "pick-goal-from-hand", cardId: number, } | { "type": "play-card", cardId: number, coord: HexCoord, rotation: number, } | { "type": "greed-reinvent-goal", cardId: number, } | { "type": "choose-power", power: Power, } | { "type": "decline-power" } | { "type": "power-fizzle" } | { "type": "power-curiosity", facing: Facing, } | { "type": "power-charm", targetPlayerId: number, facing?: Facing, } | { "type": "charm-swap-cards", ownCardId?: number, targetCardId?: number, } | { "type": "power-gusto" } | { "type": "power-command", targetPlayerId: number, } | { "type": "power-stealth", dest: WireTilePos, facing: Facing, } | { "type": "power-logic", cardKey: string, rotation: number, } | { "type": "power-brawn", fromKey: string, toCoord: HexCoord, rotation: number, } | { "type": "power-deviance", keyA: string, keyB: string, rotationA: number, rotationB: number, } | { "type": "power-creativity", handCardId: number, targetKey: string, rotation: number, } | { "type": "power-know-how", cardKey: string, } | { "type": "power-sanctuary", protectSelf: boolean, target: WireSanctuaryTarget, } | { "type": "power-luck" } | { "type": "power-philosophy" } | { "type": "power-faith", power: Power, } | { "type": "power-wit", power: Power, } | { "type": "power-greed" } | { "type": "power-lust", handCardId: number, power: Power, } | { "type": "discard-hand-card", cardId: number, };
 
 export type WireStepOption = { branch: Portal, next: WireExplorerState, enteredCardKey: string | null, };
 

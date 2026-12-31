@@ -1,9 +1,8 @@
 use super::AxisId;
-use crate::id::INFINITE_PLAYMAT_RADIUS;
 use crate::ruleset::{
-    ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, DevianceMode, FaithMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, PlaymatRimMode,
-    RulesetConfig, SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+    BoardTopology, ChaptersMode, CharmMode, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope, SideHustleMode,
+    StealthMode,
 };
 use thiserror::Error;
 
@@ -33,79 +32,41 @@ fn unknown_value(axis: AxisId, value: &str) -> AxisApplyError {
     }
 }
 
-/// Canonical `WireRulesetConfig` / `RulesetTunableDefaults` camelCase wire keys owned by an
-/// `(AxisId, option_value)` pair. Co-located with [`apply_axis_value`] so `lablife-codegen`
-/// derives wire patches directly from `lablife-core` with zero hand-maintained mirror list.
+/// Top-level `RulesetSpec` camelCase field names owned by `axis`.
 #[must_use]
-pub fn axis_owned_wire_keys(axis: AxisId, option_value: &str) -> &'static [&'static str] {
-    let norm = axis.normalize_option(option_value).unwrap_or(option_value);
+pub const fn axis_owned_spec_keys(axis: AxisId) -> &'static [&'static str] {
     match axis {
-        AxisId::Board => {
-            if norm == "open" {
-                &["infinitePlaymat", "boardRadiusLimit"]
-            } else {
-                &["infinitePlaymat", "boardRadiusLimit", "playmatRimMode"]
-            }
+        AxisId::Board => &["board"],
+        AxisId::HazardMove => &["hazardMove"],
+        AxisId::FreshHex => &["freshHex"],
+        AxisId::GoalSwap => &["goalSwap"],
+        AxisId::SanctuarySlot | AxisId::SanctuaryMode | AxisId::Luck | AxisId::Philosophy => {
+            &["defense"]
         }
-        AxisId::TurnOrder => &["turnOrderMode"],
-        AxisId::Hazards => &["mismatchPoints", "deadEndPenalty", "voidPoints"],
-        AxisId::VoidRule => &["voidBehavior"],
-        AxisId::HazardMove => &["hazardMoveMode"],
-        AxisId::Luck => &["luckMode"],
-        AxisId::SanctuarySlot => match norm {
-            "deviance" | "none" => &["devianceMode"],
-            "know-how" => &["devianceMode", "knowHowMode"],
-            "luck" => &["devianceMode", "luckMode"],
-            _ => &[],
-        },
-        AxisId::SanctuaryMode => {
-            if norm == "none" {
-                &[]
-            } else {
-                &["sanctuaryMode"]
-            }
-        }
-        AxisId::KnowHowOverride => {
-            if norm == "default" {
-                &[]
-            } else {
-                &["knowHowMode"]
-            }
-        }
-        AxisId::Command => &["commandMode", "commandSteps"],
-        AxisId::DeckExhaustion => &["deckExhaustionMode"],
-        AxisId::PowerUse => &["optionalPower"],
-        AxisId::FreshHex => &["freshHexMode"],
-        AxisId::GoalSwap => &["goalSwapMode"],
-        AxisId::Chapters => &["chaptersMode"],
-        AxisId::SideHustle => &["sideHustleMode"],
+        AxisId::Command => &["command"],
+        AxisId::Stealth => &["stealth"],
+        AxisId::Charm => &["charm"],
+        AxisId::Chapters => &["chapters"],
+        AxisId::SideHustle => &["sideHustle"],
         AxisId::GreedReinvention => &["greedReinvention"],
-        AxisId::LastLap => &["lastLapFinale"],
-        AxisId::MidStride => &["midStridePlay"],
-        AxisId::Market => &["marketMode"],
-        AxisId::Creativity => &["creativityMode"],
-        AxisId::Faith => &["faithMode"],
-        AxisId::TwoPlayerMode => &["twoPlayerMode"],
     }
 }
 
-/// Resolves `(neg_mismatch, neg_dead_end, neg_void)` hazard penalty flags for a `hazards` axis
-/// value (accepting both canonical sweep spellings and aliases).
-#[must_use]
-pub fn hazard_channels(raw: &str) -> Option<(u8, u8, u8)> {
-    match AxisId::Hazards.normalize_option(raw)? {
-        "canonical" => Some((1, 1, 0)),
-        "all-three" => Some((1, 1, 1)),
-        "mismatch-only" => Some((1, 0, 0)),
-        "physical-only" => Some((0, 1, 1)),
-        _ => None,
+fn parse_scope(value: &str) -> Result<SanctuaryScope, AxisApplyError> {
+    match value {
+        "self-or-perim" => Ok(SanctuaryScope::SelfOrPerimeter),
+        "self-and-perim" => Ok(SanctuaryScope::SelfAndPerimeter),
+        "card-only" => Ok(SanctuaryScope::CardOnly),
+        "self-or-card" => Ok(SanctuaryScope::SelfOrCard),
+        "self-and-card" => Ok(SanctuaryScope::SelfAndCard),
+        _ => Err(unknown_value(AxisId::SanctuaryMode, value)),
     }
 }
 
-/// Applies a single `(AxisId, value)` assignment onto a `RulesetConfig`, accepting both canonical
-/// sweep spellings and registered aliases via [`AxisId::normalize_option`].
+/// Applies a single `(AxisId, value)` assignment onto an algebraic `RulesetSpec`, preserving
+/// `DefenseSlot` invariants by construction.
 pub fn apply_axis_value(
-    cfg: &mut RulesetConfig,
+    spec: &mut RulesetSpec,
     axis: AxisId,
     value: &str,
 ) -> Result<(), AxisApplyError> {
@@ -114,205 +75,203 @@ pub fn apply_axis_value(
         .ok_or_else(|| unknown_value(axis, value))?;
 
     match axis {
-        AxisId::Board => match norm {
-            "open" => {
-                cfg.infinite_playmat = false;
-                cfg.board_radius_limit = None;
-            }
-            "pm9" => {
-                cfg.infinite_playmat = true;
-                cfg.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                cfg.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-            }
-            "pm18" => {
-                cfg.infinite_playmat = true;
-                cfg.board_radius_limit = Some(INFINITE_PLAYMAT_RADIUS);
-                cfg.playmat_rim_mode = PlaymatRimMode::Full18Loops;
-            }
-            _ => return Err(unknown_value(axis, value)),
-        },
-        AxisId::TurnOrder => {
-            cfg.turn_order_mode = match norm {
-                "choice" => TurnOrderMode::ChoicePerTurn,
-                "move-first" => TurnOrderMode::MoveThenPlay,
-                "play-then-move" => TurnOrderMode::PlayThenMove,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::Hazards => {
-            let Some((neg_m, neg_d, neg_v)) = hazard_channels(norm) else {
-                return Err(unknown_value(axis, value));
-            };
-            cfg.mismatch_points = -i16::from(neg_m);
-            cfg.dead_end_penalty = -i16::from(neg_d);
-            cfg.void_points = -i16::from(neg_v);
-        }
-        AxisId::VoidRule => {
-            cfg.void_behavior = match norm {
-                "optional-swap" => VoidBehavior::OptionalSwap,
-                "auto-replace" => VoidBehavior::ReplaceGoal,
-                "keep-goal" => VoidBehavior::KeepGoal,
+        AxisId::Board => {
+            spec.board = match norm {
+                "open" => BoardTopology::Open,
+                "pm18" => BoardTopology::Playmat18,
                 _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::HazardMove => {
-            cfg.hazard_move_mode = match norm {
-                "stop" => HazardMoveMode::StopOnHazard,
+            spec.hazard_move = match norm {
+                "stop" => HazardMoveMode::Stop,
                 "ricochet" => HazardMoveMode::Ricochet,
-                "ricochet-walls-stop-void" => HazardMoveMode::RicochetWallsStopVoid,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::Luck => {
-            cfg.luck_mode = match norm {
-                "draw3-keep3" => LuckMode::Draw3Keep3,
-                "draw2-keep3" => LuckMode::Draw2Keep3,
-                "replace-hand" => LuckMode::DiscardAndDraw,
-                "top-deck-power" => LuckMode::TopDeckPower,
-                "sanctuary" => {
-                    if cfg.deviance_mode == DevianceMode::Sanctuary {
-                        cfg.deviance_mode = DevianceMode::SwapCards;
-                    }
-                    if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                        cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                    }
-                    LuckMode::Sanctuary
-                }
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::SanctuarySlot => match norm {
-            "deviance" => {
-                cfg.deviance_mode = DevianceMode::Sanctuary;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            "know-how" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                cfg.know_how_mode = KnowHowMode::Sanctuary;
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            "luck" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                cfg.luck_mode = LuckMode::Sanctuary;
-            }
-            "none" => {
-                cfg.deviance_mode = DevianceMode::SwapCards;
-                if cfg.know_how_mode == KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-                if cfg.luck_mode == LuckMode::Sanctuary {
-                    cfg.luck_mode = LuckMode::Draw3Keep3;
-                }
-            }
-            _ => return Err(unknown_value(axis, value)),
-        },
-        AxisId::SanctuaryMode => match norm {
-            "none" => {}
-            "perim-inhab" => cfg.sanctuary_mode = SanctuaryMode::PerimeterAndInhabitants,
-            "perim-only" => cfg.sanctuary_mode = SanctuaryMode::PerimeterOnly,
-            "self-or-perim" => cfg.sanctuary_mode = SanctuaryMode::SelfOrPerimeter,
-            "self-and-perim" => cfg.sanctuary_mode = SanctuaryMode::SelfAndPerimeter,
-            "self-only" => cfg.sanctuary_mode = SanctuaryMode::SelfOnly,
-            _ => return Err(unknown_value(axis, value)),
-        },
-        AxisId::KnowHowOverride => match norm {
-            "default" => {
-                if cfg.know_how_mode != KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = if cfg.deviance_mode == DevianceMode::Sanctuary {
-                        KnowHowMode::RemoveAndDraw
-                    } else {
-                        KnowHowMode::RemoveOnly
-                    };
-                }
-            }
-            "remove-only" => {
-                if cfg.know_how_mode != KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveOnly;
-                }
-            }
-            "remove-and-draw" => {
-                if cfg.know_how_mode != KnowHowMode::Sanctuary {
-                    cfg.know_how_mode = KnowHowMode::RemoveAndDraw;
-                }
-            }
-            _ => return Err(unknown_value(axis, value)),
-        },
-        AxisId::Command => match norm {
-            "canon5" => {
-                cfg.command_mode = CommandMode::Canonical;
-                cfg.command_steps = 5;
-            }
-            "canon3" => {
-                cfg.command_mode = CommandMode::Canonical;
-                cfg.command_steps = 3;
-            }
-            "pos5" => {
-                cfg.command_mode = CommandMode::PositionalOnly;
-                cfg.command_steps = 5;
-            }
-            "pos3" => {
-                cfg.command_mode = CommandMode::PositionalOnly;
-                cfg.command_steps = 3;
-            }
-            "hijack3" => {
-                cfg.command_mode = CommandMode::HijackScore;
-                cfg.command_steps = 3;
-            }
-            _ => return Err(unknown_value(axis, value)),
-        },
-        AxisId::DeckExhaustion => {
-            cfg.deck_exhaustion_mode = match norm {
-                "reshuffle" => DeckExhaustionMode::ReshuffleThenSuddenDeath,
-                "reshuffle-discard" => DeckExhaustionMode::ReshuffleDiscard,
-                "no-reshuffle-sd" | "sudden-death-only" => DeckExhaustionMode::SuddenDeathOnly,
-                "no-reshuffle-draw" => DeckExhaustionMode::NoReshuffleDraw,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::PowerUse => {
-            cfg.optional_power = match norm {
-                "mandatory" => false,
-                "optional" => true,
                 _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::FreshHex => {
-            cfg.fresh_hex_mode = match norm {
+            spec.fresh_hex = match norm {
                 "off" => FreshHexMode::Off,
                 "once-per-turn" => FreshHexMode::OncePerTurn,
-                "exclude-turn-start" => FreshHexMode::ExcludeTurnStart,
                 _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::GoalSwap => {
-            cfg.goal_swap_mode = match norm {
+            spec.goal_swap = match norm {
                 "blind-top" => GoalSwapMode::BlindTop,
                 "draw2-pick1" => GoalSwapMode::Draw2Pick1,
-                "crossroads3" => GoalSwapMode::Crossroads3,
+                "draw1-pick-hand" => GoalSwapMode::Draw1PickHand,
+                _ => return Err(unknown_value(axis, value)),
+            };
+        }
+        AxisId::SanctuarySlot => {
+            let scope = spec.defense.sanctuary_scope().unwrap_or_default();
+            let luck = spec.defense.luck_mode().unwrap_or_default();
+            let philosophy = spec.defense.philosophy_mode().unwrap_or_default();
+            spec.defense = match norm {
+                "none" => DefenseSlot::None { luck, philosophy },
+                "know-how" => DefenseSlot::KnowHow {
+                    sanctuary: scope,
+                    luck,
+                    philosophy,
+                },
+                "luck" => DefenseSlot::Luck {
+                    sanctuary: scope,
+                    philosophy,
+                },
+                "philosophy" => DefenseSlot::Philosophy {
+                    sanctuary: scope,
+                    luck,
+                },
+                _ => return Err(unknown_value(axis, value)),
+            };
+        }
+        AxisId::SanctuaryMode => {
+            if norm == "none" {
+                let luck = spec.defense.luck_mode().unwrap_or_default();
+                let philosophy = spec.defense.philosophy_mode().unwrap_or_default();
+                spec.defense = DefenseSlot::None { luck, philosophy };
+            } else {
+                let scope = parse_scope(norm)?;
+                spec.defense = match spec.defense {
+                    DefenseSlot::None { luck, philosophy }
+                    | DefenseSlot::KnowHow {
+                        luck, philosophy, ..
+                    } => DefenseSlot::KnowHow {
+                        sanctuary: scope,
+                        luck,
+                        philosophy,
+                    },
+                    DefenseSlot::Luck { philosophy, .. } => DefenseSlot::Luck {
+                        sanctuary: scope,
+                        philosophy,
+                    },
+                    DefenseSlot::Philosophy { luck, .. } => DefenseSlot::Philosophy {
+                        sanctuary: scope,
+                        luck,
+                    },
+                };
+            }
+        }
+        AxisId::Luck => match norm {
+            "sanctuary" => {
+                let scope = spec.defense.sanctuary_scope().unwrap_or_default();
+                let philosophy = spec.defense.philosophy_mode().unwrap_or_default();
+                spec.defense = DefenseSlot::Luck {
+                    sanctuary: scope,
+                    philosophy,
+                };
+            }
+            "draw3-keep3" | "draw2-keep3" | "replace-hand" => {
+                let new_luck = match norm {
+                    "draw3-keep3" => LuckMode::Draw3Keep3,
+                    "draw2-keep3" => LuckMode::Draw2Keep3,
+                    "replace-hand" => LuckMode::ReplaceHand,
+                    _ => return Err(unknown_value(axis, value)),
+                };
+                spec.defense = match spec.defense {
+                    DefenseSlot::None { philosophy, .. } => DefenseSlot::None {
+                        luck: new_luck,
+                        philosophy,
+                    },
+                    DefenseSlot::KnowHow {
+                        sanctuary,
+                        philosophy,
+                        ..
+                    }
+                    | DefenseSlot::Luck {
+                        sanctuary,
+                        philosophy,
+                    } => DefenseSlot::KnowHow {
+                        sanctuary,
+                        luck: new_luck,
+                        philosophy,
+                    },
+                    DefenseSlot::Philosophy { sanctuary, .. } => DefenseSlot::Philosophy {
+                        sanctuary,
+                        luck: new_luck,
+                    },
+                };
+            }
+            _ => return Err(unknown_value(axis, value)),
+        },
+        AxisId::Philosophy => match norm {
+            "sanctuary" => {
+                let scope = spec.defense.sanctuary_scope().unwrap_or_default();
+                let luck = spec.defense.luck_mode().unwrap_or_default();
+                spec.defense = DefenseSlot::Philosophy {
+                    sanctuary: scope,
+                    luck,
+                };
+            }
+            "discard-blind-top"
+            | "discard-draw2-pick1"
+            | "discard-draw1-hand"
+            | "keep-goal-hand" => {
+                let new_phil = match norm {
+                    "discard-blind-top" => PhilosophyMode::DiscardBlindTop,
+                    "discard-draw2-pick1" => PhilosophyMode::DiscardDraw2Pick1,
+                    "discard-draw1-hand" => PhilosophyMode::DiscardDraw1Hand,
+                    "keep-goal-hand" => PhilosophyMode::KeepGoalHand,
+                    _ => return Err(unknown_value(axis, value)),
+                };
+                spec.defense = match spec.defense {
+                    DefenseSlot::None { luck, .. } => DefenseSlot::None {
+                        luck,
+                        philosophy: new_phil,
+                    },
+                    DefenseSlot::KnowHow {
+                        sanctuary, luck, ..
+                    }
+                    | DefenseSlot::Philosophy { sanctuary, luck } => DefenseSlot::KnowHow {
+                        sanctuary,
+                        luck,
+                        philosophy: new_phil,
+                    },
+                    DefenseSlot::Luck { sanctuary, .. } => DefenseSlot::Luck {
+                        sanctuary,
+                        philosophy: new_phil,
+                    },
+                };
+            }
+            _ => return Err(unknown_value(axis, value)),
+        },
+        AxisId::Command => {
+            spec.command = match norm {
+                "canon5" => CommandMode::Canon5,
+                "canon3" => CommandMode::Canon3,
+                "hijack3" => CommandMode::Hijack3,
+                _ => return Err(unknown_value(axis, value)),
+            };
+        }
+        AxisId::Stealth => {
+            spec.stealth = match norm {
+                "white-only" => StealthMode::WhiteOnly,
+                "white-or-same-card" => StealthMode::WhiteOrSameCard,
+                "same-card-only" => StealthMode::SameCardOnly,
+                "local-teleport" => StealthMode::LocalTeleport,
+                _ => return Err(unknown_value(axis, value)),
+            };
+        }
+        AxisId::Charm => {
+            spec.charm = match norm {
+                "flip-only" => CharmMode::FlipOnly,
+                "peek-and-swap" => CharmMode::PeekAndSwap,
+                "flip-and-peek" => CharmMode::FlipAndPeek,
                 _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::Chapters => {
-            cfg.chapters_mode = match norm {
+            spec.chapters = match norm {
                 "off" => ChaptersMode::Off,
                 "midlife-50" => ChaptersMode::Midlife50,
                 "late-twist-66" => ChaptersMode::LateTwist66,
-                "three-act-33-66" => ChaptersMode::ThreeAct33_66,
+                "three-act-33-66" => ChaptersMode::ThreeAct3366,
                 _ => return Err(unknown_value(axis, value)),
             };
         }
         AxisId::SideHustle => {
-            cfg.side_hustle_mode = match norm {
+            spec.side_hustle = match norm {
                 "off" => SideHustleMode::Off,
                 "luck-only" => SideHustleMode::LuckOnly,
                 "know-how-only" => SideHustleMode::KnowHowOnly,
@@ -321,53 +280,9 @@ pub fn apply_axis_value(
             };
         }
         AxisId::GreedReinvention => {
-            cfg.greed_reinvention = match norm {
-                "off" => false,
+            spec.greed_reinvention = match norm {
                 "on" => true,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::LastLap => {
-            cfg.last_lap_finale = match norm {
                 "off" => false,
-                "on" => true,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::MidStride => {
-            cfg.mid_stride_play = match norm {
-                "off" => false,
-                "on" => true,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::Market => {
-            cfg.market_mode = match norm {
-                "blind-deck" => MarketMode::BlindDeck,
-                "open-2" => MarketMode::Open2,
-                "open-3" => MarketMode::Open3,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::Creativity => {
-            cfg.creativity_mode = match norm {
-                "board-only" => CreativityMode::BoardOnly,
-                "board-or-market" => CreativityMode::BoardOrMarket,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::Faith => {
-            cfg.faith_mode = match norm {
-                "own-goal-only" => FaithMode::OwnGoalOnly,
-                "table-goal-fallback" => FaithMode::TableGoalFallback,
-                _ => return Err(unknown_value(axis, value)),
-            };
-        }
-        AxisId::TwoPlayerMode => {
-            cfg.two_player_mode = match norm {
-                "standard" => TwoPlayerMode::Standard,
-                "twin-explorers-min" => TwoPlayerMode::TwinExplorersMin,
-                "twin-explorers-sum" => TwoPlayerMode::TwinExplorersSum,
                 _ => return Err(unknown_value(axis, value)),
             };
         }

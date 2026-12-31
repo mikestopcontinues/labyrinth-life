@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_core::{DeckGenerationConfig, DeckSpec, RoleCandidate, generate_deck};
-use lablife_rules::types::{CardDef, Power, RulesetConfig, resolve_deck_cards};
+use lablife_rules::types::{CardDef, Power, RulesetSpec, resolve_deck_cards};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -56,7 +56,7 @@ pub struct GameSpec {
     pub seed: String,
     pub player_count: usize,
     pub target_points: i16,
-    pub ruleset: RulesetConfig,
+    pub ruleset: RulesetSpec,
     /// Optional explicit subset of powers (`None` = all 16 canonical powers).
     pub power_subset: Option<Vec<Power>>,
 }
@@ -100,5 +100,5 @@ pub fn sample_generalist_game_spec(
     _canonical_prob: f64,
     _rule_variant_prob: f64,
 ) -> GameSpec {
-    crate::curriculum::sample_v12_game_spec(round, game_idx)
+    crate::curriculum::sample_v13_game_spec(round, game_idx)
 }

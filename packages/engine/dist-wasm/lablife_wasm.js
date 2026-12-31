@@ -230,26 +230,22 @@ export class WasmGameSession {
     }
     /**
      * @param {string} touched_json
-     * @param {string | null} [mode_json]
      * @param {string | null} [board_override_json]
      * @returns {boolean}
      */
-    is_board_connectivity_valid(touched_json, mode_json, board_override_json) {
-        let ptr0, len0, ptr1, len1, ptr2, len2;
+    is_board_connectivity_valid(touched_json, board_override_json) {
+        let ptr0, len0, ptr1, len1;
         try {
             ptr0 = passStringToWasm0(touched_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = isLikeNone(mode_json) ? 0 : passStringToWasm0(mode_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr1 = isLikeNone(board_override_json) ? 0 : passStringToWasm0(board_override_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len1 = WASM_VECTOR_LEN;
-            ptr2 = isLikeNone(board_override_json) ? 0 : passStringToWasm0(board_override_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len2 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.wasmgamesession_is_board_connectivity_valid(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        const ret = wasm.wasmgamesession_is_board_connectivity_valid(this.__wbg_ptr, ptr0, len0, ptr1, len1);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -431,37 +427,40 @@ export class WasmGameSession {
     }
     /**
      * @param {string} pos_json
-     * @param {boolean | null} [allow_revisit_card]
+     * @param {string | null} [stealth_mode_json]
      * @param {string | null} [board_override_json]
      * @returns {string}
      */
-    stealth_shortcuts_json(pos_json, allow_revisit_card, board_override_json) {
-        let deferred4_0;
-        let deferred4_1;
+    stealth_shortcuts_json(pos_json, stealth_mode_json, board_override_json) {
+        let deferred5_0;
+        let deferred5_1;
         try {
-            let ptr0, len0, ptr1, len1;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
                 ptr0 = passStringToWasm0(pos_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(board_override_json) ? 0 : passStringToWasm0(board_override_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                ptr1 = isLikeNone(stealth_mode_json) ? 0 : passStringToWasm0(stealth_mode_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
                 len1 = WASM_VECTOR_LEN;
+                ptr2 = isLikeNone(board_override_json) ? 0 : passStringToWasm0(board_override_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
             } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
                 if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
                 if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
                 throw e;
             }
-            const ret = wasm.wasmgamesession_stealth_shortcuts_json(this.__wbg_ptr, ptr0, len0, isLikeNone(allow_revisit_card) ? 0xFFFFFF : allow_revisit_card ? 1 : 0, ptr1, len1);
-            var ptr3 = ret[0];
-            var len3 = ret[1];
+            const ret = wasm.wasmgamesession_stealth_shortcuts_json(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+            var ptr4 = ret[0];
+            var len4 = ret[1];
             if (ret[3]) {
-                ptr3 = 0; len3 = 0;
+                ptr4 = 0; len4 = 0;
                 throw takeFromExternrefTable0(ret[2]);
             }
-            deferred4_0 = ptr3;
-            deferred4_1 = len3;
-            return getStringFromWasm0(ptr3, len3);
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
         } finally {
-            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
         }
     }
     /**
@@ -1242,15 +1241,17 @@ export function wasm_get_power_specs() {
  * @param {string} board_json
  * @param {string} cards_json
  * @param {string} pos_json
- * @param {boolean} allow_revisit_card
+ * @param {string | null | undefined} stealth_mode_json
+ * @param {number} playmat_radius
+ * @param {string | null} [playmat_rim_mode]
  * @returns {string}
  */
-export function wasm_get_stealth_shortcuts(board_json, cards_json, pos_json, allow_revisit_card) {
-    let deferred6_0;
-    let deferred6_1;
+export function wasm_get_stealth_shortcuts(board_json, cards_json, pos_json, stealth_mode_json, playmat_radius, playmat_rim_mode) {
+    let deferred8_0;
+    let deferred8_1;
     try {
-        const val4 = +allow_revisit_card;
-        let ptr0, len0, ptr1, len1, ptr2, len2;
+        const val6 = +playmat_radius;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(board_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
@@ -1258,24 +1259,30 @@ export function wasm_get_stealth_shortcuts(board_json, cards_json, pos_json, all
             len1 = WASM_VECTOR_LEN;
             ptr2 = passStringToWasm0(pos_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len2 = WASM_VECTOR_LEN;
+            ptr3 = isLikeNone(stealth_mode_json) ? 0 : passStringToWasm0(stealth_mode_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = isLikeNone(playmat_rim_mode) ? 0 : passStringToWasm0(playmat_rim_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.wasm_get_stealth_shortcuts(ptr0, len0, ptr1, len1, ptr2, len2, val4);
-        var ptr5 = ret[0];
-        var len5 = ret[1];
+        const ret = wasm.wasm_get_stealth_shortcuts(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val6, ptr4, len4);
+        var ptr7 = ret[0];
+        var len7 = ret[1];
         if (ret[3]) {
-            ptr5 = 0; len5 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred6_0 = ptr5;
-        deferred6_1 = len5;
-        return getStringFromWasm0(ptr5, len5);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
-        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
     }
 }
 
@@ -1313,14 +1320,13 @@ export function wasm_has_solo_model_slot(slot) {
  * @param {string} board_json
  * @param {string} cards_json
  * @param {string} touched_json
- * @param {string} mode_json
  * @param {number} playmat_radius
  * @param {string | null} [playmat_rim_mode]
  * @returns {boolean}
  */
-export function wasm_is_board_connectivity_valid(board_json, cards_json, touched_json, mode_json, playmat_radius, playmat_rim_mode) {
-    const val6 = +playmat_radius;
-    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+export function wasm_is_board_connectivity_valid(board_json, cards_json, touched_json, playmat_radius, playmat_rim_mode) {
+    const val5 = +playmat_radius;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
     try {
         ptr0 = passStringToWasm0(board_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         len0 = WASM_VECTOR_LEN;
@@ -1328,19 +1334,16 @@ export function wasm_is_board_connectivity_valid(board_json, cards_json, touched
         len1 = WASM_VECTOR_LEN;
         ptr2 = passStringToWasm0(touched_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         len2 = WASM_VECTOR_LEN;
-        ptr3 = passStringToWasm0(mode_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        ptr3 = isLikeNone(playmat_rim_mode) ? 0 : passStringToWasm0(playmat_rim_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         len3 = WASM_VECTOR_LEN;
-        ptr4 = isLikeNone(playmat_rim_mode) ? 0 : passStringToWasm0(playmat_rim_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len4 = WASM_VECTOR_LEN;
     } catch (e) {
-        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
         if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
         if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
         if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.wasm_is_board_connectivity_valid(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val6, ptr4, len4);
+    const ret = wasm.wasm_is_board_connectivity_valid(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

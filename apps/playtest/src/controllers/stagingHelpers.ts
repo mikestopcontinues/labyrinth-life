@@ -181,6 +181,7 @@ export const computeTargetableBoardKeys = (
   if (state.phase.pending.power === 'deviance') {
     return getDevianceTargetableKeys(legalActions, selectedBoardKey1);
   }
+  let cardIdToKey: Map<number, CoordKey> | null = null;
   for (const a of legalActions) {
     if (a.type === 'power-logic') keys.add(a.cardKey);
     else if (a.type === 'power-brawn') keys.add(a.fromKey);
@@ -189,6 +190,16 @@ export const computeTargetableBoardKeys = (
         keys.add(a.targetKey);
       }
     } else if (a.type === 'power-know-how') keys.add(a.cardKey);
+    else if (a.type === 'power-sanctuary' && a.target.kind === 'card') {
+      if (!cardIdToKey) {
+        cardIdToKey = new Map<number, CoordKey>();
+        for (const placed of Object.values(state.board)) {
+          cardIdToKey.set(placed.cardId, coordKey(placed.coord));
+        }
+      }
+      const key = cardIdToKey.get(a.target.cardId);
+      if (key) keys.add(key);
+    }
   }
   return keys;
 };

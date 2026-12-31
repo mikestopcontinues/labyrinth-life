@@ -1,19 +1,34 @@
 import {
   AXIS_BY_SHORT_KEY,
   AXIS_CATALOG,
-  AXIS_OPTION_WIRE_PATCHES,
   COMPACT_AXIS_SHORT_KEYS,
   normalizeAxisOption,
-  resolveAxisSpec,
+  SWEEP_AXIS_OPTION_VALUES,
   type CompactAxisShortKey,
-  type SweepAxisKey,
 } from './axes';
 import {
-  CANONICAL_RULESET_DEFAULTS,
-  RULESET_FIELD_BY_KEY,
-  RULESET_FIELD_CATALOG,
-} from './generated/rulesetFieldCatalog';
-import type { AxisId, Power, RulesetFieldSpec, RulesetTunableDefaults } from './generated/types';
+  CANONICAL_ACTIVE_SANCTUARY_SCOPE,
+  CANONICAL_NON_SANCTUARY_LUCK,
+  CANONICAL_NON_SANCTUARY_PHILOSOPHY,
+} from './coherence';
+import type {
+  AxisId,
+  BoardTopology,
+  ChaptersMode,
+  CharmMode,
+  CommandMode,
+  DefenseSlot,
+  FreshHexMode,
+  GoalSwapMode,
+  HazardMoveMode,
+  LuckMode,
+  PhilosophyMode,
+  Power,
+  RulesetSpec,
+  SanctuaryScope,
+  SideHustleMode,
+  StealthMode,
+} from './generated/types';
 
 export const CANONICAL_POWERS = [
   'brawn',
@@ -45,217 +60,263 @@ function isShortKey(raw: string): raw is CompactAxisShortKey {
   return SHORT_KEY_SET.has(raw);
 }
 
-function isSweepAxisKey(raw: string): raw is SweepAxisKey {
-  return Object.hasOwn(AXIS_OPTION_WIRE_PATCHES, raw);
+function asBoardTopology(raw: string): BoardTopology | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.board.find((v) => v === raw);
 }
 
-export type RulesetTunableValues = Omit<RulesetTunableDefaults, 'disabledPowers'> & {
-  readonly disabledPowers: readonly Power[];
-};
+function asHazardMoveMode(raw: string): HazardMoveMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.hazard_move.find((v) => v === raw);
+}
 
-export type RulesetTunableKey = keyof RulesetTunableValues;
-export type RulesetLike = Readonly<Partial<RulesetTunableValues>>;
-export type RulesetWirePatch = Partial<RulesetTunableValues>;
+function asFreshHexMode(raw: string): FreshHexMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.fresh_hex.find((v) => v === raw);
+}
+
+function asGoalSwapMode(raw: string): GoalSwapMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.goal_swap.find((v) => v === raw);
+}
+
+function asSanctuaryScope(raw: string): SanctuaryScope | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.sanctuary_mode.find((v) => v === raw);
+}
+
+function asLuckMode(raw: string): LuckMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.luck.find((v) => v === raw);
+}
+
+function asPhilosophyMode(raw: string): PhilosophyMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.philosophy_mode.find((v) => v === raw);
+}
+
+function asCommandMode(raw: string): CommandMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.command.find((v) => v === raw);
+}
+
+function asStealthMode(raw: string): StealthMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.stealth_mode.find((v) => v === raw);
+}
+
+function asCharmMode(raw: string): CharmMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.charm_mode.find((v) => v === raw);
+}
+
+function asChaptersMode(raw: string): ChaptersMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.chapters_mode.find((v) => v === raw);
+}
+
+function asSideHustleMode(raw: string): SideHustleMode | undefined {
+  return SWEEP_AXIS_OPTION_VALUES.side_hustle_mode.find((v) => v === raw);
+}
+
+function defenseScope(defense: DefenseSlot): SanctuaryScope | undefined {
+  switch (defense.slot) {
+    case 'none':
+      return undefined;
+    case 'know-how':
+    case 'luck':
+    case 'philosophy':
+      return defense.sanctuary;
+    default: {
+      const exhaustive: never = defense;
+      return exhaustive;
+    }
+  }
+}
+
+function defenseLuck(defense: DefenseSlot): LuckMode | undefined {
+  switch (defense.slot) {
+    case 'luck':
+      return undefined;
+    case 'none':
+    case 'know-how':
+    case 'philosophy':
+      return defense.luck;
+    default: {
+      const exhaustive: never = defense;
+      return exhaustive;
+    }
+  }
+}
+
+function defensePhilosophy(defense: DefenseSlot): PhilosophyMode | undefined {
+  switch (defense.slot) {
+    case 'philosophy':
+      return undefined;
+    case 'none':
+    case 'know-how':
+    case 'luck':
+      return defense.philosophy;
+    default: {
+      const exhaustive: never = defense;
+      return exhaustive;
+    }
+  }
+}
+
 export type CompactAxisQueryParams = Readonly<Partial<Record<CompactAxisShortKey, string>>>;
 
-const STRICT_INT_RE = /^-?\d+$/;
-
-function isTunableKey(raw: string): raw is RulesetTunableKey {
-  return Object.hasOwn(CANONICAL_RULESET_DEFAULTS, raw);
-}
-
-const ALL_TUNABLE_KEYS: readonly RulesetTunableKey[] = RULESET_FIELD_CATALOG.fields
-  .map((f) => f.wireKey)
-  .filter(isTunableKey);
-
-function ownFieldSpec(key: string): RulesetFieldSpec | undefined {
-  return Object.hasOwn(RULESET_FIELD_BY_KEY, key)
-    ? (RULESET_FIELD_BY_KEY as Readonly<Record<string, RulesetFieldSpec>>)[key]
-    : undefined;
-}
-
-function getEffectiveValue<K extends RulesetTunableKey>(
-  rs: RulesetLike,
-  key: K,
-): RulesetTunableValues[K] {
-  const val = rs[key];
-  return val !== undefined ? val : CANONICAL_RULESET_DEFAULTS[key];
-}
-
-function setValidatedPatchField(
-  patch: RulesetWirePatch,
-  key: RulesetTunableKey,
-  value: unknown,
-): void {
-  Object.defineProperty(patch, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function valuesEqual(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((item, idx) => item === b[idx]);
-  }
-  return a === b;
-}
-
-function activeSanctuarySlot(rs: RulesetLike): 'none' | 'deviance' | 'know-how' | 'luck' | null {
-  const dev = getEffectiveValue(rs, 'devianceMode') === 'sanctuary';
-  const kh = getEffectiveValue(rs, 'knowHowMode') === 'sanctuary';
-  const lk = getEffectiveValue(rs, 'luckMode') === 'sanctuary';
-  const count = Number(dev) + Number(kh) + Number(lk);
-  if (count === 0) return 'none';
-  if (count > 1) return null;
-  if (dev) return 'deviance';
-  if (kh) return 'know-how';
-  return 'luck';
-}
-
-function extractBoardAxis(rs: RulesetLike): string | undefined {
-  const pm = getEffectiveValue(rs, 'infinitePlaymat');
-  const rad = getEffectiveValue(rs, 'boardRadiusLimit');
-  if (!pm) return rad === null ? 'open' : undefined;
-  if (rad !== 3) return undefined;
-  const rim = getEffectiveValue(rs, 'playmatRimMode');
-  if (rim === 'full18-loops') return 'pm18';
-  if (rim === 'half9-loops') return 'pm9';
-  return undefined;
-}
-
-function extractHazardsAxis(rs: RulesetLike): string | undefined {
-  const mm = getEffectiveValue(rs, 'mismatchPoints');
-  const de = getEffectiveValue(rs, 'deadEndPenalty');
-  const vp = getEffectiveValue(rs, 'voidPoints');
-  if (mm === 0 && de === -1 && vp === -1) return 'physical-only';
-  if (mm === -1 && de === -1 && vp === 0) return 'canonical';
-  if (mm === -1 && de === 0 && vp === 0) return 'mismatch-only';
-  if (mm === -1 && de === -1 && vp === -1) return 'all-three';
-  return undefined;
-}
-
-function extractCommandAxis(rs: RulesetLike): string | undefined {
-  const mode = getEffectiveValue(rs, 'commandMode');
-  const steps = getEffectiveValue(rs, 'commandSteps');
-  if (mode === 'canonical' && steps === 5) return 'canon5';
-  if (mode === 'positional-only' && steps === 5) return 'pos5';
-  if (mode === 'canonical' && steps === 3) return 'canon3';
-  if (mode === 'positional-only' && steps === 3) return 'pos3';
-  if (mode === 'hijack-score' && steps === 3) return 'hijack3';
-  return undefined;
-}
-
 /**
- * Extracts canonical 23-axis values from any `WireRulesetConfig`-shaped object.
- * Axes whose underlying fields do not match a named axis preset (e.g. custom `commandSteps: 7`
- * or incoherent multi-Sanctuary states) are omitted so residual encoding preserves them losslessly.
+ * Projects any algebraic `RulesetSpec` into its exact, total 14-axis representation.
  */
-export function extractRulesetAxisValues(
-  rs: RulesetLike,
-): Readonly<Partial<Record<AxisId, string>>> {
-  const out: Partial<Record<AxisId, string>> = {};
-
-  const board = extractBoardAxis(rs);
-  if (board !== undefined) out.board = board;
-
-  const turnOrder = normalizeAxisOption('turn-order', getEffectiveValue(rs, 'turnOrderMode'));
-  if (turnOrder) out['turn-order'] = turnOrder;
-
-  out['power-use'] = getEffectiveValue(rs, 'optionalPower') ? 'optional' : 'mandatory';
-  out['fresh-hex'] = getEffectiveValue(rs, 'freshHexMode');
-
-  const hazards = extractHazardsAxis(rs);
-  if (hazards !== undefined) out.hazards = hazards;
-
-  const hazardMove = normalizeAxisOption('hazard-move', getEffectiveValue(rs, 'hazardMoveMode'));
-  if (hazardMove) out['hazard-move'] = hazardMove;
-
-  const voidRule = normalizeAxisOption('void-rule', getEffectiveValue(rs, 'voidBehavior'));
-  if (voidRule) out['void-rule'] = voidRule;
-
-  out['goal-swap'] = getEffectiveValue(rs, 'goalSwapMode');
-
-  const deckExh = normalizeAxisOption(
-    'deck-exhaustion',
-    getEffectiveValue(rs, 'deckExhaustionMode'),
-  );
-  if (deckExh) out['deck-exhaustion'] = deckExh;
-
-  const luck = normalizeAxisOption('luck', getEffectiveValue(rs, 'luckMode'));
-  if (luck) out.luck = luck;
-
-  const cmd = extractCommandAxis(rs);
-  if (cmd !== undefined) out.command = cmd;
-
-  const slot = activeSanctuarySlot(rs);
-  if (slot !== null) {
-    out['sanctuary-slot'] = slot;
-    if (slot === 'none') {
-      out['sanctuary-mode'] = 'none';
-    } else {
-      const sm = normalizeAxisOption('sanctuary-mode', getEffectiveValue(rs, 'sanctuaryMode'));
-      if (sm) out['sanctuary-mode'] = sm;
-    }
-  }
-
-  const kh = getEffectiveValue(rs, 'knowHowMode');
-  if (kh === 'remove-only' || kh === 'remove-and-draw') {
-    out['know-how-override'] = kh;
-  }
-
-  out['mid-stride'] = getEffectiveValue(rs, 'midStridePlay') ? 'on' : 'off';
-  out['two-player-mode'] = getEffectiveValue(rs, 'twoPlayerMode');
-
-  const market = normalizeAxisOption('market', getEffectiveValue(rs, 'marketMode'));
-  if (market) out.market = market;
-
-  out['side-hustle'] = getEffectiveValue(rs, 'sideHustleMode');
-  out['greed-reinvention'] = getEffectiveValue(rs, 'greedReinvention') ? 'on' : 'off';
-  out.creativity = getEffectiveValue(rs, 'creativityMode');
-  out.faith = getEffectiveValue(rs, 'faithMode');
-  out.chapters = getEffectiveValue(rs, 'chaptersMode');
-  out['last-lap'] = getEffectiveValue(rs, 'lastLapFinale') ? 'on' : 'off';
-
-  return out;
+export function extractRulesetAxisValues(spec: RulesetSpec): Readonly<Record<AxisId, string>> {
+  return {
+    board: spec.board,
+    'hazard-move': spec.hazardMove,
+    'fresh-hex': spec.freshHex,
+    'goal-swap': spec.goalSwap,
+    'sanctuary-slot': spec.defense.slot,
+    'sanctuary-mode': defenseScope(spec.defense) ?? 'none',
+    luck: defenseLuck(spec.defense) ?? 'sanctuary',
+    philosophy: defensePhilosophy(spec.defense) ?? 'sanctuary',
+    command: spec.command,
+    stealth: spec.stealth,
+    charm: spec.charm,
+    chapters: spec.chapters,
+    'side-hustle': spec.sideHustle,
+    'greed-reinvention': spec.greedReinvention ? 'on' : 'off',
+  };
 }
 
-function applyAxisWirePatch(patch: RulesetWirePatch, axisId: AxisId, optionVal: string): void {
-  const axis = resolveAxisSpec(axisId);
-  if (!axis || !isSweepAxisKey(axis.sweepKey)) return;
-  const byOption = AXIS_OPTION_WIRE_PATCHES[axis.sweepKey];
-  const wirePatch = Object.hasOwn(byOption, optionVal) ? byOption[optionVal] : undefined;
-  if (!wirePatch) return;
-  for (const [k, val] of Object.entries(wirePatch)) {
-    if (isTunableKey(k)) {
-      setValidatedPatchField(patch, k, val);
+function applyAxisToSpec(spec: RulesetSpec, axisId: AxisId, canonical: string): RulesetSpec {
+  switch (axisId) {
+    case 'board': {
+      const board = asBoardTopology(canonical);
+      return board ? { ...spec, board } : spec;
+    }
+    case 'hazard-move': {
+      const hazardMove = asHazardMoveMode(canonical);
+      return hazardMove ? { ...spec, hazardMove } : spec;
+    }
+    case 'fresh-hex': {
+      const freshHex = asFreshHexMode(canonical);
+      return freshHex ? { ...spec, freshHex } : spec;
+    }
+    case 'goal-swap': {
+      const goalSwap = asGoalSwapMode(canonical);
+      return goalSwap ? { ...spec, goalSwap } : spec;
+    }
+    case 'sanctuary-slot': {
+      const sanctuary = defenseScope(spec.defense) ?? CANONICAL_ACTIVE_SANCTUARY_SCOPE;
+      const luck = defenseLuck(spec.defense) ?? CANONICAL_NON_SANCTUARY_LUCK;
+      const philosophy = defensePhilosophy(spec.defense) ?? CANONICAL_NON_SANCTUARY_PHILOSOPHY;
+      if (canonical === 'none') return { ...spec, defense: { slot: 'none', luck, philosophy } };
+      if (canonical === 'know-how') {
+        return { ...spec, defense: { slot: 'know-how', sanctuary, luck, philosophy } };
+      }
+      if (canonical === 'luck') {
+        return { ...spec, defense: { slot: 'luck', sanctuary, philosophy } };
+      }
+      if (canonical === 'philosophy') {
+        return { ...spec, defense: { slot: 'philosophy', sanctuary, luck } };
+      }
+      return spec;
+    }
+    case 'sanctuary-mode': {
+      if (canonical === 'none') {
+        const luck = defenseLuck(spec.defense) ?? CANONICAL_NON_SANCTUARY_LUCK;
+        const philosophy = defensePhilosophy(spec.defense) ?? CANONICAL_NON_SANCTUARY_PHILOSOPHY;
+        return { ...spec, defense: { slot: 'none', luck, philosophy } };
+      }
+      const sanctuary = asSanctuaryScope(canonical);
+      if (!sanctuary) return spec;
+      const d = spec.defense;
+      if (d.slot === 'none') {
+        return {
+          ...spec,
+          defense: { slot: 'know-how', sanctuary, luck: d.luck, philosophy: d.philosophy },
+        };
+      }
+      return { ...spec, defense: { ...d, sanctuary } };
+    }
+    case 'luck': {
+      if (canonical === 'sanctuary') {
+        const sanctuary = defenseScope(spec.defense) ?? CANONICAL_ACTIVE_SANCTUARY_SCOPE;
+        const philosophy = defensePhilosophy(spec.defense) ?? CANONICAL_NON_SANCTUARY_PHILOSOPHY;
+        return { ...spec, defense: { slot: 'luck', sanctuary, philosophy } };
+      }
+      const luck = asLuckMode(canonical);
+      if (!luck) return spec;
+      const d = spec.defense;
+      if (d.slot === 'luck') {
+        return {
+          ...spec,
+          defense: {
+            slot: 'know-how',
+            sanctuary: d.sanctuary,
+            luck,
+            philosophy: d.philosophy,
+          },
+        };
+      }
+      return { ...spec, defense: { ...d, luck } };
+    }
+    case 'philosophy': {
+      if (canonical === 'sanctuary') {
+        const sanctuary = defenseScope(spec.defense) ?? CANONICAL_ACTIVE_SANCTUARY_SCOPE;
+        const luck = defenseLuck(spec.defense) ?? CANONICAL_NON_SANCTUARY_LUCK;
+        return { ...spec, defense: { slot: 'philosophy', sanctuary, luck } };
+      }
+      const philosophy = asPhilosophyMode(canonical);
+      if (!philosophy) return spec;
+      const d = spec.defense;
+      if (d.slot === 'philosophy') {
+        return {
+          ...spec,
+          defense: {
+            slot: 'know-how',
+            sanctuary: d.sanctuary,
+            luck: d.luck,
+            philosophy,
+          },
+        };
+      }
+      return { ...spec, defense: { ...d, philosophy } };
+    }
+    case 'command': {
+      const command = asCommandMode(canonical);
+      return command ? { ...spec, command } : spec;
+    }
+    case 'stealth': {
+      const stealth = asStealthMode(canonical);
+      return stealth ? { ...spec, stealth } : spec;
+    }
+    case 'charm': {
+      const charm = asCharmMode(canonical);
+      return charm ? { ...spec, charm } : spec;
+    }
+    case 'chapters': {
+      const chapters = asChaptersMode(canonical);
+      return chapters ? { ...spec, chapters } : spec;
+    }
+    case 'side-hustle': {
+      const sideHustle = asSideHustleMode(canonical);
+      return sideHustle ? { ...spec, sideHustle } : spec;
+    }
+    case 'greed-reinvention':
+      if (canonical === 'on') return { ...spec, greedReinvention: true };
+      if (canonical === 'off') return { ...spec, greedReinvention: false };
+      return spec;
+    default: {
+      const exhaustive: never = axisId;
+      return exhaustive;
     }
   }
 }
 
 /**
- * Applies compact axis overrides onto `base`, returning the wire-field patch to merge onto `base`.
- * Properly clears previously active Sanctuary slots when `sanctuary-slot` transitions cleanly.
+ * Applies compact 14-axis overrides onto `base`, returning a valid algebraic `RulesetSpec`.
+ * When `sanctuary-slot` is explicitly provided, it stays authoritative over conflicting
+ * `sanctuary-mode`, `luck`, or `philosophy` overrides.
  */
 export function applyCompactAxisOverrides(
-  base: RulesetLike,
+  base: RulesetSpec,
   overrides: Readonly<Partial<Record<AxisId, string>>>,
-): RulesetWirePatch {
-  const patch: RulesetWirePatch = {};
-
+): RulesetSpec {
+  let next = base;
   const ssRaw = overrides['sanctuary-slot'];
   const ss = ssRaw !== undefined ? normalizeAxisOption('sanctuary-slot', ssRaw) : undefined;
   if (ss !== undefined) {
-    // Clear any prior Sanctuary slot on `base` before applying the chosen slot.
-    patch.devianceMode = 'swap-cards';
-    if (getEffectiveValue(base, 'knowHowMode') === 'sanctuary') {
-      patch.knowHowMode = 'remove-only';
-    }
-    if (getEffectiveValue(base, 'luckMode') === 'sanctuary') {
-      patch.luckMode = 'draw3-keep3';
-    }
-    applyAxisWirePatch(patch, 'sanctuary-slot', ss);
+    next = applyAxisToSpec(next, 'sanctuary-slot', ss);
   }
 
   for (const axis of AXIS_CATALOG.axes) {
@@ -264,152 +325,58 @@ export function applyCompactAxisOverrides(
     if (rawVal === undefined) continue;
     const canonical = normalizeAxisOption(axis.id, rawVal);
     if (canonical === undefined) continue;
-    if (axis.id === 'luck' && ss === 'luck') continue;
-    const effectiveKnowHow = patch.knowHowMode ?? getEffectiveValue(base, 'knowHowMode');
-    if (axis.id === 'know-how-override' && effectiveKnowHow === 'sanctuary') continue;
     if (axis.id === 'sanctuary-mode' && ss === 'none') continue;
-    if (axis.id === 'know-how-override' && canonical === 'default') {
-      const effectiveDeviance =
-        patch.devianceMode !== undefined
-          ? patch.devianceMode
-          : getEffectiveValue(base, 'devianceMode');
-      patch.knowHowMode = effectiveDeviance === 'sanctuary' ? 'remove-and-draw' : 'remove-only';
-      continue;
-    }
-    applyAxisWirePatch(patch, axis.id, canonical);
+    if (axis.id === 'luck' && ss === 'luck') continue;
+    if (axis.id === 'philosophy' && ss === 'philosophy') continue;
+    next = applyAxisToSpec(next, axis.id, canonical);
   }
 
-  return patch;
-}
-
-function serializeWireToken(val: unknown): string {
-  if (val === null) return 'null';
-  if (Array.isArray(val)) return val.join('+');
-  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-    return String(val);
-  }
-  return '';
-}
-
-function parseStrictIntInRange(raw: string, min: number, max: number): number | null {
-  if (!STRICT_INT_RE.test(raw)) return null;
-  const n = Number(raw);
-  if (!Number.isSafeInteger(n) || n < min || n > max) return null;
-  return n;
-}
-
-function parseWireFieldToken(
-  spec: RulesetFieldSpec,
-  raw: string,
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  const ctrl = spec.control;
-  switch (ctrl.control) {
-    case 'boolean':
-      if (raw === '1' || raw === 'true') return { ok: true, value: true };
-      if (raw === '0' || raw === 'false') return { ok: true, value: false };
-      return { ok: false };
-    case 'number': {
-      const n = parseStrictIntInRange(raw, ctrl.min, ctrl.max);
-      return n === null ? { ok: false } : { ok: true, value: n };
-    }
-    case 'nullable-number': {
-      if (raw === 'null') return { ok: true, value: null };
-      const n = parseStrictIntInRange(raw, ctrl.min, ctrl.max);
-      return n === null ? { ok: false } : { ok: true, value: n };
-    }
-    case 'select': {
-      const match = ctrl.options.find((opt) => opt.value === raw);
-      return match ? { ok: true, value: match.value } : { ok: false };
-    }
-    case 'power-list': {
-      if (raw === '' || raw === 'none') return { ok: true, value: [] };
-      const parts = raw.split('+').filter(Boolean);
-      const out: Power[] = [];
-      for (const part of parts) {
-        if (!isPower(part)) return { ok: false };
-        if (!out.includes(part)) out.push(part);
-      }
-      return { ok: true, value: out };
-    }
-    default: {
-      const exhaustive: never = ctrl;
-      return exhaustive;
-    }
-  }
+  return next;
 }
 
 export type EncodedRulesetUrlDiff = {
   readonly axisParams: CompactAxisQueryParams;
-  readonly extraParam?: string;
 };
 
 /**
- * Encodes `ruleset` relative to `base` using compact 2-char `@lablife/contract` axis query params
- * (`bd`, `to`, `pu`, `mk`, `ms`, `ch`, ...) and emitting `extraParam` (`rx`) ONLY for residual
- * low-level fields outside the 23 axes (e.g. `disabledPowers`, `overdriveMode`, `matchPoints`).
+ * Encodes `spec` relative to `base` using exclusively the 14 compact 2-char axis query params
+ * (zero residual `rx` blob — the 14 axes cover 100% of `RulesetSpec` losslessly).
  */
-export function encodeRulesetUrlDiff(
-  ruleset: RulesetLike,
-  base: RulesetLike,
-): EncodedRulesetUrlDiff {
-  const targetAxes = extractRulesetAxisValues(ruleset);
+export function encodeRulesetUrlDiff(spec: RulesetSpec, base: RulesetSpec): EncodedRulesetUrlDiff {
+  const targetAxes = extractRulesetAxisValues(spec);
   const baseAxes = extractRulesetAxisValues(base);
   const targetSlot = targetAxes['sanctuary-slot'];
 
-  const emittedOverrides: Partial<Record<AxisId, string>> = {};
   const axisParams: Partial<Record<CompactAxisShortKey, string>> = {};
-
   for (const axis of AXIS_CATALOG.axes) {
     const val = targetAxes[axis.id];
-    if (val === undefined) continue;
-    if (axis.id === 'luck' && targetSlot === 'luck') continue;
-    if (axis.id === 'know-how-override' && targetSlot === 'know-how') continue;
     if (axis.id === 'sanctuary-mode' && targetSlot === 'none') continue;
+    if (axis.id === 'luck' && targetSlot === 'luck') continue;
+    if (axis.id === 'philosophy' && targetSlot === 'philosophy') continue;
     if (val === baseAxes[axis.id]) continue;
-    emittedOverrides[axis.id] = val;
     if (isShortKey(axis.shortKey)) {
       axisParams[axis.shortKey] = val;
     }
   }
 
-  const afterAxesPatch = applyCompactAxisOverrides(base, emittedOverrides);
-  const afterAxes: RulesetLike = { ...base, ...afterAxesPatch };
-
-  const targetPlaymat = getEffectiveValue(ruleset, 'infinitePlaymat');
-  const afterPlaymat = getEffectiveValue(afterAxes, 'infinitePlaymat');
-  const targetHasSanctuary = activeSanctuarySlot(ruleset) !== 'none';
-  const afterHasSanctuary = activeSanctuarySlot(afterAxes) !== 'none';
-
-  const extras: string[] = [];
-  for (const key of ALL_TUNABLE_KEYS) {
-    if (key === 'playmatRimMode' && !targetPlaymat && !afterPlaymat) continue;
-    if (key === 'sanctuaryMode' && !targetHasSanctuary && !afterHasSanctuary) continue;
-    const cur = getEffectiveValue(ruleset, key);
-    const ref = getEffectiveValue(afterAxes, key);
-    if (!valuesEqual(cur, ref)) {
-      extras.push(`${key}:${serializeWireToken(cur)}`);
-    }
-  }
-
-  return extras.length > 0 ? { axisParams, extraParam: extras.join(',') } : { axisParams };
+  return { axisParams };
 }
 
 export type DecodedRulesetUrlDiff = {
-  readonly patch: RulesetWirePatch;
+  readonly spec: RulesetSpec;
   readonly axisOverrides: Readonly<Partial<Record<AxisId, string>>>;
   readonly invalidTokens: readonly string[];
 };
 
 /**
- * Decodes compact 2-char axis query params (`bd`, `to`, `mk`, ...) plus optional residual `rx`
- * wire overrides onto `base` without throwing, reporting any malformed tokens in `invalidTokens`.
+ * Decodes compact 2-char axis query params onto `base` without throwing, reporting any invalid
+ * tokens in `invalidTokens`.
  */
 export function decodeRulesetUrlDiff(
   input: {
     readonly axisParams?: Readonly<Partial<Record<string, string | undefined>>>;
-    readonly extraParam?: string | undefined;
   },
-  base: RulesetLike,
+  base: RulesetSpec,
 ): DecodedRulesetUrlDiff {
   const axisOverrides: Partial<Record<AxisId, string>> = {};
   const invalidTokens: string[] = [];
@@ -434,32 +401,9 @@ export function decodeRulesetUrlDiff(
     }
   }
 
-  const patch = applyCompactAxisOverrides(base, axisOverrides);
-
-  if (input.extraParam && input.extraParam.trim().length > 0) {
-    for (const part of input.extraParam.split(',')) {
-      const trimmed = part.trim();
-      if (!trimmed) continue;
-      const sep = trimmed.indexOf(':');
-      if (sep <= 0) {
-        invalidTokens.push(trimmed);
-        continue;
-      }
-      const rawKey = trimmed.slice(0, sep).trim();
-      const rawVal = trimmed.slice(sep + 1).trim();
-      const spec = ownFieldSpec(rawKey);
-      if (!spec || !isTunableKey(rawKey)) {
-        invalidTokens.push(trimmed);
-        continue;
-      }
-      const parsed = parseWireFieldToken(spec, rawVal);
-      if (!parsed.ok) {
-        invalidTokens.push(trimmed);
-        continue;
-      }
-      setValidatedPatchField(patch, rawKey, parsed.value);
-    }
-  }
-
-  return { patch, axisOverrides, invalidTokens };
+  return {
+    spec: applyCompactAxisOverrides(base, axisOverrides),
+    axisOverrides,
+    invalidTokens,
+  };
 }

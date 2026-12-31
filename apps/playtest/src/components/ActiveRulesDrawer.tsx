@@ -1,4 +1,4 @@
-import { type RulesetConfig } from '@lablife/engine';
+import type { RulesetSpec } from '@lablife/contract';
 import { Check, Copy, SlidersHorizontal, X } from '@lucide/solid';
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { buildRuleDiffRows } from '../controllers/feedbackHelpers';
@@ -9,7 +9,8 @@ export type ActiveRulesDrawerProps = {
   readonly seed: string;
   readonly targetPoints: number;
   readonly playerCount: number;
-  readonly ruleset: RulesetConfig;
+  readonly ruleset: RulesetSpec;
+  readonly presetName: string;
   readonly activeRulesSummary: string;
   readonly settingsHref: string;
   readonly onClose: () => void;
@@ -70,7 +71,7 @@ export function ActiveRulesDrawer(props: ActiveRulesDrawerProps) {
         <dl class={styles.metaGrid}>
           <div class={styles.metaFull}>
             <dt>Preset</dt>
-            <dd>{props.ruleset.name}</dd>
+            <dd>{props.presetName}</dd>
           </div>
           <div>
             <dt>Table</dt>
@@ -89,7 +90,7 @@ export function ActiveRulesDrawer(props: ActiveRulesDrawerProps) {
             when={diffRows().length > 0}
             fallback={
               <div class={styles.canonicalState}>
-                <strong>Matches Canonical baseline</strong>
+                <strong>Matches Canonical v13 baseline</strong>
                 <p>No rule variations are overridden on this table.</p>
               </div>
             }

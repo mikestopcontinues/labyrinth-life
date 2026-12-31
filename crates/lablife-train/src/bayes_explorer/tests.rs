@@ -111,24 +111,25 @@ fn reconcile_target_curve_propagates_cokriging_smoothly_without_crater_at_opt() 
 #[test]
 fn build_batch_from_plan_respects_block_alignment_non_overlap_and_scout_gate() {
     let sweep_cfg = SweepConfig {
-        schema_version: 1,
-        updated_at: "2026-12-23T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: None,
         axes: SweepAxesConfig {
             board: vec!["open".to_owned()],
-            turn_order: vec!["choice".to_owned(), "play-then-move".to_owned()],
-            hazards: vec!["physical-only".to_owned()],
-            void_rule: vec!["optional-swap".to_owned()],
-            hazard_move: vec!["ricochet".to_owned()],
-            luck: vec!["draw2-keep3".to_owned()],
+            hazard_move: vec!["ricochet".to_owned(), "stop".to_owned()],
+            fresh_hex: vec!["off".to_owned()],
+            goal_swap: vec!["blind-top".to_owned()],
             sanctuary_slot: vec!["none".to_owned()],
             sanctuary_mode: Vec::new(),
-            know_how_override: vec!["remove-only".to_owned()],
+            luck: vec!["draw2-keep3".to_owned()],
+            philosophy_mode: vec!["discard-blind-top".to_owned()],
             command: vec!["canon5".to_owned()],
-            deck_exhaustion: vec!["reshuffle".to_owned()],
-            ..Default::default()
+            stealth_mode: vec!["white-only".to_owned()],
+            charm_mode: vec!["flip-only".to_owned()],
+            chapters_mode: vec!["off".to_owned()],
+            side_hustle_mode: vec!["off".to_owned()],
+            greed_reinvention: vec!["off".to_owned()],
         },
-        target_ladders: Vec::new(),
         target_range: TargetRangeConfig {
             min: 12,
             max: 28,
@@ -371,8 +372,8 @@ fn build_batch_from_plan_respects_block_alignment_non_overlap_and_scout_gate() {
 
 #[test]
 fn stage3_mc_seed_is_deterministic_by_config_key() {
-    let k1 = "open|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|remove-only|canon5|reshuffle|5|mandatory|off|blind-top";
-    let k2 = "pm9|choice|physical-only|optional-swap|ricochet|draw2-keep3|none|none|remove-only|canon5|reshuffle|5|mandatory|off|blind-top";
+    let k1 = "open|ricochet|off|blind-top|none|none|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|off|off|off";
+    let k2 = "pm18|ricochet|off|blind-top|none|none|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|off|off|off";
     assert_eq!(stage3_mc_seed(k1), stage3_mc_seed(k1));
     assert_ne!(stage3_mc_seed(k1), stage3_mc_seed(k2));
 }
@@ -454,27 +455,28 @@ fn pruned_scout_detects_off_peak_sym_scouts_without_false_positives() {
 #[test]
 fn lazy_target_opt_matches_materialized_curves_bit_for_bit() {
     let sweep_cfg = SweepConfig {
-        schema_version: 1,
-        updated_at: "2026-12-24T00:00:00Z".to_owned(),
+        schema_version: 4,
+        updated_at: "2026-12-31T00:00:00Z".to_owned(),
         updated_by: None,
         axes: SweepAxesConfig {
             board: vec!["open".to_owned()],
-            turn_order: vec!["choice".to_owned()],
-            hazards: vec!["physical-only".to_owned()],
-            void_rule: vec!["optional-swap".to_owned()],
             hazard_move: vec!["ricochet".to_owned()],
-            luck: vec!["draw2-keep3".to_owned()],
+            fresh_hex: vec!["off".to_owned()],
+            goal_swap: vec!["blind-top".to_owned()],
             sanctuary_slot: vec!["none".to_owned()],
             sanctuary_mode: Vec::new(),
-            know_how_override: vec!["remove-only".to_owned()],
+            luck: vec!["draw2-keep3".to_owned()],
+            philosophy_mode: vec!["discard-blind-top".to_owned()],
             command: vec!["canon5".to_owned()],
-            deck_exhaustion: vec!["reshuffle".to_owned()],
-            ..Default::default()
+            stealth_mode: vec!["white-only".to_owned()],
+            charm_mode: vec!["flip-only".to_owned()],
+            chapters_mode: vec!["off".to_owned()],
+            side_hustle_mode: vec!["off".to_owned()],
+            greed_reinvention: vec!["off".to_owned()],
         },
-        target_ladders: Vec::new(),
         target_range: TargetRangeConfig {
             min: 10,
-            max: 40,
+            max: 34,
             coarse_step: 1,
         },
         constraints: SweepConstraints {

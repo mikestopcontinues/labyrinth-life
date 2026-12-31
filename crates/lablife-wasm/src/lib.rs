@@ -22,8 +22,8 @@ pub use solo::{
 };
 
 use crate::wire::{
-    WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState, WirePlayerConfig,
-    WireRulesetConfig, core_state_to_wire, wire_deck_to_map_and_slice, wire_state_to_core,
+    RulesetSpec, WireCardDef, WireDeckConfig, WireGameAction, WireGameEvent, WireGameState,
+    WirePlayerConfig, core_state_to_wire, wire_deck_to_map_and_slice, wire_state_to_core,
 };
 use lablife_core::{
     DeckCard, DeckGenerationConfig, DeckSpec, ReplayValidationError, Seed,
@@ -43,7 +43,7 @@ pub(crate) struct CreateGameRequest {
     pub(crate) seed: String,
     pub(crate) players: Vec<WirePlayerConfig>,
     pub(crate) target_points: i16,
-    pub(crate) ruleset: WireRulesetConfig,
+    pub(crate) ruleset: RulesetSpec,
     pub(crate) deck: Option<Vec<WireCardDef>>,
     pub(crate) deck_config: Option<WireDeckConfig>,
 }
@@ -280,12 +280,11 @@ pub fn create_game_json_inner(options_json: &str) -> WasmResult<String> {
         (arr, by_id)
     };
 
-    let core_rs = req.ruleset.to_core();
     let core = create_game(
         seed.as_str(),
         req.players.len(),
         req.target_points,
-        core_rs,
+        req.ruleset,
         Some(cards_arr),
     )?;
     let player_meta: Vec<(String, String, String)> = req
@@ -293,6 +292,7 @@ pub fn create_game_json_inner(options_json: &str) -> WasmResult<String> {
         .iter()
         .map(|p| (p.name.clone(), p.control.clone(), p.color.clone()))
         .collect();
+    let spec_hash = req.ruleset.spec_hash();
     let init_event = WireGameEvent {
         seq: 1,
         turn: 0,
@@ -302,7 +302,7 @@ pub fn create_game_json_inner(options_json: &str) -> WasmResult<String> {
             "Started {}-player game (target {} pts, ruleset: {}).",
             req.players.len(),
             req.target_points,
-            req.ruleset.id
+            spec_hash.as_str()
         ),
         power: None,
         fizzled: None,

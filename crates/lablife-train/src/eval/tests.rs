@@ -63,6 +63,9 @@ fn make_game_stats(
         brier_cnt,
         sanc_self: tag,
         sanc_perim: tag + 1,
+        sanc_card: tag % 2,
+        charm_peeks: tag,
+        charm_swaps: tag / 2,
         void_swaps: tag,
         void_keeps: tag + 2,
         voluntary_voids_live: tag,
@@ -156,6 +159,13 @@ fn assert_results_close(a: &ArenaMatchResult, b: &ArenaMatchResult, tol: f32) {
             a.avg_sanctuary_perimeter,
             b.avg_sanctuary_perimeter,
         ),
+        (
+            "avg_sanctuary_card",
+            a.avg_sanctuary_card,
+            b.avg_sanctuary_card,
+        ),
+        ("avg_charm_peeks", a.avg_charm_peeks, b.avg_charm_peeks),
+        ("avg_charm_swaps", a.avg_charm_swaps, b.avg_charm_swaps),
         ("avg_void_swaps", a.avg_void_swaps, b.avg_void_swaps),
         ("avg_void_keeps", a.avg_void_keeps, b.avg_void_keeps),
         (
@@ -425,7 +435,7 @@ impl SingleGameStatsTestExt for SingleGameStats {
 
 /// Deterministic CPU mock `ArenaModelEvaluator` that yields `Poll::Pending` once per batch before
 /// resolving via `FastNet`, verifying async suspension/polling produces bit-identical results to
-/// the synchronous CPU runner across standard 2P, 2P `TwinExplorers`, and 3P games.
+/// the synchronous CPU runner across standard 2P, 2P `CardOnly` sanctuary, and 3P games.
 struct YieldingCpuEvaluator<'a> {
     net: &'a lablife_ai::fast_net::FastNet,
     eval_calls: std::sync::atomic::AtomicUsize,
@@ -510,9 +520,11 @@ fn block_on_yielding<F: core::future::Future>(fut: F) -> F::Output {
 }
 
 #[test]
-fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
+fn sync_and_async_arena_runners_match_identically_across_2p_card_only_and_3p() {
     use lablife_ai::mcts::{MctsConfig, SearchStrategy};
-    use lablife_rules::types::{RulesetConfig, TwoPlayerMode};
+    use lablife_rules::types::{
+        DefenseSlot, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope,
+    };
 
     let net = lablife_ai::fast_net::FastNet::deterministic_random(1337);
     let cfg = MctsConfig::from_strategy(
@@ -529,13 +541,19 @@ fn sync_and_async_arena_runners_match_identically_across_2p_twin_and_3p() {
         false,
     );
 
-    let mut twin_rs = RulesetConfig::canonical();
-    twin_rs.two_player_mode = TwoPlayerMode::TwinExplorersMin;
+    let card_only_rs = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::CardOnly,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        ..RulesetSpec::canonical()
+    };
 
-    let cases: [(&str, usize, i16, RulesetConfig); 3] = [
-        ("crn-2p-canon", 2, 6, RulesetConfig::canonical()),
-        ("crn-2p-twin", 2, 6, twin_rs),
-        ("crn-3p-canon", 3, 5, RulesetConfig::canonical()),
+    let cases: [(&str, usize, i16, RulesetSpec); 3] = [
+        ("crn-2p-canon", 2, 6, RulesetSpec::canonical()),
+        ("crn-2p-card-only", 2, 6, card_only_rs),
+        ("crn-3p-canon", 3, 5, RulesetSpec::canonical()),
     ];
 
     for (label, players, target, rs) in cases {

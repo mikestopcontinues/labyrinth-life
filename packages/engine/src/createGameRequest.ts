@@ -1,3 +1,4 @@
+import type { RulesetSpec } from '@lablife/contract';
 import {
   generateCanonicalDeck,
   PLAYER_COLORS,
@@ -7,15 +8,15 @@ import {
 } from './deck';
 import { CANONICAL_RULESET, createRuleset, getDefaultTargetPoints } from './ruleset';
 import type { ResolvedTheme } from './theme';
-import type { CardDef, PlayerConfig, RulesetConfig } from './types';
+import type { CardDef, PlayerConfig } from './types';
 
 export type CreateGameOptions = {
   readonly seed?: string;
   readonly players?: readonly PlayerConfig[];
   readonly playerCount?: number;
   readonly targetPoints?: number;
-  readonly ruleset?: Partial<RulesetConfig>;
-  /** Optional pre-resolved deck (e.g., loaded from SQLite by seed + specHash). */
+  readonly ruleset?: Partial<RulesetSpec>;
+  /** Optional pre-resolved deck (e.g., loaded from SQLite/D1 by seed + specHash). */
   readonly deck?: readonly CardDef[];
   /** Optional custom deck generation parameters (`maxDelta`, `spanValue`, `exitValue`). */
   readonly deckConfig?: Partial<DeckGenerationConfig>;
@@ -39,7 +40,7 @@ export const buildCreateGameRequestJson = (options: CreateGameOptions = {}): str
   const ruleset = options.ruleset ? createRuleset(options.ruleset) : CANONICAL_RULESET;
   const players = options.players ?? defaultPlayers(options.playerCount ?? 3);
 
-  const targetPoints = options.targetPoints ?? getDefaultTargetPoints(players.length, ruleset);
+  const targetPoints = options.targetPoints ?? getDefaultTargetPoints(players.length);
   const deckOptions =
     options.deckPowers || options.theme
       ? { powers: options.deckPowers, theme: options.theme }

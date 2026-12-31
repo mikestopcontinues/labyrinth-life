@@ -4,8 +4,9 @@ use anyhow::{Context, Result, bail};
 use lablife_ai::fast_net::FastNet;
 use lablife_ai::mcts::{AlphaZeroTier, MctsConfig, SearchStrategy};
 use lablife_rules::types::{
-    BoardModifyScope, CommandMode, DevianceMode, HazardMoveMode, KnowHowMode, LuckMode,
-    PlaymatRimMode, RulesetConfig, SanctuaryMode, TurnOrderMode, VoidBehavior,
+    BoardTopology, ChaptersMode, CharmMode, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope, SideHustleMode,
+    StealthMode,
 };
 use lablife_store::io::atomic_write_json;
 use serde::{Deserialize, Serialize};
@@ -18,23 +19,20 @@ pub struct BalanceLabRow {
     pub category: String,
     pub target_points: i16,
     pub player_count: usize,
-    // Structured axis labels for exact ANOVA / Decision-Tree / Interactive Explorer UI
     #[serde(default)]
     pub board_type: String,
     #[serde(default)]
-    pub turn_order: String,
-    #[serde(default)]
-    pub board_scope: String,
-    #[serde(default)]
-    pub hazards: String,
-    #[serde(default)]
-    pub void_rule: String,
-    #[serde(default)]
     pub hazard_move: String,
     #[serde(default)]
-    pub power_pkg: String,
+    pub goal_swap: String,
+    #[serde(default)]
+    pub sanctuary_slot: String,
     #[serde(default)]
     pub sanctuary_mode: String,
+    #[serde(default)]
+    pub charm_mode: String,
+    #[serde(default)]
+    pub stealth_mode: String,
     pub exp_vs_clb_lift: f32,
     pub clb_vs_nov_lift: f32,
     pub clb_vs_nov_wr: f32,
@@ -55,6 +53,8 @@ pub struct BalanceLabRow {
     pub avg_sanctuary_self: f32,
     #[serde(default)]
     pub avg_sanctuary_perimeter: f32,
+    #[serde(default)]
+    pub avg_sanctuary_card: f32,
     #[serde(default)]
     pub avg_void_swaps: f32,
     #[serde(default)]
@@ -100,42 +100,30 @@ fn compute_goldilocks_score(
     s_turns * 24.0 + s_exp * 18.0 + s_nov * 16.0 + s_lead * 16.0 + s_clean * 18.0 + s_ent * 8.0
 }
 
-struct LabAxes {
-    board_type: String,
-    turn_order: String,
-    board_scope: String,
-    hazards: String,
-    void_rule: String,
-    hazard_move: String,
-    power_pkg: String,
-    sanctuary_mode: String,
-}
-
 struct LabConfig {
     stage: u8,
     id: String,
     label: String,
     category: String,
     target: i16,
-    ruleset: RulesetConfig,
+    ruleset: RulesetSpec,
     player_counts: Vec<usize>,
-    axes: LabAxes,
 }
 
-fn parse_sanctuary_mode(s: &str) -> Result<SanctuaryMode> {
+fn parse_sanctuary_scope(s: &str) -> Result<SanctuaryScope> {
     match s {
-        "self-or-perimeter" => Ok(SanctuaryMode::SelfOrPerimeter),
-        "self-and-perimeter" => Ok(SanctuaryMode::SelfAndPerimeter),
-        "perimeter-and-inhabitants" => Ok(SanctuaryMode::PerimeterAndInhabitants),
-        "self-only" => Ok(SanctuaryMode::SelfOnly),
-        "perimeter-only" => Ok(SanctuaryMode::PerimeterOnly),
-        other => bail!("Unknown sanctuary_mode: {other}"),
+        "self-or-perim" => Ok(SanctuaryScope::SelfOrPerimeter),
+        "self-and-perim" => Ok(SanctuaryScope::SelfAndPerimeter),
+        "card-only" => Ok(SanctuaryScope::CardOnly),
+        "self-or-card" => Ok(SanctuaryScope::SelfOrCard),
+        "self-and-card" => Ok(SanctuaryScope::SelfAndCard),
+        other => bail!("Unknown v13 sanctuary_mode: {other}"),
     }
 }
 
-/// Balance Exploration Lab:
-/// - `--stage 1`: Complete 5-Variant Sanctuary Lab (5 Sanctuary modes × 2 slots × 2 turn orders × 2 boards = 40 configs × {2P, 4P, 6P})
-/// - `--stage 2`: TRUE 100% Full-Factorial Matrix (2 `TurnOrder` × 2 Scope × 4 Hazards × 2 Void × 2 `HazardMove` × 3 `PowerPkg` × 2 Boards = 384 configs × {2P, 4P, 6P})
+/// `v13` Balance Exploration Lab:
+/// - `--stage 1`: 5 `SanctuaryScope`s × 3 active `DefenseSlot`s × 2 `BoardTopology` = 30 configs.
+/// - `--stage 2`: Focused `v13` mechanics factorial (`HazardMove` × `GoalSwap` × `Charm` × `Stealth` × `BoardTopology`).
 pub fn run_balance_lab(
     net: &FastNet,
     stage_filter: u8,
@@ -160,219 +148,123 @@ pub fn run_balance_lab(
             false,
         ),
     };
-    // Stage 1 (40 configs) uses high-budget MCTS; Stage 2 (384 full-factorial configs) uses crisp
-    // calibrated MCTS so all 1,152 table runs complete cleanly in ~100 min with massive cross-cell power!
     let (exp, clb_vs_exp, clb) = if stage_filter == 2 {
         (mk_az(32, 1, 0.05), mk_az(16, 1, 0.20), mk_az(24, 1, 0.20))
     } else {
         (mk_az(48, 2, 0.05), mk_az(24, 1, 0.20), mk_az(36, 1, 0.20))
     };
 
-    let p_counts = vec![2usize, 4, 6];
+    let p_counts = vec![2usize, 4, 5];
     let mut configs: Vec<LabConfig> = Vec::new();
 
     if stage_filter == 1 {
-        let sanc_variants: &[(&str, &str, SanctuaryMode)] = &[
-            (
-                "self-and-perim",
-                "Self + Perimeter",
-                SanctuaryMode::SelfAndPerimeter,
-            ),
-            (
-                "perim-inhab",
-                "7-Card Perimeter + Inhabitants",
-                SanctuaryMode::PerimeterAndInhabitants,
-            ),
-            ("self-only", "Self Only", SanctuaryMode::SelfOnly),
-            ("perim-only", "Perimeter Only", SanctuaryMode::PerimeterOnly),
-            (
-                "self-or-perim",
-                "Self OR Perimeter (Choice)",
-                SanctuaryMode::SelfOrPerimeter,
-            ),
+        let scopes = [
+            SanctuaryScope::SelfOrPerimeter,
+            SanctuaryScope::SelfAndPerimeter,
+            SanctuaryScope::CardOnly,
+            SanctuaryScope::SelfOrCard,
+            SanctuaryScope::SelfAndCard,
         ];
-        for &(sid, slbl, smode) in sanc_variants {
-            for &(slot_id, slot_lbl, is_kh) in &[
-                ("kh", "Sanctuary→Know-How", true),
-                ("dev", "Sanctuary→Deviance (+KH Draw1/Keep3)", false),
-            ] {
-                for &(to_id, to_lbl, is_choice, tgt) in &[
-                    ("mp", "Move-First", false, 9i16),
-                    ("ch", "Choice-Per-Turn", true, 13i16),
-                ] {
-                    for &(bd_id, bd_lbl, is_pm) in &[
-                        ("open", "Standard Play", false),
-                        ("pm9", "Play Mat (9L)", true),
-                    ] {
-                        let mut r = RulesetConfig::canonical();
-                        r.match_points = 3;
-                        r.mismatch_points = -1;
-                        r.dead_end_penalty = -1;
-                        r.void_points = -1;
-                        r.board_modify_scope = BoardModifyScope::AdjacentToAnyPlayer;
-                        if is_choice {
-                            r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                        }
-                        if is_kh {
-                            r.know_how_mode = KnowHowMode::Sanctuary;
-                        } else {
-                            r.deviance_mode = DevianceMode::Sanctuary;
-                            r.know_how_mode = KnowHowMode::RemoveAndDraw;
-                        }
-                        r.sanctuary_mode = smode;
-                        r.luck_mode = LuckMode::Draw2Keep3;
-                        r.command_mode = CommandMode::PositionalOnly;
-                        r.command_steps = 3;
-                        if is_pm {
-                            r.infinite_playmat = true;
-                            r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-                            r.board_radius_limit =
-                                Some(lablife_rules::hex::INFINITE_PLAYMAT_RADIUS);
-                        }
-                        configs.push(LabConfig {
-                            stage: 1,
-                            id: format!("sanc-{sid}-{slot_id}-{to_id}-{bd_id}"),
-                            label: format!("{slbl} · {slot_lbl} · {to_lbl} · {bd_lbl}"),
-                            category: "SanctuaryLab".to_string(),
-                            target: tgt,
-                            ruleset: r,
-                            player_counts: p_counts.clone(),
-                            axes: LabAxes {
-                                board_type: bd_id.to_string(),
-                                turn_order: to_id.to_string(),
-                                board_scope: "adj".to_string(),
-                                hazards: "all-3".to_string(),
-                                void_rule: "auto-replace".to_string(),
-                                hazard_move: "stop".to_string(),
-                                power_pkg: if is_kh { "rework-kh" } else { "rework-dev" }
-                                    .to_string(),
-                                sanctuary_mode: sid.to_string(),
-                            },
-                        });
-                    }
+        for scope in scopes {
+            for slot in ["know-how", "luck", "philosophy"] {
+                let defense = match slot {
+                    "know-how" => DefenseSlot::KnowHow {
+                        sanctuary: scope,
+                        luck: LuckMode::Draw3Keep3,
+                        philosophy: PhilosophyMode::DiscardBlindTop,
+                    },
+                    "luck" => DefenseSlot::Luck {
+                        sanctuary: scope,
+                        philosophy: PhilosophyMode::DiscardDraw2Pick1,
+                    },
+                    _ => DefenseSlot::Philosophy {
+                        sanctuary: scope,
+                        luck: LuckMode::Draw2Keep3,
+                    },
+                };
+                for board in [BoardTopology::Open, BoardTopology::Playmat18] {
+                    let rs = RulesetSpec {
+                        board,
+                        defense,
+                        ..RulesetSpec::canonical()
+                    };
+                    configs.push(LabConfig {
+                        stage: 1,
+                        id: format!(
+                            "v13-sanc-{slot}-{}-{}",
+                            scope.as_axis_str(),
+                            board.as_axis_str()
+                        ),
+                        label: format!("{slot}:{} · {}", scope.as_axis_str(), board.as_axis_str()),
+                        category: "V13SanctuaryLab".to_string(),
+                        target: 18,
+                        ruleset: rs,
+                        player_counts: p_counts.clone(),
+                    });
                 }
             }
         }
     }
 
     if stage_filter == 2 {
-        let smode = parse_sanctuary_mode(sanctuary_mode_str)?;
-        // TRUE 100% FULL FACTORIAL: 2 × 2 × 4 × 2 × 2 × 3 × 2 = 384 exact configs!
-        for &(to_id, to_lbl, is_choice) in &[
-            ("move-first", "Move-First", false),
-            ("choice", "Choice-Per-Turn", true),
-        ] {
-            for &(sc_id, sc_lbl, is_adj) in &[
-                ("any-board", "Any Board", false),
-                ("adjacent", "Adjacent Only", true),
+        let scope = parse_sanctuary_scope(sanctuary_mode_str)?;
+        for hm in [HazardMoveMode::Stop, HazardMoveMode::Ricochet] {
+            for gs in [
+                GoalSwapMode::BlindTop,
+                GoalSwapMode::Draw2Pick1,
+                GoalSwapMode::Draw1PickHand,
             ] {
-                for &(hz_id, hz_lbl, mis, de, vp) in &[
-                    ("mismatch-only", "Mismatch -1 Only", -1i16, 0i16, 0i16),
-                    ("physical-only", "Physical Only (0/-1/-1)", 0, -1, -1),
-                    ("canonical", "Canonical (-1/-1/0)", -1, -1, 0),
-                    ("all-three", "All Three -1 (-1/-1/-1)", -1, -1, -1),
+                for ch in [
+                    CharmMode::FlipOnly,
+                    CharmMode::PeekAndSwap,
+                    CharmMode::FlipAndPeek,
                 ] {
-                    let tgt = if is_choice {
-                        13i16
-                    } else if de < 0 {
-                        9i16
-                    } else {
-                        11i16
-                    };
-                    for &(vd_id, vd_lbl, vb) in &[
-                        (
-                            "auto-replace",
-                            "Auto-Replace Goal",
-                            VoidBehavior::ReplaceGoal,
-                        ),
-                        (
-                            "optional-swap",
-                            "Voluntary Void Swap",
-                            VoidBehavior::OptionalSwap,
-                        ),
+                    for st in [
+                        StealthMode::WhiteOnly,
+                        StealthMode::SameCardOnly,
+                        StealthMode::LocalTeleport,
                     ] {
-                        for &(hm_id, hm_lbl, hm) in &[
-                            ("stop", "Stop on Hazard", HazardMoveMode::StopOnHazard),
-                            ("ricochet", "Ricochet Bounce", HazardMoveMode::Ricochet),
-                        ] {
-                            for &(pw_id, pw_lbl) in &[
-                                ("canonical", "Canonical 16 Powers"),
-                                (
-                                    "rework-kh",
-                                    "Rework A (Sanctuary→KH + Luck D2K3 + Cmd Pos3)",
+                        for board in [BoardTopology::Open, BoardTopology::Playmat18] {
+                            let rs = RulesetSpec {
+                                board,
+                                hazard_move: hm,
+                                fresh_hex: FreshHexMode::OncePerTurn,
+                                goal_swap: gs,
+                                defense: DefenseSlot::KnowHow {
+                                    sanctuary: scope,
+                                    luck: LuckMode::Draw3Keep3,
+                                    philosophy: PhilosophyMode::DiscardDraw2Pick1,
+                                },
+                                command: CommandMode::Hijack3,
+                                stealth: st,
+                                charm: ch,
+                                chapters: ChaptersMode::Midlife50,
+                                side_hustle: SideHustleMode::Off,
+                                greed_reinvention: true,
+                            };
+                            configs.push(LabConfig {
+                                stage: 2,
+                                id: format!(
+                                    "v13-ff-{}-{}-{}-{}-{}",
+                                    hm.as_axis_str(),
+                                    gs.as_axis_str(),
+                                    ch.as_axis_str(),
+                                    st.as_axis_str(),
+                                    board.as_axis_str()
                                 ),
-                                (
-                                    "rework-dev",
-                                    "Rework B (Sanctuary→Dev + KH Draw1/Keep3 + Luck D2K3 + Cmd Pos3)",
+                                label: format!(
+                                    "{} · {} · {} · {} · {}",
+                                    hm.as_axis_str(),
+                                    gs.as_axis_str(),
+                                    ch.as_axis_str(),
+                                    st.as_axis_str(),
+                                    board.as_axis_str()
                                 ),
-                            ] {
-                                for &(bd_id, bd_lbl, is_pm) in &[
-                                    ("open", "Standard Play", false),
-                                    ("playmat", "Play Mat (9L)", true),
-                                ] {
-                                    let mut r = RulesetConfig::canonical();
-                                    r.match_points = 3;
-                                    r.mismatch_points = mis;
-                                    r.dead_end_penalty = de;
-                                    r.void_points = vp;
-                                    if is_choice {
-                                        r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-                                    }
-                                    if is_adj {
-                                        r.board_modify_scope =
-                                            BoardModifyScope::AdjacentToAnyPlayer;
-                                    }
-                                    r.void_behavior = vb;
-                                    r.hazard_move_mode = hm;
-                                    match pw_id {
-                                        "rework-kh" => {
-                                            r.know_how_mode = KnowHowMode::Sanctuary;
-                                            r.sanctuary_mode = smode;
-                                            r.luck_mode = LuckMode::Draw2Keep3;
-                                            r.command_mode = CommandMode::PositionalOnly;
-                                            r.command_steps = 3;
-                                        }
-                                        "rework-dev" => {
-                                            r.deviance_mode = DevianceMode::Sanctuary;
-                                            r.know_how_mode = KnowHowMode::RemoveAndDraw;
-                                            r.sanctuary_mode = smode;
-                                            r.luck_mode = LuckMode::Draw2Keep3;
-                                            r.command_mode = CommandMode::PositionalOnly;
-                                            r.command_steps = 3;
-                                        }
-                                        _ => {}
-                                    }
-                                    if is_pm {
-                                        r.infinite_playmat = true;
-                                        r.playmat_rim_mode = PlaymatRimMode::Half9Loops;
-                                        r.board_radius_limit =
-                                            Some(lablife_rules::hex::INFINITE_PLAYMAT_RADIUS);
-                                    }
-                                    configs.push(LabConfig {
-                                        stage: 2,
-                                        id: format!(
-                                            "ff-{to_id}-{sc_id}-{hz_id}-{vd_id}-{hm_id}-{pw_id}-{bd_id}"
-                                        ),
-                                        label: format!(
-                                            "{to_lbl} · {sc_lbl} · {hz_lbl} · {vd_lbl} · {hm_lbl} · {pw_lbl} · {bd_lbl}"
-                                        ),
-                                        category: "FullFactorial".to_string(),
-                                        target: tgt,
-                                        ruleset: r,
-                                        player_counts: p_counts.clone(),
-                                        axes: LabAxes {
-                                            board_type: bd_id.to_string(),
-                                            turn_order: to_id.to_string(),
-                                            board_scope: sc_id.to_string(),
-                                            hazards: hz_id.to_string(),
-                                            void_rule: vd_id.to_string(),
-                                            hazard_move: hm_id.to_string(),
-                                            power_pkg: pw_id.to_string(),
-                                            sanctuary_mode: sanctuary_mode_str.to_string(),
-                                        },
-                                    });
-                                }
-                            }
+                                category: "V13Factorial".to_string(),
+                                target: 18,
+                                ruleset: rs,
+                                player_counts: p_counts.clone(),
+                            });
                         }
                     }
                 }
@@ -382,7 +274,7 @@ pub fn run_balance_lab(
 
     let total_runs: usize = configs.iter().map(|c| c.player_counts.len()).sum();
     println!(
-        "=== v6 Balance Exploration Lab (Stage {stage_filter}, {} configs / {total_runs} table runs, {games}g/match, sanc={sanctuary_mode_str}) ===",
+        "=== v13 Balance Exploration Lab (Stage {stage_filter}, {} configs / {total_runs} table runs, {games}g/match, sanc={sanctuary_mode_str}) ===",
         configs.len()
     );
     if let Some(parent) = out_path.parent() {
@@ -396,7 +288,7 @@ pub fn run_balance_lab(
             let mut a_ec = vec![clb_vs_exp; p];
             a_ec[0] = exp;
             let r_ec = run_arena_match(
-                &format!("v6-ec-{}-{p}p", cfg.id),
+                &format!("v13-ec-{}-{p}p", cfg.id),
                 &a_ec,
                 cfg.target,
                 &cfg.ruleset,
@@ -407,7 +299,7 @@ pub fn run_balance_lab(
             let mut a_cn = vec![nov; p];
             a_cn[0] = clb;
             let r_cn = run_arena_match(
-                &format!("v6-cn-{}-{p}p", cfg.id),
+                &format!("v13-cn-{}-{p}p", cfg.id),
                 &a_cn,
                 cfg.target,
                 &cfg.ruleset,
@@ -417,7 +309,7 @@ pub fn run_balance_lab(
 
             let a_sym = vec![clb; p];
             let r_sym = run_arena_match(
-                &format!("v6-sym-{}-{p}p", cfg.id),
+                &format!("v13-sym-{}-{p}p", cfg.id),
                 &a_sym,
                 cfg.target,
                 &cfg.ruleset,
@@ -459,37 +351,6 @@ pub fn run_balance_lab(
                 r_sym.sd_or_draw_rate,
                 r_sym.avg_policy_entropy,
             );
-            let mut extra = String::new();
-            if r_sym.avg_sanctuary_self + r_sym.avg_sanctuary_perimeter > 0.0 {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    extra,
-                    " | Sanc S:{:.1}/P:{:.1}",
-                    r_sym.avg_sanctuary_self, r_sym.avg_sanctuary_perimeter
-                );
-            }
-            if r_sym.avg_void_swaps + r_sym.avg_void_keeps > 0.0 {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    extra,
-                    " | Void Sw:{:.1}/Kp:{:.1}",
-                    r_sym.avg_void_swaps, r_sym.avg_void_keeps
-                );
-            }
-            println!(
-                "  [{:>3}/{}] {:<42} {p}P | Sc {:>4.1} | E/C {:>4.2}x | C/N {:>3.0}% | {:>4.1}t | LC {:>3.1} | SD {:>3.0}% | Ent {:>4.2}{}",
-                idx + 1,
-                configs.len(),
-                &cfg.id[..cfg.id.len().min(42)],
-                gs,
-                exp_lift,
-                r_cn.win_rates[0] * 100.0,
-                r_sym.avg_turns,
-                r_sym.avg_lead_changes,
-                r_sym.sd_rate * 100.0,
-                r_sym.avg_policy_entropy,
-                extra,
-            );
             rows.push(BalanceLabRow {
                 stage: cfg.stage,
                 id: cfg.id.clone(),
@@ -497,14 +358,13 @@ pub fn run_balance_lab(
                 category: cfg.category.clone(),
                 target_points: cfg.target,
                 player_count: p,
-                board_type: cfg.axes.board_type.clone(),
-                turn_order: cfg.axes.turn_order.clone(),
-                board_scope: cfg.axes.board_scope.clone(),
-                hazards: cfg.axes.hazards.clone(),
-                void_rule: cfg.axes.void_rule.clone(),
-                hazard_move: cfg.axes.hazard_move.clone(),
-                power_pkg: cfg.axes.power_pkg.clone(),
-                sanctuary_mode: cfg.axes.sanctuary_mode.clone(),
+                board_type: cfg.ruleset.board.as_axis_str().to_string(),
+                hazard_move: cfg.ruleset.hazard_move.as_axis_str().to_string(),
+                goal_swap: cfg.ruleset.goal_swap.as_axis_str().to_string(),
+                sanctuary_slot: cfg.ruleset.defense.slot_key().to_string(),
+                sanctuary_mode: cfg.ruleset.defense.sanctuary_axis_str().to_string(),
+                charm_mode: cfg.ruleset.charm.as_axis_str().to_string(),
+                stealth_mode: cfg.ruleset.stealth.as_axis_str().to_string(),
                 exp_vs_clb_lift: exp_lift,
                 clb_vs_nov_lift: clb_lift,
                 clb_vs_nov_wr: r_cn.win_rates[0],
@@ -522,17 +382,18 @@ pub fn run_balance_lab(
                 goldilocks_score: gs,
                 avg_sanctuary_self: r_sym.avg_sanctuary_self,
                 avg_sanctuary_perimeter: r_sym.avg_sanctuary_perimeter,
+                avg_sanctuary_card: r_sym.avg_sanctuary_card,
                 avg_void_swaps: r_sym.avg_void_swaps,
                 avg_void_keeps: r_sym.avg_void_keeps,
             });
         }
-        if (idx + 1) % 16 == 0 || idx + 1 == configs.len() {
+        if (idx + 1) % 10 == 0 || idx + 1 == configs.len() {
             atomic_write_json(out_path, &rows, false)
                 .with_context(|| format!("flush balance-lab json {}", out_path.display()))?;
         }
     }
     println!(
-        "Saved Balance Exploration Lab JSON -> {}",
+        "Saved v13 Balance Exploration Lab JSON -> {}",
         out_path.display()
     );
     Ok(())

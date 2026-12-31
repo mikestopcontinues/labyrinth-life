@@ -505,11 +505,8 @@ fn solo_replay_rejects_invalid_payloads_with_400_and_oversized_with_413() {
 
     // Mismatched mpRulesetHint (valid value that disagrees with SoloConfig)
     let mut bad_hint = valid_val.clone();
-    assert_eq!(
-        bad_hint["mpRulesetHint"]["powers"]["commandSteps"],
-        json!(5)
-    );
-    bad_hint["mpRulesetHint"]["powers"]["commandSteps"] = json!(6);
+    assert_eq!(bad_hint["mpRulesetHint"]["command"], json!("canon5"));
+    bad_hint["mpRulesetHint"]["command"] = json!("hijack3");
     let bad_hint_res = handle_request(
         &req(
             "POST",

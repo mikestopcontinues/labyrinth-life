@@ -189,7 +189,7 @@ export function ConfigDossier(props: ConfigDossierProps) {
           <div class={styles.dosHeadlineRow}>
             <h3 class={styles.dosTitle}>
               {formatAxisValue('board', props.record.axes.board)} ·{' '}
-              {formatAxisValue('turn_order', props.record.axes.turn_order)}
+              {formatAxisValue('hazard_move', props.record.axes.hazard_move)}
             </h3>
             <Show when={extraTurnTokens().length > 0}>
               <span class={`${styles.dosInlineTokens} mono`}>

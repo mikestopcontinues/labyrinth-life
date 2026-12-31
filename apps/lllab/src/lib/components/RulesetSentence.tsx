@@ -402,15 +402,11 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <div class={styles.categoryRow}>
           <div class={styles.catGroup}>
             <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
-              Board &amp; Turn
+              Table &amp; Movement
             </span>
             <div class={styles.catChips}>
               <ClauseEditor axis="board" />
-              <ClauseEditor axis="turn_order" />
-              <ClauseEditor axis="power_use" />
               <ClauseEditor axis="fresh_hex" />
-              <ClauseEditor axis="mid_stride_play" />
-              <ClauseEditor axis="two_player_mode" />
             </div>
           </div>
 
@@ -419,8 +415,16 @@ export function RulesetSentence(props: RulesetSentenceProps) {
               Hazards
             </span>
             <div class={styles.catChips}>
-              <ClauseEditor axis="hazards" compact />
               <ClauseEditor axis="hazard_move" compact />
+            </div>
+          </div>
+
+          <div class={styles.catGroup}>
+            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
+              Void Swap
+            </span>
+            <div class={styles.catChips}>
+              <ClauseEditor axis="goal_swap" />
             </div>
           </div>
         </div>
@@ -428,25 +432,10 @@ export function RulesetSentence(props: RulesetSentenceProps) {
         <div class={styles.categoryRow}>
           <div class={styles.catGroup}>
             <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
-              Void &amp; Market
-            </span>
-            <div class={styles.catChips}>
-              <ClauseEditor axis="void_rule" />
-              <Show when={props.record.axes.void_rule === 'optional-swap'}>
-                <ClauseEditor axis="goal_swap" />
-              </Show>
-              <ClauseEditor axis="market_mode" />
-            </div>
-          </div>
-
-          <div class={styles.catGroup}>
-            <span class={`eyebrow ${styles.catLabel}`} data-cat-label="">
               Endgame
             </span>
             <div class={styles.catChips}>
-              <ClauseEditor axis="deck_exhaustion" />
               <ClauseEditor axis="chapters_mode" />
-              <ClauseEditor axis="last_lap_finale" />
               <Show
                 when={decoupledTargets()}
                 fallback={<ClauseEditor axis="target_offset" compact />}
@@ -463,27 +452,21 @@ export function RulesetSentence(props: RulesetSentenceProps) {
               Powers
             </span>
             <div class={styles.catChips}>
-              <Show when={props.record.axes.sanctuary_slot !== 'luck'}>
-                <ClauseEditor axis="luck" />
-              </Show>
-              <ClauseEditor axis="command" />
               <ClauseEditor axis="sanctuary_slot" />
               <Show when={props.record.axes.sanctuary_slot !== 'none'}>
                 <ClauseEditor axis="sanctuary_mode" />
               </Show>
-              <Show when={props.record.axes.sanctuary_slot !== 'know-how'}>
-                <ClauseEditor axis="know_how_override" />
+              <Show when={props.record.axes.sanctuary_slot !== 'luck'}>
+                <ClauseEditor axis="luck" />
               </Show>
+              <Show when={props.record.axes.sanctuary_slot !== 'philosophy'}>
+                <ClauseEditor axis="philosophy_mode" />
+              </Show>
+              <ClauseEditor axis="command" />
+              <ClauseEditor axis="stealth_mode" />
+              <ClauseEditor axis="charm_mode" />
               <ClauseEditor axis="side_hustle_mode" />
               <ClauseEditor axis="greed_reinvention" />
-              <Show
-                when={
-                  props.record.axes.market_mode && props.record.axes.market_mode !== 'blind-deck'
-                }
-              >
-                <ClauseEditor axis="creativity_mode" />
-              </Show>
-              <ClauseEditor axis="faith_mode" />
             </div>
           </div>
         </div>

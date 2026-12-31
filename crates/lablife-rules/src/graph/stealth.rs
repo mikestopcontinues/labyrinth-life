@@ -1,6 +1,8 @@
-use super::get_world_tile_type;
+use super::{get_card_tiles, get_world_tile_type, resolve_outer_neighbor};
 use crate::hex::{ALL_EDGES, ccw_edge, cw_edge, neighbor_coord, opposite_edge};
-use crate::types::{BoardMap, CardDef, EdgeIdx, HexCoord, Portal, TilePos};
+use crate::types::{
+    BoardMap, CardDef, EdgeIdx, HexCoord, PlaymatSpec, Portal, StealthMode, TilePos,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,4 +312,71 @@ pub fn get_stealth_shortcuts(
     }
 
     dest_map.into_values().collect()
+}
+
+fn push_same_card_destinations(
+    board: &BoardMap,
+    cards: &[CardDef],
+    start_pos: TilePos,
+    dest_map: &mut BTreeMap<TilePos, StealthDestination>,
+) {
+    let Some(placed) = board.get(&start_pos.coord) else {
+        return;
+    };
+    for dest in get_card_tiles(placed, cards) {
+        if dest != start_pos {
+            dest_map.entry(dest).or_insert_with(|| StealthDestination {
+                dest,
+                entered_coords: Vec::new(),
+            });
+        }
+    }
+}
+
+/// Computes all valid `Power::Stealth` destinations under the configured `StealthMode`.
+/// Preserves `get_stealth_shortcuts` unchanged for `lablife-solo`.
+pub fn get_stealth_destinations(
+    board: &BoardMap,
+    cards: &[CardDef],
+    start_pos: TilePos,
+    mode: StealthMode,
+    playmat_spec: Option<PlaymatSpec>,
+) -> Vec<StealthDestination> {
+    match mode {
+        StealthMode::WhiteOnly => get_stealth_shortcuts(board, cards, start_pos, true),
+        StealthMode::WhiteOrSameCard => {
+            let white = get_stealth_shortcuts(board, cards, start_pos, true);
+            if !white.is_empty() {
+                return white;
+            }
+            let mut dest_map = BTreeMap::new();
+            push_same_card_destinations(board, cards, start_pos, &mut dest_map);
+            dest_map.into_values().collect()
+        }
+        StealthMode::SameCardOnly => {
+            let mut dest_map = BTreeMap::new();
+            push_same_card_destinations(board, cards, start_pos, &mut dest_map);
+            dest_map.into_values().collect()
+        }
+        StealthMode::LocalTeleport => {
+            let mut dest_map = BTreeMap::new();
+            push_same_card_destinations(board, cards, start_pos, &mut dest_map);
+            for edge in ALL_EDGES {
+                let (n_coord, _) = resolve_outer_neighbor(start_pos.coord, edge, playmat_spec);
+                if n_coord == start_pos.coord {
+                    continue;
+                }
+                let Some(n_placed) = board.get(&n_coord) else {
+                    continue;
+                };
+                for dest in get_card_tiles(n_placed, cards) {
+                    dest_map.entry(dest).or_insert_with(|| StealthDestination {
+                        dest,
+                        entered_coords: vec![n_coord],
+                    });
+                }
+            }
+            dest_map.into_values().collect()
+        }
+    }
 }

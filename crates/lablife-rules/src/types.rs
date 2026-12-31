@@ -1,17 +1,14 @@
 pub use crate::board_map::{
     BOARD_GRID_CELLS, BOARD_GRID_MIN, BOARD_GRID_SIZE, BoardMap, PlacedCard, board_grid_slot,
 };
+pub use crate::hex::{PlaymatRimMode, PlaymatSpec};
 pub use lablife_core::{
-    AvatarAbility, AvatarRules, BoardModifyScope, BoardTopology, CardDef, CardId, ChaptersMode,
-    CommandMode, ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DeckRules,
-    DefenseSlot, DevianceMode, EdgeIdx, ExplorerState, Facing, FaithMode, FreshHexMode,
-    GoalSwapMode, HazardMoveMode, HazardRules, HexCoord, KnowHowAction, KnowHowMode, LuckMode,
-    LuckRule, MarketMode, OverdriveMode, PlacementOverflowMode, PlayerId, PlaymatRimMode,
-    PlaymatSpec, Portal, Power, PowerChainMode, PowerRules, PowerSpec, RULESET_SCHEMA_VERSION,
-    RulesetConfig, RulesetError, RulesetSpec, STEPS_PER_MOVE, SanctuaryMode, ScoringRules,
-    SideHustleMode, StealthScoring, TileLoop, TilePos, TileType, TurnOrderChoice, TurnOrderMode,
-    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, default_canonical_deck,
-    resolve_deck_cards,
+    ALLOW_NEGATIVE_SCORES, BoardTopology, CardDef, CardId, ChaptersMode, CharmMode, CommandMode,
+    DEAD_END_PENALTY, DefenseSlot, EdgeIdx, ExplorerState, Facing, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, HexCoord, INITIAL_HAND_SIZE, LuckMode, MATCH_POINTS, MISMATCH_POINTS,
+    PhilosophyMode, PlayerId, Portal, Power, RULESET_SCHEMA_VERSION, RulesetError, RulesetSpec,
+    STEPS_PER_MOVE, SanctuaryScope, SideHustleMode, StealthMode, TileLoop, TilePos, TileType,
+    TurnOrderChoice, VOID_PENALTY, default_canonical_deck, resolve_deck_cards,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -22,17 +19,73 @@ pub struct PlayerState {
     pub score: i16,
     pub goal_card_id: Option<CardId>,
     pub hand: Vec<CardId>,
+    /// Per-card visibility bitmask (`1u8 << viewer_id`) aligned 1:1 with `hand`.
+    /// Owners always implicitly know their own hand; bits track which *other* players have seen
+    /// each card (via `Charm` peek/swap or public card transitions like `Creativity`/`KeepGoalHand`).
+    #[serde(default)]
+    pub hand_known_by: Vec<u8>,
     pub explorer: Option<ExplorerState>,
     pub last_score_change_turn: u32,
-    pub avatar_ability: AvatarAbility,
-    pub avatar_charges: u8,
-    pub ward_until_turn: u32,
     pub sabotage_immune_until_turn: u32,
     pub perimeter_shield_coord: Option<HexCoord>,
     pub perimeter_shield_until_turn: u32,
-    pub perimeter_protects_inhabitants: bool,
+    #[serde(default)]
+    pub shielded_card_id: Option<CardId>,
+    #[serde(default)]
+    pub card_shield_until_turn: u32,
     #[serde(default)]
     pub chapters_completed: u8,
+}
+
+impl PlayerState {
+    #[inline]
+    pub fn push_hand_card(&mut self, card_id: CardId, known_by_mask: u8) {
+        self.hand.push(card_id);
+        self.hand_known_by.push(known_by_mask);
+    }
+
+    #[inline]
+    pub fn remove_hand_card_at(&mut self, pos: usize) -> (CardId, u8) {
+        let cid = self.hand.remove(pos);
+        let mask = self.hand_known_by.remove(pos);
+        (cid, mask)
+    }
+
+    #[inline]
+    pub fn remove_hand_card(&mut self, card_id: CardId) -> Option<u8> {
+        let pos = self.hand.iter().position(|&c| c == card_id)?;
+        Some(self.remove_hand_card_at(pos).1)
+    }
+
+    #[inline]
+    pub fn reveal_hand_to(&mut self, viewer_id: PlayerId) {
+        let bit = 1u8 << viewer_id;
+        for m in &mut self.hand_known_by {
+            *m |= bit;
+        }
+    }
+
+    #[inline]
+    pub fn clear_hand(&mut self) -> Vec<CardId> {
+        self.hand_known_by.clear();
+        std::mem::take(&mut self.hand)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn card_known_by(&self, pos: usize, viewer_id: PlayerId) -> bool {
+        viewer_id == self.id
+            || self
+                .hand_known_by
+                .get(pos)
+                .is_some_and(|&m| (m & (1u8 << viewer_id)) != 0)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn known_mask_at(&self, pos: usize) -> u8 {
+        self.hand_known_by.get(pos).copied().unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,11 +94,10 @@ pub enum PowerSourceKey {
     Faith(CardId),
     Wit(HexCoord),
     Lust(CardId),
-    Luck(CardId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct LuckChainState {
+pub struct SideHustleChainState {
     pub chain_sources: Vec<PowerSourceKey>,
     pub chain_powers_mask: u16,
 }
@@ -100,38 +152,34 @@ impl PendingPowerContext {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ExhaustionResume {
+pub enum TurnResume {
     EndTurn,
     AfterPlayMove,
-    GreedFirstDraw {
-        greed_depth: u8,
-    },
-    GreedBonus {
-        greed_depth: u8,
-    },
-    VoidGoal {
-        player_id: PlayerId,
-        mv: ActiveMoveContext,
-    },
-    LuckDraw {
-        remaining: u8,
-        is_greed_bonus: bool,
-    },
-    PhilosophyDraw {
-        is_greed_bonus: bool,
-    },
+    GreedFirstDraw { greed_depth: u8 },
+    GreedBonus { greed_depth: u8 },
+    LuckDraw { remaining: u8, is_greed_bonus: bool },
+    PhilosophyDraw { is_greed_bonus: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ExhaustionChoice {
-    SuddenDeath,
-    Armageddon,
+pub enum GoalSwapResume {
+    VoidMove { mv: ActiveMoveContext },
+    ChapterPivot,
+    Philosophy { is_greed_bonus: bool },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum GoalSwapSource {
-    Crossroads,
-    Drawn(Vec<CardId>),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GoalPickResume {
+    VoidMove { mv: ActiveMoveContext },
+    Philosophy { is_greed_bonus: bool },
+}
+
+/// Mutually exclusive non-self target for `PowerSanctuary` (prevents illegal `perimeter + card`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SanctuaryTarget {
+    None,
+    Perimeter,
+    Card(CardId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -153,8 +201,13 @@ pub enum GamePhase {
     },
     SelectSwappedGoal {
         player_id: PlayerId,
-        source: GoalSwapSource,
-        mv: ActiveMoveContext,
+        candidates: Vec<CardId>,
+        resume: GoalSwapResume,
+    },
+    PickGoalFromHand {
+        player_id: PlayerId,
+        disallow_card_id: Option<CardId>,
+        resume: GoalPickResume,
     },
     PlayCard {
         is_greed_bonus: bool,
@@ -165,22 +218,19 @@ pub enum GamePhase {
         is_greed_bonus: bool,
         greed_depth: u8,
         #[serde(default)]
-        luck_chain: Option<Box<LuckChainState>>,
+        side_hustle_chain: Option<Box<SideHustleChainState>>,
     },
     ResolvePower {
         pending: PendingPowerContext,
         is_greed_bonus: bool,
     },
-    DraftMarket {
-        resume: ExhaustionResume,
+    CharmSwap {
+        target_player_id: PlayerId,
+        is_greed_bonus: bool,
     },
     TrimHand {
         max_hand: u8,
-        resume: ExhaustionResume,
-    },
-    DrawExhausted {
-        decider_player_id: PlayerId,
-        resume: ExhaustionResume,
+        resume: TurnResume,
     },
     GameOver {
         winner_ids: Vec<PlayerId>,
@@ -191,7 +241,6 @@ pub enum GamePhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GameOverReason {
     TargetReached,
-    SuddenDeathEnded,
     DrawExhausted,
     DeadlockTie,
 }
@@ -213,15 +262,16 @@ pub enum GameAction {
     ChooseTurnOrder {
         order: TurnOrderChoice,
     },
-    UseAvatarAbility,
     StepMove {
         branch: Option<Portal>,
     },
-    PauseMoveToPlay,
     ChooseVoidGoal {
         swap_goal: bool,
     },
     SelectSwappedGoal {
+        card_id: CardId,
+    },
+    PickGoalFromHand {
         card_id: CardId,
     },
     PlayCard {
@@ -242,7 +292,11 @@ pub enum GameAction {
     },
     PowerCharm {
         target_player_id: PlayerId,
-        facing: Facing,
+        facing: Option<Facing>,
+    },
+    CharmSwapCards {
+        own_card_id: Option<CardId>,
+        target_card_id: Option<CardId>,
     },
     PowerGusto,
     PowerCommand {
@@ -272,20 +326,15 @@ pub enum GameAction {
         target: HexCoord,
         rotation: EdgeIdx,
     },
-    PowerCreativityMarket {
-        hand_card_id: CardId,
-        market_card_id: CardId,
-    },
     PowerKnowHow {
         coord: HexCoord,
     },
     PowerSanctuary {
-        protect_perimeter: bool,
+        protect_self: bool,
+        target: SanctuaryTarget,
     },
     PowerLuck,
-    PowerPhilosophy {
-        new_goal_card_id: CardId,
-    },
+    PowerPhilosophy,
     PowerFaith {
         power: Power,
     },
@@ -300,12 +349,6 @@ pub enum GameAction {
     DiscardHandCard {
         card_id: CardId,
     },
-    DraftMarketCard {
-        card_id: Option<CardId>,
-    },
-    ChooseExhaustion {
-        mode: ExhaustionChoice,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -313,14 +356,14 @@ pub struct GameTelemetry {
     pub dead_ends: u32,
     pub voids: u32,
     pub reshuffles: u32,
-    pub armageddons: u32,
-    pub sudden_death_triggered: bool,
     pub deadlock_tie: bool,
     pub total_powers: u32,
     pub sabotage_powers: u32,
-    pub avatar_abilities_used: u32,
     pub sanctuary_self_uses: u32,
     pub sanctuary_perimeter_uses: u32,
+    pub sanctuary_card_uses: u32,
+    pub charm_peeks: u32,
+    pub charm_swaps: u32,
     pub void_goal_swaps: u32,
     pub void_goal_keeps: u32,
     pub max_board_cards: u16,
@@ -345,15 +388,6 @@ pub struct GameTelemetry {
     pub greed_reinventions: u32,
     pub chapter_pivots: u32,
     pub side_hustle_triggers: u32,
-    pub mid_stride_pauses: u32,
-    pub mid_stride_pause_step0: u32,
-    pub mid_stride_pause_mid: u32,
-    pub mid_stride_pause_last: u32,
-    pub market_drafts: u32,
-    pub market_blind_draws: u32,
-    pub market_conveyor_flushes: u32,
-    pub creativity_market_swaps: u32,
-    pub faith_table_fallbacks: u32,
     pub chapter_pivot_match_sum: u32,
     pub chapter_pivot_match_sq_sum: u32,
     pub chapter_pivot_delta_abs_sum: u32,
@@ -365,11 +399,11 @@ pub struct GameTelemetry {
 #[derive(Debug, Clone)]
 pub struct GameState {
     pub rng_state: u32,
-    pub ruleset: Arc<RulesetConfig>,
+    pub ruleset: Arc<RulesetSpec>,
     pub target_points: i16,
     /// Indexed by `card_id - 1` (`0..cards.len()`). Shared via `Arc` so cloning `GameState` in MCTS is O(1) for deck.
     pub cards: Arc<[CardDef]>,
-    /// Precomputed power counts across `cards` (immutable per game; avoids O(|cards|) recount on every MCTS leaf).
+    /// Precomputed power counts across `cards` (immutable per game).
     pub deck_power_counts: [u16; 16],
     pub draw_pile: Vec<CardId>,
     pub discard_pile: Vec<CardId>,
@@ -377,10 +411,8 @@ pub struct GameState {
     pub players: Vec<PlayerState>,
     pub active_player_index: PlayerId,
     pub turn: u32,
-    pub sudden_death: bool,
     pub turn_moved: bool,
     pub turn_played_card: bool,
-    pub turn_used_avatar: bool,
     pub pending_hand_trim: bool,
     pub bonus_move_steps: u8,
     pub turn_start_score: i16,
@@ -389,15 +421,8 @@ pub struct GameState {
     pub move_start_had_safe_path: bool,
     pub move_start_had_safe_neg_path: bool,
     pub turn_scored_coords: Vec<(PlayerId, HexCoord)>,
-    pub crossroads_cards: Vec<CardId>,
-    pub market_cards: Vec<CardId>,
-    pub market_blind_streak: u8,
     pub pending_chapter_pivots: u8,
-    pub is_twin_explorers: bool,
-    pub final_round_triggered: bool,
     pub side_hustle_followup: Option<(CardId, Power, u16)>,
-    pub paused_move: Option<ActiveMoveContext>,
-    pub deferred_greed_depth: Option<u8>,
     pub phase: GamePhase,
     pub telemetry: GameTelemetry,
 }
@@ -415,40 +440,42 @@ impl GameState {
     }
 
     #[inline]
+    #[must_use]
     pub fn card(&self, id: CardId) -> &CardDef {
         &self.cards[(id as usize) - 1]
     }
 
     #[inline]
-    pub fn max_hand_size(&self) -> u8 {
-        self.ruleset.initial_hand_size.saturating_sub(2).max(3)
-    }
-
-    #[inline]
-    pub fn is_overdrive_active(&self) -> bool {
-        self.ruleset.overdrive_mode != OverdriveMode::None && self.telemetry.reshuffles > 0
-    }
-
-    #[inline]
-    pub fn effective_match_points(&self) -> i16 {
-        if self.is_overdrive_active()
-            && self.ruleset.overdrive_mode == OverdriveMode::BonusMatchPoint
-        {
-            self.ruleset.match_points.saturating_add(1)
+    #[must_use]
+    pub const fn max_hand_size(&self) -> u8 {
+        if INITIAL_HAND_SIZE > 5 {
+            INITIAL_HAND_SIZE - 2
         } else {
-            self.ruleset.match_points
+            3
         }
     }
 
     #[inline]
-    pub fn effective_target_points(&self) -> i16 {
-        if self.is_overdrive_active()
-            && self.ruleset.overdrive_mode == OverdriveMode::LowerTargetByTwo
-        {
-            self.target_points.saturating_sub(2).max(1)
-        } else {
-            self.target_points
-        }
+    #[must_use]
+    pub const fn effective_match_points(&self) -> i16 {
+        MATCH_POINTS
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn effective_target_points(&self) -> i16 {
+        self.target_points
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn effective_playmat_spec(&self) -> Option<PlaymatSpec> {
+        self.ruleset
+            .effective_playmat_radius()
+            .map(|radius| PlaymatSpec {
+                radius,
+                rim_mode: PlaymatRimMode::Full18Loops,
+            })
     }
 }
 

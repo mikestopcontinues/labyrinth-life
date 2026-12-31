@@ -20,7 +20,7 @@ const makeTwoPlayerState = (): GameState => {
       { name: 'Alice', control: 'human', color: PLAYER_COLORS[0]! },
       { name: 'Bob', control: 'medium', color: PLAYER_COLORS[1]! },
     ],
-    ruleset: RULESET_PRESETS[0],
+    ruleset: RULESET_PRESETS[0]!.spec,
   });
   const card0 = base.players[0]!.hand[0]!;
   const card1 = base.players[1]!.hand[0]!;
@@ -45,14 +45,14 @@ const makeTwoPlayerState = (): GameState => {
 };
 
 describe('computeShieldVisuals', () => {
-  it('returns empty overlays when no Sanctuary or Ward is active', () => {
+  it('returns empty overlays when no Sanctuary shield is active', () => {
     const state = makeTwoPlayerState();
     const visuals = computeShieldVisuals(state);
     expect(visuals.shieldedHexes.size).toBe(0);
     expect(visuals.playerBadges.size).toBe(0);
   });
 
-  it('computes 7-hex Sanctuary ring and inhabitant protection for Kit 1 (perimeter-and-inhabitants)', () => {
+  it('computes 7-hex Sanctuary perimeter ring overlay and remaining turns', () => {
     const base = makeTwoPlayerState();
     const state: GameState = {
       ...base,
@@ -61,30 +61,62 @@ describe('computeShieldVisuals', () => {
           ...base.players[0]!,
           perimeterShieldCoord: { q: 0, r: 0 },
           perimeterShieldUntilTurn: 5,
-          perimeterProtectsInhabitants: true,
         },
         base.players[1]!,
       ],
     };
 
     const visuals = computeShieldVisuals(state);
-    // Center (0,0) + 6 adjacent hexes = 7 hexes total
     expect(visuals.shieldedHexes.size).toBe(7);
-    expect(visuals.shieldedHexes.get(coordKey({ q: 0, r: 0 }))?.isAnchor).toBe(true);
-    expect(visuals.shieldedHexes.get(coordKey({ q: 1, r: 0 }))?.isAnchor).toBe(false);
-    expect(visuals.shieldedHexes.get(coordKey({ q: 1, r: 0 }))?.remainingTurns).toBe(2);
+    expect(visuals.shieldedHexes.get(coordKey({ q: 0, r: 0 }))).toMatchObject({
+      isAnchor: true,
+      scope: 'perimeter',
+      remainingTurns: 2,
+    });
+    expect(visuals.shieldedHexes.get(coordKey({ q: 1, r: 0 }))).toMatchObject({
+      isAnchor: false,
+      scope: 'perimeter',
+      remainingTurns: 2,
+    });
 
-    // Both Alice (owner at 0,0) and Bob (inhabitant at adjacent 1,0) have explorer protection
-    expect(visuals.playerBadges.get(0)?.isExplorerShielded).toBe(true);
     expect(visuals.playerBadges.get(0)?.hasPerimeterRing).toBe(true);
-    expect(visuals.playerBadges.get(0)?.label).toContain('Ring + Foes');
-
-    expect(visuals.playerBadges.get(1)?.isExplorerShielded).toBe(true);
-    expect(visuals.playerBadges.get(1)?.hasPerimeterRing).toBe(false);
-    expect(visuals.playerBadges.get(1)?.label).toBe('In Sanctuary');
+    expect(visuals.playerBadges.get(0)?.isExplorerShielded).toBe(false);
+    expect(visuals.playerBadges.get(0)?.label).toBe('Sanctuary: 7-Card Ring');
+    expect(visuals.playerBadges.get(1)).toBeUndefined();
   });
 
-  it('excludes expired shields when untilTurn <= state.turn', () => {
+  it('places a Single-Card Sanctuary anchor crest strictly on the shielded card hex', () => {
+    const base = makeTwoPlayerState();
+    const targetCardId = base.board['1,0']!.cardId;
+    const state: GameState = {
+      ...base,
+      players: [
+        {
+          ...base.players[0]!,
+          shieldedCardId: targetCardId,
+          cardShieldUntilTurn: 6,
+          sabotageImmuneUntilTurn: 6,
+        },
+        base.players[1]!,
+      ],
+    };
+
+    const visuals = computeShieldVisuals(state);
+    expect(visuals.shieldedHexes.size).toBe(1);
+    expect(visuals.shieldedHexes.get(coordKey({ q: 1, r: 0 }))).toMatchObject({
+      isAnchor: true,
+      scope: 'card',
+      remainingTurns: 3,
+    });
+    expect(visuals.playerBadges.get(0)).toMatchObject({
+      isExplorerShielded: true,
+      hasPerimeterRing: false,
+      shieldedCardId: targetCardId,
+      label: 'Sanctuary: Card Shield · Self',
+    });
+  });
+
+  it('excludes expired perimeter, card, and self shields when untilTurn <= state.turn', () => {
     const base = makeTwoPlayerState();
     const state: GameState = {
       ...base,
@@ -94,8 +126,9 @@ describe('computeShieldVisuals', () => {
           ...base.players[0]!,
           perimeterShieldCoord: { q: 0, r: 0 },
           perimeterShieldUntilTurn: 5,
-          perimeterProtectsInhabitants: true,
-          wardUntilTurn: 5,
+          shieldedCardId: base.board['1,0']!.cardId,
+          cardShieldUntilTurn: 5,
+          sabotageImmuneUntilTurn: 5,
         },
         base.players[1]!,
       ],
@@ -106,37 +139,12 @@ describe('computeShieldVisuals', () => {
     expect(visuals.playerBadges.size).toBe(0);
   });
 
-  it('tracks Kit 2 perimeter-only ring without shielding explorers inside it', () => {
+  it('tracks direct self-shield badge when sabotageImmuneUntilTurn > turn', () => {
     const base = makeTwoPlayerState();
     const state: GameState = {
       ...base,
       players: [
-        {
-          ...base.players[0]!,
-          perimeterShieldCoord: { q: 0, r: 0 },
-          perimeterShieldUntilTurn: 5,
-          perimeterProtectsInhabitants: false,
-        },
-        base.players[1]!,
-      ],
-    };
-
-    const visuals = computeShieldVisuals(state);
-    expect(visuals.shieldedHexes.size).toBe(7);
-    expect(visuals.playerBadges.get(0)?.hasPerimeterRing).toBe(true);
-    expect(visuals.playerBadges.get(0)?.isExplorerShielded).toBe(false);
-    expect(visuals.playerBadges.get(1)).toBeUndefined();
-  });
-
-  it('tracks direct self-shield and Avatar Ward badges', () => {
-    const base = makeTwoPlayerState();
-    const state: GameState = {
-      ...base,
-      players: [
-        {
-          ...base.players[0]!,
-          wardUntilTurn: 5,
-        },
+        base.players[0]!,
         {
           ...base.players[1]!,
           sabotageImmuneUntilTurn: 5,
@@ -145,9 +153,8 @@ describe('computeShieldVisuals', () => {
     };
 
     const visuals = computeShieldVisuals(state);
-    expect(visuals.playerBadges.get(0)?.isExplorerShielded).toBe(true);
-    expect(visuals.playerBadges.get(0)?.label).toBe('Warded');
+    expect(visuals.shieldedHexes.size).toBe(0);
     expect(visuals.playerBadges.get(1)?.isExplorerShielded).toBe(true);
-    expect(visuals.playerBadges.get(1)?.label).toBe('Shielded');
+    expect(visuals.playerBadges.get(1)?.label).toBe('Sanctuary: Shielded');
   });
 });

@@ -12,7 +12,7 @@ use lablife_ai::fast_net::FastNet;
 #[cfg(feature = "metal-train")]
 use lablife_rules::engine::{apply_action_mut, create_game};
 #[cfg(feature = "metal-train")]
-use lablife_rules::types::RulesetConfig;
+use lablife_rules::types::RulesetSpec;
 #[cfg(all(feature = "metal-train", target_os = "macos", target_arch = "aarch64"))]
 use std::time::Instant;
 
@@ -55,7 +55,7 @@ fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
             &format!("f16-parity-{g}"),
             4,
             20,
-            RulesetConfig::canonical(),
+            RulesetSpec::canonical(),
             None,
         )
         .expect("valid f16 parity game");
@@ -134,24 +134,16 @@ fn gpu_f16_matches_fast_net_f32_zero_nan_on_late_game_states() {
 fn native_metal_server_streaming_pool_smoke() {
     use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
     use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
-    use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
+    use lablife_rules::types::HazardMoveMode;
 
-    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
-    let net = if let Ok(bytes) = std::fs::read(&v12_path) {
-        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
-    } else {
-        FastNet::deterministic_random(2026)
-    };
+    let net = FastNet::deterministic_random(2026);
     let server = GpuEvalServer::spawn(&net).expect("spawn server");
     let pool = server
         .spawn_streaming_pool(4, 32, |gi: usize, eval| async move {
-            let mut rs = RulesetConfig::canonical();
-            rs.match_points = 3;
-            rs.mismatch_points = 0;
-            rs.void_points = -1;
-            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let rs = RulesetSpec {
+                hazard_move: HazardMoveMode::Ricochet,
+                ..RulesetSpec::canonical()
+            };
             let agents = vec![
                 AsyncSeatAgent::AlphaZero(az_mcts_cfg_skill_clinch(32, 1, 0.0)),
                 AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)),
@@ -194,15 +186,9 @@ fn native_metal_server_streaming_pool_smoke() {
 fn bench_native_metal_mcts_end_to_end() {
     use crate::eval::{AsyncSeatAgent, play_single_arena_game_async_ex};
     use crate::rules_lab::{az_mcts_cfg, az_mcts_cfg_skill_clinch};
-    use lablife_rules::types::{HazardMoveMode, TurnOrderMode};
+    use lablife_rules::types::HazardMoveMode;
 
-    let v12_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn");
-    let net = if let Ok(bytes) = std::fs::read(&v12_path) {
-        FastNet::from_bytes(&bytes).expect("decode v12.llnn")
-    } else {
-        FastNet::deterministic_random(2026)
-    };
+    let net = FastNet::deterministic_random(2026);
     let t_init = Instant::now();
     let server = GpuEvalServer::spawn(&net).expect("spawn server");
     eprintln!(
@@ -211,12 +197,10 @@ fn bench_native_metal_mcts_end_to_end() {
     );
     let pool = server
         .spawn_streaming_pool(8, 320, |gi: usize, eval| async move {
-            let mut rs = RulesetConfig::canonical();
-            rs.match_points = 3;
-            rs.mismatch_points = 0;
-            rs.void_points = -1;
-            rs.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-            rs.hazard_move_mode = HazardMoveMode::Ricochet;
+            let rs = RulesetSpec {
+                hazard_move: HazardMoveMode::Ricochet,
+                ..RulesetSpec::canonical()
+            };
             let agents = if gi.is_multiple_of(2) {
                 // Sym 4P Club(32)
                 vec![AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.05)); 4]

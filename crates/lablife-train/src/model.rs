@@ -317,8 +317,8 @@ impl LabyrinthNet {
         })
     }
 
-    /// Loads every shared inference layer directly from a `FastNet` (either native `LAZ4` or an
-    /// auto-adapted `LAZ3` v4 checkpoint!), preserving fresh training-only auxiliary heads.
+    /// Loads every shared inference layer directly from a `FastNet` (`LLNN`), preserving fresh
+    /// training-only auxiliary heads.
     #[must_use]
     pub fn load_from_fast_net(self, fn_net: &FastNet, device: &Device) -> Self {
         self.load_from_fast_net_dtype(fn_net, device, burn::tensor::FloatDType::F32)

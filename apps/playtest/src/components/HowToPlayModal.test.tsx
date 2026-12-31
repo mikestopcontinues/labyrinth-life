@@ -23,17 +23,12 @@ afterEach(() => {
 });
 
 describe('HowToPlayModal', () => {
-  it('renders turn-order and scoring copy tailored to the active ruleset and closes via Got it', () => {
+  it('renders Open Table v13 rules copy tailored to draw2-pick1 goalSwap and closes via Got it', () => {
     window.scrollTo = vi.fn();
     const onClose = vi.fn();
     const ruleset = createRuleset({
-      name: 'Choice Primer Rules',
-      turnOrderMode: 'choice-per-turn',
-      matchPoints: 3,
-      mismatchPoints: -1,
-      deadEndPenalty: -1,
-      voidPoints: -1,
-      voidBehavior: 'optional-swap',
+      board: 'open',
+      goalSwap: 'draw2-pick1',
     });
 
     mount(() => <HowToPlayModal ruleset={ruleset} targetPoints={18} onClose={onClose} />);
@@ -41,11 +36,10 @@ describe('HowToPlayModal', () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain('How to Play');
-    expect(dialog?.textContent).toContain('Choice Primer Rules');
+    expect(dialog?.textContent).toContain('Open Table · v13 Rules');
     expect(dialog?.textContent).toContain('choose whether to Move first or Play a Card first');
     expect(dialog?.textContent).toContain('+3');
-    expect(dialog?.textContent).toContain('non-match -1');
-    expect(dialog?.textContent).toContain('optionally swap your Goal');
+    expect(dialog?.textContent).toContain('draw 2 cards, keep 1');
     expect(dialog?.textContent).toContain('18 points');
 
     const gotItBtn = [...document.querySelectorAll('button')].find(
@@ -56,24 +50,27 @@ describe('HowToPlayModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('renders play-then-move and keep-goal variants and closes via dialog close button', () => {
+  it('renders Playmat 18 Loops and blind-top / draw1-pick-hand variants and closes via dialog close button', () => {
     const onClose = vi.fn();
     const ruleset = createRuleset({
-      turnOrderMode: 'play-then-move',
-      mismatchPoints: 0,
-      voidBehavior: 'keep-goal',
+      board: 'pm18',
+      goalSwap: 'blind-top',
     });
 
     mount(() => <HowToPlayModal ruleset={ruleset} onClose={onClose} />);
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-    expect(dialog?.textContent).toContain('place a card and use one of its powers first');
-    expect(dialog?.textContent).toContain('reorient while keeping your Goal');
-    expect(dialog?.textContent).toContain('20 points');
+    expect(dialog?.textContent).toContain('Playmat 18 Loops · v13 Rules');
+    expect(dialog?.textContent).toContain('swap blindly for the top card of the deck');
+    expect(dialog?.textContent).toContain('24 points');
 
     const closeBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
     expect(closeBtn).not.toBeNull();
     closeBtn?.click();
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    const draw1 = createRuleset({ goalSwap: 'draw1-pick-hand' });
+    mount(() => <HowToPlayModal ruleset={draw1} targetPoints={20} onClose={vi.fn()} />);
+    expect(document.body.textContent).toContain('promote any hand card as your new Goal');
   });
 });

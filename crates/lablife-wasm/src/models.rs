@@ -1,13 +1,12 @@
 use crate::error::{WasmError, WasmResult};
 use crate::wire::{
-    WireCardDef, WireGameAction, WireGameState, WireRulesetConfig, wire_deck_to_map_and_slice,
-    wire_state_to_core,
+    WireCardDef, WireGameAction, WireGameState, wire_deck_to_map_and_slice, wire_state_to_core,
 };
 use lablife_ai::fast_net::{FastNet, MpRuleCache};
 use lablife_ai::heuristic::{AiDifficulty, choose_ai_action};
 use lablife_ai::mcts::{AlphaZeroTier, CachedFastNet, run_mcts_with_cached_net};
 use lablife_ai::simulate::run_simulation_with_policy;
-use lablife_core::hash_seed;
+use lablife_core::{RulesetSpec, hash_seed};
 use lablife_rules::engine::get_legal_actions;
 use lablife_rules::types::{CardDef, GameAction, GamePhase, GameState};
 use serde::Deserialize;
@@ -200,7 +199,9 @@ pub fn wasm_choose_ai_action(
 struct SimulationRequest {
     games: usize,
     difficulties: Vec<String>,
-    ruleset: WireRulesetConfig,
+    ruleset: RulesetSpec,
+    #[serde(default)]
+    ruleset_id: Option<String>,
     target_points: i16,
     seed_prefix: String,
     max_steps_per_game: usize,
@@ -221,7 +222,6 @@ pub fn run_simulation_json_inner(options_json: &str) -> WasmResult<String> {
         .iter()
         .map(|d| parse_difficulty(d.as_str()))
         .collect::<WasmResult<_>>()?;
-    let core_rs = req.ruleset.to_core();
     let decks_vec: Option<Vec<Arc<[CardDef]>>> = if let Some(raw_decks) = req.prebuilt_decks {
         let mut out = Vec::with_capacity(raw_decks.len());
         for d in raw_decks {
@@ -234,20 +234,24 @@ pub fn run_simulation_json_inner(options_json: &str) -> WasmResult<String> {
     };
 
     let sims = req.alphazero_sims.unwrap_or(48) as usize;
+    let spec_hash = req.ruleset.spec_hash();
+    let ruleset_id = req
+        .ruleset_id
+        .as_deref()
+        .unwrap_or_else(|| spec_hash.as_str());
 
     let report = run_simulation_with_policy(
-        &req.ruleset.id,
+        ruleset_id,
         &req.seed_prefix,
         req.games,
         diffs.len(),
         req.target_points,
-        &core_rs,
+        &req.ruleset,
         decks_vec.as_deref(),
         req.max_steps_per_game,
         req.check_invariants,
         |state, actor, rng| {
-            let d =
-                diffs[lablife_rules::engine::team_id(state, actor as u8) as usize % diffs.len()];
+            let d = diffs[actor % diffs.len()];
             let override_sims = req.alphazero_sims.map_or(0, |_| sims as u32);
             choose_action_for_parsed(state, d, rng, override_sims, DEFAULT_MODEL_SLOT)
         },

@@ -7,10 +7,9 @@ use lablife_ai::fast_net::FastNet;
 use lablife_ai::heuristic::AiDifficulty;
 use lablife_core::DeckGenerationConfig;
 use lablife_rules::types::{
-    CardDef, ChaptersMode, CommandMode, CreativityMode, DeckExhaustionMode, FaithMode,
-    FreshHexMode, GoalSwapMode, HazardMoveMode, KnowHowMode, LuckMode, MarketMode, RulesetConfig,
-    SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
-    default_canonical_deck,
+    BoardTopology, CardDef, ChaptersMode, CharmMode, CommandMode, DefenseSlot, FreshHexMode,
+    GoalSwapMode, HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope,
+    SideHustleMode, StealthMode, default_canonical_deck,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -20,102 +19,131 @@ struct SliceSpec {
     id: &'static str,
     player_count: usize,
     target_points: i16,
-    ruleset: RulesetConfig,
+    ruleset: RulesetSpec,
 }
 
-pub(crate) fn base_v12_open_ruleset() -> RulesetConfig {
-    let mut r = RulesetConfig::canonical();
-    r.match_points = 3;
-    r.mismatch_points = 0;
-    r.dead_end_penalty = -1;
-    r.void_points = -1;
-    r.turn_order_mode = TurnOrderMode::ChoicePerTurn;
-    r.void_behavior = VoidBehavior::OptionalSwap;
-    r.goal_swap_mode = GoalSwapMode::Draw2Pick1;
-    r.hazard_move_mode = HazardMoveMode::StopOnHazard;
-    r.luck_mode = LuckMode::Sanctuary;
-    r.know_how_mode = KnowHowMode::RemoveOnly;
-    r.sanctuary_mode = SanctuaryMode::PerimeterOnly;
-    r.command_mode = CommandMode::HijackScore;
-    r.command_steps = 3;
-    r.deck_exhaustion_mode = DeckExhaustionMode::ReshuffleThenSuddenDeath;
-    r.fresh_hex_mode = FreshHexMode::Off;
-    r.optional_power = false;
-    r
+pub(crate) const fn base_v13_open_ruleset() -> RulesetSpec {
+    RulesetSpec {
+        board: BoardTopology::Open,
+        hazard_move: HazardMoveMode::Stop,
+        fresh_hex: FreshHexMode::Off,
+        goal_swap: GoalSwapMode::Draw2Pick1,
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrPerimeter,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        command: CommandMode::Hijack3,
+        stealth: StealthMode::WhiteOnly,
+        charm: CharmMode::FlipOnly,
+        chapters: ChaptersMode::Off,
+        side_hustle: SideHustleMode::Off,
+        greed_reinvention: true,
+    }
 }
 
 fn build_dual_gate_slices() -> Vec<SliceSpec> {
-    let base = base_v12_open_ruleset();
+    let base = base_v13_open_ruleset();
 
-    let mut open2 = base.clone();
-    open2.market_mode = MarketMode::Open2;
-    open2.creativity_mode = CreativityMode::BoardOrMarket;
-
-    let mut open3 = base.clone();
-    open3.market_mode = MarketMode::Open3;
-    open3.creativity_mode = CreativityMode::BoardOrMarket;
-
-    let mut chapters = base.clone();
-    chapters.chapters_mode = ChaptersMode::Midlife50;
-
-    let mut side_hustle = base.clone();
-    side_hustle.side_hustle_mode = SideHustleMode::LuckOnly;
-    side_hustle.faith_mode = FaithMode::TableGoalFallback;
-
-    let mut last_lap = base.clone();
-    last_lap.last_lap_finale = true;
-
-    let mut mid_stride = base.clone();
-    mid_stride.mid_stride_play = true;
-    mid_stride.hazard_move_mode = HazardMoveMode::Ricochet;
-
-    let mut twin = base;
-    twin.two_player_mode = TwoPlayerMode::TwinExplorersMin;
-    twin.market_mode = MarketMode::Open2;
-    twin.chapters_mode = ChaptersMode::Midlife50;
+    let card_sanc = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::CardOnly,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        ..base
+    };
+    let self_or_card_sanc = RulesetSpec {
+        defense: DefenseSlot::Luck {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            philosophy: PhilosophyMode::DiscardDraw2Pick1,
+        },
+        side_hustle: SideHustleMode::LuckOnly,
+        ..base
+    };
+    let phil_sanc = RulesetSpec {
+        defense: DefenseSlot::Philosophy {
+            sanctuary: SanctuaryScope::SelfAndCard,
+            luck: LuckMode::Draw2Keep3,
+        },
+        chapters: ChaptersMode::Midlife50,
+        ..base
+    };
+    let charm_peek_swap = RulesetSpec {
+        charm: CharmMode::PeekAndSwap,
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        ..base
+    };
+    let local_tp = RulesetSpec {
+        stealth: StealthMode::LocalTeleport,
+        hazard_move: HazardMoveMode::Ricochet,
+        charm: CharmMode::FlipAndPeek,
+        ..base
+    };
+    let phil_keep_goal = RulesetSpec {
+        defense: DefenseSlot::None {
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::KeepGoalHand,
+        },
+        chapters: ChaptersMode::LateTwist66,
+        side_hustle: SideHustleMode::GreedOnly,
+        ..base
+    };
+    let pm18_combo = RulesetSpec {
+        board: BoardTopology::Playmat18,
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrCard,
+            luck: LuckMode::Draw2Keep3,
+            philosophy: PhilosophyMode::DiscardDraw1Hand,
+        },
+        goal_swap: GoalSwapMode::Draw1PickHand,
+        charm: CharmMode::PeekAndSwap,
+        stealth: StealthMode::LocalTeleport,
+        ..base
+    };
 
     vec![
         SliceSpec {
-            id: "OpenMarket-Open2",
+            id: "Sanc-CardOnly",
             player_count: 3,
             target_points: 20,
-            ruleset: open2,
+            ruleset: card_sanc,
         },
         SliceSpec {
-            id: "OpenMarket-Open3",
+            id: "LuckSanc-SelfOrCard+SH",
             player_count: 3,
             target_points: 20,
-            ruleset: open3,
+            ruleset: self_or_card_sanc,
         },
         SliceSpec {
-            id: "Chapters-Midlife50",
+            id: "PhilSanc-SelfAndCard+Ch50",
             player_count: 3,
             target_points: 20,
-            ruleset: chapters,
+            ruleset: phil_sanc,
         },
         SliceSpec {
-            id: "LuckSanc+SideHustle+FaithFB",
+            id: "Charm-PeekSwap+VoidHand",
             player_count: 3,
             target_points: 20,
-            ruleset: side_hustle,
+            ruleset: charm_peek_swap,
         },
         SliceSpec {
-            id: "LastLapFinale",
+            id: "Stealth-LocalTP+Ricochet",
             player_count: 4,
             target_points: 18,
-            ruleset: last_lap,
+            ruleset: local_tp,
         },
         SliceSpec {
-            id: "MidStride+Ricochet",
+            id: "Phil-KeepGoalHand+Ch66",
             player_count: 3,
             target_points: 20,
-            ruleset: mid_stride,
+            ruleset: phil_keep_goal,
         },
         SliceSpec {
-            id: "TwinExplorers-2P",
+            id: "PM18-v13-Combo-2P",
             player_count: 2,
-            target_points: 14,
-            ruleset: twin,
+            target_points: 24,
+            ruleset: pm18_combo,
         },
     ]
 }
@@ -136,9 +164,9 @@ pub struct DualGateSliceReport {
     pub passed: bool,
 }
 
-/// Runs the strict `v12` Dual Calibration Gate across every Wave-A/B mechanic slice:
-/// 1. `v12` (32 sims) vs. upgraded `Heuristic(Hard)` win rate >= 65%
-/// 2. Within-`v12` MCTS scaling strictly monotonic (`112 > 32 > 0`) + midgame Brier < 0.18.
+/// Runs the strict `v13` Dual Calibration Gate across every active `v13` mechanic slice:
+/// 1. `v13` (32 sims) vs. `Heuristic(Hard)` rank score >= 0.65
+/// 2. Within-`v13` MCTS scaling strictly monotonic (`112 > 32 > 0`) + midgame Brier < 0.18.
 pub fn run_dual_calibration_gate(
     net: &FastNet,
     games_per_slice: usize,
@@ -150,7 +178,7 @@ pub fn run_dual_calibration_gate(
     let mut all_ok = true;
 
     println!(
-        "=== v12 Dual Calibration Gate ({} slices x {} games/test on {}) ===",
+        "=== v13 Dual Calibration Gate ({} slices x {} games/test on {}) ===",
         slices.len(),
         games_per_slice,
         server.backend_label(),
@@ -173,7 +201,7 @@ pub fn run_dual_calibration_gate(
         let hard_jobs: Vec<usize> = (0..games_per_slice).collect();
         let hard_stats_res = server.run_jobs_batched(&hard_jobs, 8, 16, |&g, eval| {
             let agents = hard_agents.clone();
-            let rs = sl.ruleset.clone();
+            let rs = sl.ruleset;
             let deck = Arc::clone(&decks[g]);
             let t = sl.target_points;
             let lbl = format!("crn-gate1-{}", sl.id);
@@ -211,7 +239,7 @@ pub fn run_dual_calibration_gate(
         let scale_jobs: Vec<usize> = (0..games_per_slice).collect();
         let scale_stats_res = server.run_jobs_batched(&scale_jobs, 8, 16, |&g, eval| {
             let agents = scale_agents.clone();
-            let rs = sl.ruleset.clone();
+            let rs = sl.ruleset;
             let deck = Arc::clone(&decks[g]);
             let t = sl.target_points;
             let lbl = format!("crn-gate2-{}", sl.id);
@@ -248,7 +276,6 @@ pub fn run_dual_calibration_gate(
             let r0 = scale_res.avg_rank_scores[p - 1];
             (r32, r0)
         } else {
-            // For 2P TwinExplorers: compare 112 vs 32 above, then 32 vs 0 separately
             let r32 = scale_res.avg_rank_scores[1];
             let agents_0 = vec![
                 AsyncSeatAgent::AlphaZero(az_mcts_cfg(32, 1, 0.0)),
@@ -257,7 +284,7 @@ pub fn run_dual_calibration_gate(
             let jobs_0: Vec<usize> = (0..games_per_slice).collect();
             let s0_res = server.run_jobs_batched(&jobs_0, 8, 16, |&g, eval| {
                 let agents = agents_0.clone();
-                let rs = sl.ruleset.clone();
+                let rs = sl.ruleset;
                 let deck = Arc::clone(&decks[g]);
                 let t = sl.target_points;
                 async move {
@@ -285,8 +312,6 @@ pub fn run_dual_calibration_gate(
             (r32, r0)
         };
 
-        // Gate 1: Player-count-invariant rank score vs upgraded Hard >= 0.65 (equals 65% WR in 2P,
-        // and ~1.8x-2.0x parity in 3P/4P vs 2-3 upgraded Hard opponents!)
         let pass_vs_hard = vs_hard_rank >= 0.65;
         let pass_monotonic = if p >= 3 {
             rank_112 > rank_32 && rank_32 > rank_0

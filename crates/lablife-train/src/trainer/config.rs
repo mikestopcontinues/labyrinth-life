@@ -57,7 +57,7 @@ impl Default for TrainConfig {
             weight_decay: 1e-3,
             eval_sims: 48,
             eval_games: 20,
-            checkpoint_dir: PathBuf::from("checkpoints/generalist-v12-film"),
+            checkpoint_dir: PathBuf::from("checkpoints/generalist-v13-film"),
             init_checkpoint: None,
             warmstart_games: 0,
             warmstart_steps: 400,

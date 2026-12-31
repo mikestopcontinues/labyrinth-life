@@ -3,83 +3,21 @@ use super::board_powers::{
     push_logic_actions,
 };
 use super::is_player_sabotage_protected;
-use super::placement::{
-    PlacementFrontier, get_legal_placements_for_card_with_frontier, has_any_placement_for_hand,
-};
-use super::powers::{can_greed_play, can_luck_discard_and_draw};
+use super::placement::{PlacementFrontier, get_legal_placements_for_card_with_frontier};
+use super::powers::{can_greed_play, can_luck_replace_hand};
 use super::sanctuary::push_sanctuary_actions;
-use super::turn_flow::can_invoke_armageddon;
-use crate::graph::{StepOutcome, get_all_board_tiles, get_stealth_shortcuts, step_explorer};
+use crate::graph::{StepOutcome, get_all_board_tiles, get_stealth_destinations, step_explorer};
 use crate::types::{
-    AfterMove, AvatarAbility, DeckExhaustionMode, ExhaustionChoice, Facing, GameAction, GamePhase,
-    GameState, GoalSwapSource, LuckMode, PendingPowerContext, Power, PowerChainMode,
-    PowerSourceKey, RulesetConfig, STEPS_PER_MOVE, TurnOrderChoice,
+    CharmMode, DefenseSlot, Facing, GameAction, GamePhase, GameState, LuckMode,
+    PendingPowerContext, PhilosophyMode, Power, PowerSourceKey, TurnOrderChoice,
 };
 
-pub(super) fn can_chain_into_power(
-    ruleset: &RulesetConfig,
-    pending: &PendingPowerContext,
-    next_source: PowerSourceKey,
-    next_power: Power,
-) -> bool {
-    if ruleset.is_power_disabled(next_power) {
-        return false;
-    }
-    if let Some(max_d) = ruleset.max_chain_depth
-        && pending.chain_sources.len() >= max_d as usize
-    {
-        return false;
-    }
-    match ruleset.power_chain_mode {
-        PowerChainMode::NoRepeatSource => !pending.chain_sources.contains(&next_source),
-        PowerChainMode::NoRepeatPower => (pending.chain_powers_mask & next_power.bit()) == 0,
-        PowerChainMode::MaxDepth => {
-            let cap = ruleset.max_chain_depth.unwrap_or(4).min(6) as usize;
-            pending.chain_sources.len() < cap
-        }
-    }
+#[inline]
+pub(super) fn can_chain_into_power(pending: &PendingPowerContext, next_power: Power) -> bool {
+    (pending.chain_powers_mask & next_power.bit()) == 0
 }
 
-pub(super) fn can_use_avatar_ability(state: &GameState) -> bool {
-    if state.turn_used_avatar {
-        return false;
-    }
-    let active = &state.players[state.active_player_index as usize];
-    if active.avatar_charges == 0 {
-        return false;
-    }
-    let phase_ok = match &state.phase {
-        GamePhase::ChooseTurnOrder => true,
-        GamePhase::PlayCard { is_greed_bonus, .. } => !*is_greed_bonus,
-        GamePhase::Move(mv) => {
-            mv.controller_player_id == state.active_player_index
-                && mv.target_player_id == state.active_player_index
-                && !matches!(mv.after_move, AfterMove::FinishPower { .. })
-                && mv.steps_remaining == STEPS_PER_MOVE
-        }
-        GamePhase::SetupGoal { .. }
-        | GamePhase::SetupPlace { .. }
-        | GamePhase::SetupExplorer { .. }
-        | GamePhase::ChooseVoidGoal { .. }
-        | GamePhase::SelectSwappedGoal { .. }
-        | GamePhase::ChoosePower { .. }
-        | GamePhase::ResolvePower { .. }
-        | GamePhase::DraftMarket { .. }
-        | GamePhase::TrimHand { .. }
-        | GamePhase::DrawExhausted { .. }
-        | GamePhase::GameOver { .. } => false,
-    };
-    if !phase_ok {
-        return false;
-    }
-    match active.avatar_ability {
-        AvatarAbility::QuickStep => !state.turn_moved,
-        AvatarAbility::FreeReorient => active.explorer.is_some(),
-        AvatarAbility::CycleHand => !state.draw_pile.is_empty() || !state.discard_pile.is_empty(),
-        AvatarAbility::Ward => true,
-    }
-}
-
+#[must_use]
 pub fn power_is_live(state: &GameState, pending: &PendingPowerContext) -> bool {
     let acts = get_legal_power_actions(state, pending, 1);
     !acts.is_empty() && !matches!(acts[0], GameAction::PowerFizzle)
@@ -90,10 +28,6 @@ pub(super) fn get_legal_power_actions(
     pending: &PendingPowerContext,
     limit: usize,
 ) -> Vec<GameAction> {
-    if state.ruleset.is_power_disabled(pending.power) {
-        return vec![GameAction::PowerFizzle];
-    }
-
     let active = &state.players[state.active_player_index as usize];
     let mut actions = Vec::new();
 
@@ -103,32 +37,33 @@ pub(super) fn get_legal_power_actions(
                 actions.push(GameAction::PowerCuriosity {
                     facing: ex.facing.flip(),
                 });
-                if !state.ruleset.reorient_must_flip && actions.len() < limit {
-                    actions.push(GameAction::PowerCuriosity { facing: ex.facing });
-                }
             }
         }
         Power::Charm => {
             for other in &state.players {
-                if super::twin::is_teammate(state, other.id, active.id)
-                    || is_player_sabotage_protected(state, other.id)
-                {
+                if other.id == active.id || is_player_sabotage_protected(state, other.id) {
                     continue;
                 }
-                if let Some(ex) = other.explorer {
-                    actions.push(GameAction::PowerCharm {
-                        target_player_id: other.id,
-                        facing: ex.facing.flip(),
-                    });
-                    if !state.ruleset.reorient_must_flip && actions.len() < limit {
-                        actions.push(GameAction::PowerCharm {
-                            target_player_id: other.id,
-                            facing: ex.facing,
-                        });
+                match state.ruleset.charm {
+                    CharmMode::FlipOnly | CharmMode::FlipAndPeek => {
+                        if let Some(ex) = other.explorer {
+                            actions.push(GameAction::PowerCharm {
+                                target_player_id: other.id,
+                                facing: Some(ex.facing.flip()),
+                            });
+                        }
                     }
-                    if actions.len() >= limit {
-                        break;
+                    CharmMode::PeekAndSwap => {
+                        if !other.hand.is_empty() {
+                            actions.push(GameAction::PowerCharm {
+                                target_player_id: other.id,
+                                facing: None,
+                            });
+                        }
                     }
+                }
+                if actions.len() >= limit {
+                    break;
                 }
             }
         }
@@ -139,7 +74,7 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Command => {
             for other in &state.players {
-                if super::twin::is_teammate(state, other.id, active.id)
+                if other.id == active.id
                     || other.explorer.is_none()
                     || is_player_sabotage_protected(state, other.id)
                 {
@@ -155,13 +90,14 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Stealth => {
             if let Some(ex) = active.explorer {
-                let shortcuts = get_stealth_shortcuts(
+                let dests = get_stealth_destinations(
                     &state.board,
                     &state.cards,
                     ex.pos,
-                    state.ruleset.stealth_allow_revisit_card,
+                    state.ruleset.stealth,
+                    state.effective_playmat_spec(),
                 );
-                for sc in shortcuts {
+                for sc in dests {
                     actions.push(GameAction::PowerStealth {
                         dest: sc.dest,
                         facing: Facing::In,
@@ -181,47 +117,63 @@ pub(super) fn get_legal_power_actions(
         }
         Power::Logic => push_logic_actions(state, &mut actions, limit),
         Power::Brawn => push_brawn_actions(state, &mut actions, limit),
-        Power::Deviance => push_deviance_actions(state, active, &mut actions, limit),
+        Power::Deviance => push_deviance_actions(state, &mut actions, limit),
         Power::Creativity => push_creativity_actions(state, active, &mut actions, limit),
         Power::KnowHow => push_know_how_actions(state, active, &mut actions, limit),
-        Power::Luck => match state.ruleset.luck_mode {
-            LuckMode::Sanctuary => {
+        Power::Luck => match state.ruleset.defense {
+            DefenseSlot::Luck { .. } => {
                 push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             }
-            LuckMode::DiscardAndDraw => {
-                if can_luck_discard_and_draw(state, !active.hand.is_empty()) {
-                    actions.push(GameAction::PowerLuck);
+            DefenseSlot::None { luck, .. }
+            | DefenseSlot::KnowHow { luck, .. }
+            | DefenseSlot::Philosophy { luck, .. } => match luck {
+                LuckMode::ReplaceHand => {
+                    if can_luck_replace_hand(state, !active.hand.is_empty()) {
+                        actions.push(GameAction::PowerLuck);
+                    }
                 }
+                LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => {
+                    if !state.draw_pile.is_empty() || !state.discard_pile.is_empty() {
+                        actions.push(GameAction::PowerLuck);
+                    }
+                }
+            },
+        },
+        Power::Philosophy => match state.ruleset.defense {
+            DefenseSlot::Philosophy { .. } => {
+                push_sanctuary_actions(state, active.explorer.is_some(), &mut actions, limit);
             }
-            LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 | LuckMode::TopDeckPower => {
-                let allows_reshuffle = matches!(
-                    state.ruleset.deck_exhaustion_mode,
-                    DeckExhaustionMode::ReshuffleDiscard
-                        | DeckExhaustionMode::ReshuffleThenSuddenDeath
-                );
-                if !state.draw_pile.is_empty()
-                    || (!state.sudden_death && allows_reshuffle && !state.discard_pile.is_empty())
-                {
-                    actions.push(GameAction::PowerLuck);
+            DefenseSlot::None { philosophy, .. }
+            | DefenseSlot::KnowHow { philosophy, .. }
+            | DefenseSlot::Luck { philosophy, .. } => {
+                let live = match philosophy {
+                    PhilosophyMode::DiscardBlindTop | PhilosophyMode::DiscardDraw2Pick1 => {
+                        !state.draw_pile.is_empty() || !state.discard_pile.is_empty()
+                    }
+                    PhilosophyMode::DiscardDraw1Hand => {
+                        !state.draw_pile.is_empty()
+                            || !state.discard_pile.is_empty()
+                            || active.goal_card_id.is_some()
+                    }
+                    PhilosophyMode::KeepGoalHand => !active.hand.is_empty(),
+                };
+                if live {
+                    actions.push(GameAction::PowerPhilosophy);
                 }
             }
         },
-        Power::Philosophy => {
-            // Philosophy stays strictly hand-to-Goal (never draws from Crossroads3).
-            for &cid in &active.hand {
-                actions.push(GameAction::PowerPhilosophy {
-                    new_goal_card_id: cid,
-                });
-                if actions.len() >= limit {
-                    break;
-                }
-            }
-        }
         Power::Faith => {
-            for (_, p, _) in super::faith::legal_faith_choices(state, pending) {
-                actions.push(GameAction::PowerFaith { power: p });
-                if actions.len() >= limit {
-                    break;
+            if let Some(goal_id) = active.goal_card_id {
+                let src = PowerSourceKey::Faith(goal_id);
+                for p in state.card(goal_id).powers {
+                    if can_chain_into_power(pending, p)
+                        && power_is_live(state, &pending.chain_child(src, p))
+                    {
+                        actions.push(GameAction::PowerFaith { power: p });
+                        if actions.len() >= limit {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -229,10 +181,9 @@ pub(super) fn get_legal_power_actions(
             if let Some(ex) = active.explorer
                 && let Some(placed) = state.board.get(&ex.pos.coord)
             {
-                let card = state.card(placed.card_id);
                 let src = PowerSourceKey::Wit(ex.pos.coord);
-                for p in card.powers {
-                    if can_chain_into_power(&state.ruleset, pending, src, p)
+                for p in state.card(placed.card_id).powers {
+                    if can_chain_into_power(pending, p)
                         && power_is_live(state, &pending.chain_child(src, p))
                     {
                         actions.push(GameAction::PowerWit { power: p });
@@ -244,16 +195,15 @@ pub(super) fn get_legal_power_actions(
             }
         }
         Power::Greed => {
-            if can_greed_play(state, pending) {
+            if can_greed_play(state) {
                 actions.push(GameAction::PowerGreed);
             }
         }
         Power::Lust => {
             for &cid in &active.hand {
-                let card = state.card(cid);
                 let src = PowerSourceKey::Lust(cid);
-                for p in card.powers {
-                    if can_chain_into_power(&state.ruleset, pending, src, p)
+                for p in state.card(cid).powers {
+                    if can_chain_into_power(pending, p)
                         && power_is_live(state, &pending.chain_child(src, p))
                     {
                         actions.push(GameAction::PowerLust {
@@ -279,6 +229,7 @@ pub(super) fn get_legal_power_actions(
     }
 }
 
+#[must_use]
 pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
     match &state.phase {
         GamePhase::SetupGoal { player_index } => state.players[*player_index as usize]
@@ -348,9 +299,6 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     order: TurnOrderChoice::PlayFirst,
                 },
             ];
-            if can_use_avatar_ability(state) {
-                actions.push(GameAction::UseAvatarAbility);
-            }
             actions.truncate(limit);
             actions
         }
@@ -362,7 +310,7 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                 &state.board,
                 &state.cards,
                 ex,
-                state.ruleset.effective_playmat_spec(),
+                state.effective_playmat_spec(),
             ) {
                 StepOutcome::Choice { options } => vec![
                     GameAction::StepMove {
@@ -376,19 +324,6 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
                     vec![GameAction::StepMove { branch: None }]
                 }
             };
-            if state.ruleset.mid_stride_play
-                && !state.turn_played_card
-                && mv.controller_player_id == mv.target_player_id
-                && actions.len() < limit
-            {
-                let active_hand = &state.players[state.active_player_index as usize].hand;
-                if !active_hand.is_empty() && has_any_placement_for_hand(state, active_hand) {
-                    actions.push(GameAction::PauseMoveToPlay);
-                }
-            }
-            if can_use_avatar_ability(state) && actions.len() < limit {
-                actions.push(GameAction::UseAvatarAbility);
-            }
             actions.truncate(limit);
             actions
         }
@@ -400,25 +335,28 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
             actions.truncate(limit);
             actions
         }
-        GamePhase::SelectSwappedGoal { source, .. } => {
-            let cands = match source {
-                GoalSwapSource::Crossroads => &state.crossroads_cards,
-                GoalSwapSource::Drawn(c) => c,
-            };
-            cands
-                .iter()
-                .take(limit)
-                .map(|&card_id| GameAction::SelectSwappedGoal { card_id })
-                .collect()
-        }
+        GamePhase::SelectSwappedGoal { candidates, .. } => candidates
+            .iter()
+            .take(limit)
+            .map(|&card_id| GameAction::SelectSwappedGoal { card_id })
+            .collect(),
+        GamePhase::PickGoalFromHand {
+            player_id,
+            disallow_card_id,
+            ..
+        } => state.players[*player_id as usize]
+            .hand
+            .iter()
+            .copied()
+            .filter(|&cid| Some(cid) != *disallow_card_id)
+            .take(limit)
+            .map(|card_id| GameAction::PickGoalFromHand { card_id })
+            .collect(),
         GamePhase::PlayCard { is_greed_bonus, .. } => {
             let active = &state.players[state.active_player_index as usize];
             let mut actions = Vec::new();
-            if can_use_avatar_ability(state) && actions.len() < limit {
-                actions.push(GameAction::UseAvatarAbility);
-            }
             let hand_len = active.hand.len();
-            if hand_len == 0 || actions.len() >= limit {
+            if hand_len == 0 || limit == 0 {
                 return actions;
             }
             if *is_greed_bonus && state.ruleset.greed_reinvention {
@@ -455,69 +393,66 @@ pub fn get_legal_actions(state: &GameState, limit: usize) -> Vec<GameAction> {
         GamePhase::ChoosePower {
             played_card_id,
             greed_depth,
-            luck_chain,
+            side_hustle_chain,
             ..
         } => {
             let card = state.card(*played_card_id);
             let mut actions = Vec::with_capacity(3);
-            if let Some(lc) = luck_chain {
-                let src = PowerSourceKey::Luck(*played_card_id);
+            if let Some(sh) = side_hustle_chain {
+                let src = PowerSourceKey::Played(*played_card_id);
                 let pseudo_parent = PendingPowerContext {
                     power: Power::Luck,
                     source_key: src,
-                    chain_sources: lc.chain_sources.clone(),
-                    chain_powers_mask: lc.chain_powers_mask,
+                    chain_sources: sh.chain_sources.clone(),
+                    chain_powers_mask: sh.chain_powers_mask,
                     greed_depth: *greed_depth,
                 };
-                let is_side_hustle = lc
-                    .chain_sources
-                    .contains(&PowerSourceKey::Played(*played_card_id));
                 for p in card.powers {
-                    let allowed = if is_side_hustle {
-                        !state.ruleset.is_power_disabled(p) && (lc.chain_powers_mask & p.bit()) == 0
-                    } else {
-                        can_chain_into_power(&state.ruleset, &pseudo_parent, src, p)
-                    };
-                    if allowed && power_is_live(state, &pseudo_parent.chain_child(src, p)) {
+                    if can_chain_into_power(&pseudo_parent, p)
+                        && power_is_live(state, &pseudo_parent.chain_child(src, p))
+                    {
                         actions.push(GameAction::ChoosePower { power: p });
                     }
                 }
             } else {
                 for p in card.powers {
-                    if !state.ruleset.is_power_disabled(p) {
-                        actions.push(GameAction::ChoosePower { power: p });
-                    }
+                    actions.push(GameAction::ChoosePower { power: p });
                 }
             }
-            if state.ruleset.optional_power || (luck_chain.is_none() && actions.is_empty()) {
-                actions.push(GameAction::DeclinePower);
-            }
+            actions.push(GameAction::DeclinePower);
             actions.truncate(limit);
             actions
         }
         GamePhase::ResolvePower { pending, .. } => get_legal_power_actions(state, pending, limit),
-        GamePhase::DraftMarket { .. } => super::market::get_legal_market_actions(state, limit),
-        GamePhase::TrimHand { .. } => {
-            let active = &state.players[state.active_player_index as usize];
-            active
-                .hand
-                .iter()
-                .take(limit)
-                .map(|&card_id| GameAction::DiscardHandCard { card_id })
-                .collect()
-        }
-        GamePhase::DrawExhausted { .. } => {
-            let mut actions = vec![GameAction::ChooseExhaustion {
-                mode: ExhaustionChoice::SuddenDeath,
+        GamePhase::CharmSwap {
+            target_player_id, ..
+        } => {
+            let mut actions = vec![GameAction::CharmSwapCards {
+                own_card_id: None,
+                target_card_id: None,
             }];
-            if can_invoke_armageddon(state) {
-                actions.push(GameAction::ChooseExhaustion {
-                    mode: ExhaustionChoice::Armageddon,
-                });
+            let active = &state.players[state.active_player_index as usize];
+            let target = &state.players[*target_player_id as usize];
+            'pairs: for &own_cid in &active.hand {
+                for &tgt_cid in &target.hand {
+                    if actions.len() >= limit {
+                        break 'pairs;
+                    }
+                    actions.push(GameAction::CharmSwapCards {
+                        own_card_id: Some(own_cid),
+                        target_card_id: Some(tgt_cid),
+                    });
+                }
             }
             actions.truncate(limit);
             actions
         }
+        GamePhase::TrimHand { .. } => state.players[state.active_player_index as usize]
+            .hand
+            .iter()
+            .take(limit)
+            .map(|&card_id| GameAction::DiscardHandCard { card_id })
+            .collect(),
         GamePhase::GameOver { .. } => Vec::new(),
     }
 }

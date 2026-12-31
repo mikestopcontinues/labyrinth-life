@@ -1,3 +1,4 @@
+import type { RulesetSpec } from '@lablife/contract';
 import { ensureWasmReady } from '#wasm-runtime';
 import { parseWasmJson } from './wasmJson';
 import { chooseAiAction, createAiRng } from './ai';
@@ -10,7 +11,6 @@ import {
   type GameState,
   type PlayerConfig,
   type PowerName,
-  type RulesetConfig,
 } from './types';
 
 export type SimulationOptions = {
@@ -19,7 +19,7 @@ export type SimulationOptions = {
   readonly playerCount?: number;
   readonly difficulties?: readonly AiDifficulty[];
   readonly targetPoints?: number;
-  readonly ruleset?: Partial<RulesetConfig>;
+  readonly ruleset?: Partial<RulesetSpec>;
   readonly deckConfig?: Partial<DeckGenerationConfig>;
   readonly deckGenerator?: DeckGenerator;
   readonly maxStepsPerGame?: number;
@@ -89,7 +89,7 @@ type RustSimReport = {
 export const runSingleGame = (
   seed: string,
   players: readonly PlayerConfig[],
-  ruleset?: Partial<RulesetConfig>,
+  ruleset?: Partial<RulesetSpec>,
   targetPoints?: number,
   maxSteps = 4000,
   checkInvariants = false,
@@ -143,8 +143,8 @@ export const runSimulation = (options: SimulationOptions): SimulationReport => {
     (_, i) => options.difficulties?.[i] ?? 'medium',
   );
   const ruleset = options.ruleset ? createRuleset(options.ruleset) : CANONICAL_RULESET;
-  const targetPoints = options.targetPoints ?? getDefaultTargetPoints(playerCount, ruleset);
-  const seedPrefix = options.seedPrefix ?? `sim-${ruleset.id}`;
+  const targetPoints = options.targetPoints ?? getDefaultTargetPoints(playerCount);
+  const seedPrefix = options.seedPrefix ?? `sim-v13-${ruleset.board}`;
   const maxStepsPerGame = options.maxStepsPerGame ?? 4000;
 
   const prebuiltDecks = options.deckGenerator

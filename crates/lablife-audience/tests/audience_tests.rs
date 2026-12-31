@@ -12,7 +12,9 @@ use lablife_audience::{
     evaluate_single_permutation, evaluate_solo_mode_bgg, load_cqr_model_v3,
     parse_and_validate_cqr_model_v3, try_build_ruleset_from_axes,
 };
-use lablife_core::{CommandMode, KnowHowMode, RulesetConfig, TurnOrderMode, VoidBehavior};
+use lablife_core::{
+    CommandMode, DefenseSlot, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope,
+};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -52,33 +54,22 @@ struct GoldenCase {
 #[derive(Deserialize)]
 struct GoldenAxes {
     board: String,
-    turn_order: String,
-    hazards: String,
-    void_rule: String,
     hazard_move: String,
-    luck: String,
-    sanctuary_slot: String,
-    #[serde(default)]
-    sanctuary_mode: String,
-    command: String,
-    #[serde(default)]
-    rules_weight: u8,
-    #[serde(default)]
-    know_how_override: String,
-    #[serde(default)]
-    deck_exhaustion: String,
-    #[serde(default)]
-    target_offset: i16,
-    #[serde(default)]
-    move_steps: String,
-    #[serde(default)]
-    power_use: String,
     #[serde(default)]
     fresh_hex: String,
     #[serde(default)]
     goal_swap: String,
+    sanctuary_slot: String,
     #[serde(default)]
-    market_mode: String,
+    sanctuary_mode: String,
+    luck: String,
+    #[serde(default)]
+    philosophy_mode: String,
+    command: String,
+    #[serde(default)]
+    stealth_mode: String,
+    #[serde(default)]
+    charm_mode: String,
     #[serde(default)]
     chapters_mode: String,
     #[serde(default)]
@@ -86,46 +77,30 @@ struct GoldenAxes {
     #[serde(default)]
     greed_reinvention: String,
     #[serde(default)]
-    last_lap_finale: String,
+    rules_weight: u8,
     #[serde(default)]
-    mid_stride_play: String,
-    #[serde(default)]
-    creativity_mode: String,
-    #[serde(default)]
-    faith_mode: String,
-    #[serde(default)]
-    two_player_mode: String,
+    target_offset: i16,
 }
 
 impl GoldenAxes {
     fn to_axes(&self) -> RulesetAxes {
         RulesetAxes {
             board: self.board.clone(),
-            turn_order: self.turn_order.clone(),
-            hazards: self.hazards.clone(),
-            void_rule: self.void_rule.clone(),
             hazard_move: self.hazard_move.clone(),
-            luck: self.luck.clone(),
-            sanctuary_slot: self.sanctuary_slot.clone(),
-            sanctuary_mode: self.sanctuary_mode.clone(),
-            command: self.command.clone(),
-            rules_weight: self.rules_weight,
-            know_how_override: self.know_how_override.clone(),
-            deck_exhaustion: self.deck_exhaustion.clone(),
-            target_offset: self.target_offset,
-            move_steps: self.move_steps.clone(),
-            power_use: self.power_use.clone(),
             fresh_hex: self.fresh_hex.clone(),
             goal_swap: self.goal_swap.clone(),
-            market_mode: self.market_mode.clone(),
+            sanctuary_slot: self.sanctuary_slot.clone(),
+            sanctuary_mode: self.sanctuary_mode.clone(),
+            luck: self.luck.clone(),
+            philosophy_mode: self.philosophy_mode.clone(),
+            command: self.command.clone(),
+            stealth_mode: self.stealth_mode.clone(),
+            charm_mode: self.charm_mode.clone(),
             chapters_mode: self.chapters_mode.clone(),
             side_hustle_mode: self.side_hustle_mode.clone(),
             greed_reinvention: self.greed_reinvention.clone(),
-            last_lap_finale: self.last_lap_finale.clone(),
-            mid_stride_play: self.mid_stride_play.clone(),
-            creativity_mode: self.creativity_mode.clone(),
-            faith_mode: self.faith_mode.clone(),
-            two_player_mode: self.two_player_mode.clone(),
+            rules_weight: self.rules_weight,
+            target_offset: self.target_offset,
         }
     }
 }
@@ -321,14 +296,12 @@ fn cqr_v3_fails_loud_on_corrupt_model_and_invalid_axes() {
     let model = parse_and_validate_cqr_model_v3(&raw).expect("valid model");
     let bad_axes = RulesetAxes {
         board: "invalid-board".into(),
-        turn_order: "choice".into(),
-        hazards: "canonical".into(),
-        void_rule: "optional-swap".into(),
         hazard_move: "stop".into(),
         luck: "draw2-keep3".into(),
+        philosophy_mode: "discard-blind-top".into(),
         sanctuary_slot: "know-how".into(),
-        sanctuary_mode: "perim-only".into(),
-        command: "pos3".into(),
+        sanctuary_mode: "self-or-perim".into(),
+        command: "canon3".into(),
         ..Default::default()
     };
     let ai = CqrTelemetryInput {
@@ -447,18 +420,26 @@ fn coalition_recalibration_and_solo_ppi_estimators_are_consistent() {
             .collect()
     };
 
-    let mut base = RulesetConfig::canonical();
-    base.match_points = 3;
-    base.mismatch_points = 0;
-    base.dead_end_penalty = -1;
-    base.void_points = -1;
-    base.void_behavior = VoidBehavior::OptionalSwap;
-    base.turn_order_mode = TurnOrderMode::PlayThenMove;
-    let mut with_sanc = base.clone();
-    with_sanc.know_how_mode = KnowHowMode::Sanctuary;
-    let mut with_hijack = base.clone();
-    with_hijack.command_mode = CommandMode::HijackScore;
-    with_hijack.command_steps = 3;
+    let base = RulesetSpec {
+        defense: DefenseSlot::None {
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        command: CommandMode::Canon5,
+        ..RulesetSpec::canonical()
+    };
+    let with_sanc = RulesetSpec {
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrPerimeter,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        ..base
+    };
+    let with_hijack = RulesetSpec {
+        command: CommandMode::Hijack3,
+        ..base
+    };
 
     let sl_low = mk_slices(0.38);
     let sl_high = mk_slices(0.58);
@@ -639,24 +620,23 @@ fn coalition_recalibration_and_solo_ppi_estimators_are_consistent() {
 }
 
 #[test]
-fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
+fn cqr_v3_v13_and_1_to_5p_calibration_invariants() {
     let root = repo_root();
     let model = load_cqr_model_v3(&root.join("data/audience/bgg-cqr-runtime-model.json"))
         .expect("load CQR v3 model");
     let base_axes = RulesetAxes {
         board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: "physical-only".into(),
-        void_rule: "optional-swap".into(),
         hazard_move: "stop".into(),
-        luck: "draw2-keep3".into(),
-        sanctuary_slot: "know-how".into(),
-        sanctuary_mode: "self-or-perim".into(),
-        command: "hijack3".into(),
-        move_steps: "5".into(),
-        power_use: "optional".into(),
         fresh_hex: "once-per-turn".into(),
         goal_swap: "draw2-pick1".into(),
+        sanctuary_slot: "know-how".into(),
+        sanctuary_mode: "self-or-perim".into(),
+        luck: "draw2-keep3".into(),
+        philosophy_mode: "discard-blind-top".into(),
+        command: "hijack3".into(),
+        stealth_mode: "white-only".into(),
+        charm_mode: "flip-only".into(),
+        greed_reinvention: "on".into(),
         ..Default::default()
     };
     let ai = CqrTelemetryInput {
@@ -701,7 +681,7 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
             .active_tags_sorted
             .iter()
             .any(|t| t == "m:Open Drafting"),
-        "blind deck must not activate Open Drafting"
+        "v13 baked blind-deck must not activate Open Drafting"
     );
     assert!(
         base_out.cqr_bgg >= 7.35 && base_out.cqr_bgg <= 7.65,
@@ -709,136 +689,36 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         base_out.cqr_bgg
     );
 
-    // 2. OpenMarket activates `m:Open Drafting` and yields meaningful BGG lift (~+0.043)
-    let mut market_axes = base_axes.clone();
-    market_axes.market_mode = "open-3".into();
-    let (mkt_out, mkt_dbg) = evaluate_cqr_ruleset_with_debug(&model, &market_axes, &ai, &aud, None)
-        .expect("open-3 eval");
-    assert!(
-        mkt_dbg
-            .active_tags_sorted
-            .iter()
-            .any(|t| t == "m:Open Drafting"),
-        "open-3 must activate Open Drafting"
-    );
-    let mkt_delta = mkt_out.cqr_bgg - base_out.cqr_bgg;
-    let mkt_cat_delta = mkt_out.cqr_catalog_bgg - base_out.cqr_catalog_bgg;
-    assert!(
-        mkt_cat_delta > 0.035 && mkt_cat_delta < 0.065,
-        "expected calibrated m:Open Drafting catalog lift (~+0.043), got {mkt_cat_delta:+.4}"
-    );
-    assert!(
-        mkt_delta > 0.010 && mkt_delta < 0.08,
-        "expected positive net OpenMarket BGG lift on fixed telemetry, got {mkt_delta:+.4}"
-    );
-
-    // 3. Twin Explorers receives no unearned 2P CQR gift and leaves 3P–5P seats bit-identical.
-    let feat_idx = |name: &str| {
-        DENSE_FEATURE_SPECS
-            .iter()
-            .position(|(n, _)| *n == name)
-            .unwrap_or_else(|| panic!("missing feature {name}"))
-    };
-    let best_2p_idx = feat_idx("in_box_best_2p");
-    let isolated_3to5p_indices = [
-        feat_idx("in_box_best_3p"),
-        feat_idx("in_box_best_4p"),
-        feat_idx("in_box_best_5p"),
-        feat_idx("in_box_not_rec_excess_3p"),
-        feat_idx("in_box_not_rec_excess_4p"),
-        feat_idx("in_box_not_rec_excess_5p"),
-        feat_idx("community_5to6_approval"),
-        feat_idx("scale_overclaim"),
-    ];
-    let mut twin_axes = base_axes.clone();
-    twin_axes.two_player_mode = "twin-explorers-sum".into();
-    let mut twin_min_axes = base_axes.clone();
-    twin_min_axes.two_player_mode = "twin-explorers-min".into();
-
-    for mode_axes in [&twin_axes, &twin_min_axes] {
-        for &(sd_pct, turns) in &[
-            (ai.sd_pct, ai.turns),
-            (10.5, 10.0),
-            (10.5, 38.0),
-            (10.5, 80.0),
-            (10.5, 120.0),
-            (0.4, 12.0),
-            (0.4, 120.0),
-        ] {
-            let mut probe_ai = ai;
-            probe_ai.sd_pct = sd_pct;
-            probe_ai.turns = turns;
-            let (b_out, b_dbg) =
-                evaluate_cqr_ruleset_with_debug(&model, &base_axes, &probe_ai, &aud, None)
-                    .expect("base eval");
-            let (t_out, t_dbg) =
-                evaluate_cqr_ruleset_with_debug(&model, mode_axes, &probe_ai, &aud, None)
-                    .expect("twin eval");
-            assert!(
-                t_dbg.dense76[best_2p_idx] <= b_dbg.dense76[best_2p_idx],
-                "Twin ({}) must not beat Standard on in_box_best_2p at sd={sd_pct} turns={turns} ({} vs {})",
-                mode_axes.two_player_mode,
-                t_dbg.dense76[best_2p_idx],
-                b_dbg.dense76[best_2p_idx]
-            );
-            assert!(
-                t_out.raw_mean_bgg <= b_out.raw_mean_bgg,
-                "Twin ({}) raw_mean_bgg ({}) must not beat Standard ({}) at sd={sd_pct} turns={turns}",
-                mode_axes.two_player_mode,
-                t_out.raw_mean_bgg,
-                b_out.raw_mean_bgg
-            );
-            for &idx in &isolated_3to5p_indices {
-                assert_eq!(
-                    t_dbg.dense76[idx],
-                    b_dbg.dense76[idx],
-                    "Twin ({}) leaked into {} at sd={sd_pct} turns={turns}: {} vs {}",
-                    mode_axes.two_player_mode,
-                    DENSE_FEATURE_SPECS[idx].0,
-                    t_dbg.dense76[idx],
-                    b_dbg.dense76[idx]
-                );
-            }
-        }
-    }
-
-    // 4. Coherence guards: dual-sanctuary, OpenMarket+Crossroads3, Creativity=BoardOrMarket+BlindDeck
+    // 2. DefenseSlot coherence guards: dual sanctuary (luck/philosophy), missing/unexpected mode
     let mut luck_sanc = base_axes.clone();
     luck_sanc.sanctuary_slot = "luck".into();
     luck_sanc.luck = "sanctuary".into();
     let built_ls = try_build_ruleset_from_axes(&luck_sanc).expect("valid Luck=Sanctuary");
-    assert_eq!(built_ls.luck_mode, lablife_core::LuckMode::Sanctuary);
-    assert_eq!(
-        built_ls.know_how_mode,
-        lablife_core::KnowHowMode::RemoveOnly
-    );
+    assert_eq!(built_ls.luck_mode(), None);
+    assert_eq!(built_ls.sanctuary_slot(), "luck");
 
-    let mut bad_dual_sanc = base_axes.clone();
-    bad_dual_sanc.luck = "sanctuary".into();
-    bad_dual_sanc.sanctuary_slot = "know-how".into();
-    assert!(matches!(
-        try_build_ruleset_from_axes(&bad_dual_sanc),
-        Err(AudienceError::InvalidAxisCombination(_))
-    ));
+    let mut phil_sanc = base_axes.clone();
+    phil_sanc.sanctuary_slot = "philosophy".into();
+    phil_sanc.philosophy_mode = "sanctuary".into();
+    phil_sanc.sanctuary_mode = "card-only".into();
+    let built_ps = try_build_ruleset_from_axes(&phil_sanc).expect("valid Phil=Sanctuary");
+    assert_eq!(built_ps.philosophy_mode(), None);
+    assert_eq!(built_ps.sanctuary_scope(), Some(SanctuaryScope::CardOnly));
 
-    let mut bad_mkt_cr3 = market_axes.clone();
-    bad_mkt_cr3.goal_swap = "crossroads3".into();
+    let mut bad_dual_luck = base_axes.clone();
+    bad_dual_luck.luck = "sanctuary".into();
     assert!(matches!(
-        try_build_ruleset_from_axes(&bad_mkt_cr3),
+        try_build_ruleset_from_axes(&bad_dual_luck),
         Err(AudienceError::InvalidAxisCombination(_))
     ));
 
-    let mut bad_creat = base_axes.clone();
-    bad_creat.creativity_mode = "board-or-market".into();
+    let mut bad_dual_phil = base_axes.clone();
+    bad_dual_phil.philosophy_mode = "sanctuary".into();
     assert!(matches!(
-        try_build_ruleset_from_axes(&bad_creat),
+        try_build_ruleset_from_axes(&bad_dual_phil),
         Err(AudienceError::InvalidAxisCombination(_))
     ));
-    // Direct CQR evaluation must also fail loud on incoherent combinations and unknown sanctuary_mode
-    assert!(matches!(
-        evaluate_cqr_ruleset(&model, &bad_creat, &ai, &aud, None),
-        Err(AudienceError::InvalidAxisCombination(_))
-    ));
+
     let mut bad_sanc_mode = base_axes.clone();
     bad_sanc_mode.sanctuary_mode = "bogus-mode".into();
     assert!(matches!(
@@ -849,62 +729,14 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         })
     ));
 
-    // Converse sanctuary_mode check: active sanctuary_slot requires non-none sanctuary_mode
-    let mut bad_active_none_mode = base_axes.clone();
-    bad_active_none_mode.sanctuary_slot = "deviance".into();
+    let mut bad_active_none_mode = base_axes;
+    bad_active_none_mode.sanctuary_slot = "philosophy".into();
+    bad_active_none_mode.philosophy_mode = "sanctuary".into();
     bad_active_none_mode.sanctuary_mode = "none".into();
     assert!(matches!(
         evaluate_cqr_ruleset(&model, &bad_active_none_mode, &ai, &aud, None),
         Err(AudienceError::InvalidAxisCombination(_))
     ));
-
-    // know_how_override parity: sanctuary_slot=know-how rejects even "default"
-    let mut bad_kh_ov = base_axes.clone();
-    bad_kh_ov.sanctuary_slot = "know-how".into();
-    bad_kh_ov.know_how_override = "default".into();
-    assert!(matches!(
-        evaluate_cqr_ruleset(&model, &bad_kh_ov, &ai, &aud, None),
-        Err(AudienceError::InvalidAxisCombination(_))
-    ));
-
-    // Standard and both Twin Explorers modes produce identical 2P–5P poll rows on populated telemetry.
-    let populated_slices: Vec<PlayerCountTelemetrySlice> = (2..=5)
-        .map(|p| PlayerCountTelemetrySlice {
-            player_count: p,
-            avg_turns: 34.0 + (p as f64) * 2.0,
-            dead_ends_per_game: 1.0,
-            voids_per_game: 1.2,
-            sudden_death_rate: 0.015,
-            deadlock_or_timeout_rate: 0.0,
-            mean_power_fizzle_rate: 0.02,
-            skill_win_rate: Some(1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * 0.68),
-            negative_sting_turn_rate: Some(0.07),
-            dead_end_dodge_rate_per_100_turns: Some(0.0),
-            void_rate_when_goal_live_per_100_turns: Some(0.2),
-            scoring_turn_rate: Some(0.55),
-        })
-        .collect();
-    let base_rs = try_build_ruleset_from_axes(&base_axes).expect("base ruleset");
-    let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin sum ruleset");
-    let twin_min_rs = try_build_ruleset_from_axes(&twin_min_axes).expect("twin min ruleset");
-    for slices in [&populated_slices[..], &[][..]] {
-        let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, slices);
-        let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, slices);
-        let twin_min_poll = lablife_audience::predict_bgg_player_count_poll(&twin_min_rs, slices);
-        assert_eq!(base_poll.len(), 4);
-        for poll in [&twin_poll, &twin_min_poll] {
-            assert_eq!(poll.len(), 4);
-            for (got, want) in poll.iter().zip(base_poll.iter()) {
-                assert_eq!(got.p, want.p);
-                assert_eq!(got.min, want.min);
-                assert_eq!(got.wait_sec, want.wait_sec);
-                assert_eq!(got.best, want.best);
-                assert_eq!(got.rec, want.rec);
-                assert_eq!(got.not_rec, want.not_rec);
-                assert_eq!(got.verdict, want.verdict);
-            }
-        }
-    }
 }
 
 #[test]
@@ -974,7 +806,7 @@ fn coalition_social_46p_normalizes_over_supported_4p_and_5p_poll_rows() {
             },
         ],
     };
-    let rs = RulesetConfig::canonical();
+    let rs = RulesetSpec::canonical();
     let res = evaluate_single_permutation(
         &AudienceInput {
             permutation_id: "p-test",
@@ -1171,85 +1003,62 @@ fn cqr_model_validator_rejects_duplicate_tags_gbdt_corruptions_and_deep_spines()
 }
 
 #[test]
-fn resolve_effective_know_how_and_typed_ruleset_axes_helpers_match_canonical_contract() {
-    use lablife_audience::{
-        BoardKind, EffectiveKnowHow, SanctuarySlotKind, compute_feature_spec_hash_id,
-        resolve_effective_know_how,
-    };
-    use lablife_core::{AxisAssignment, MarketMode, TwoPlayerMode};
-
-    // Unified with lablife-lab/src/surrogate/keys.rs:42 (`""` when sanctuary_slot == "know-how")
-    assert_eq!(
-        resolve_effective_know_how("know-how", "").expect("kh sanctuary"),
-        ""
-    );
-    assert_eq!(
-        resolve_effective_know_how("deviance", "").expect("deviance default"),
-        "remove-and-draw"
-    );
-    assert_eq!(
-        resolve_effective_know_how("deviance", "remove-only").expect("deviance override"),
-        "remove-only"
-    );
-    assert_eq!(
-        resolve_effective_know_how("none", "").expect("none default"),
-        "remove-only"
-    );
-    assert_eq!(
-        resolve_effective_know_how("luck", "remove-and-draw").expect("luck override"),
-        "remove-and-draw"
-    );
+fn typed_ruleset_axes_helpers_match_canonical_v13_contract() {
+    use lablife_audience::{BoardKind, SanctuarySlotKind, compute_feature_spec_hash_id};
+    use lablife_core::{AxisAssignment, CharmMode, StealthMode};
 
     let mut axes = RulesetAxes::canonical_baseline();
     assert_eq!(axes.board_kind().expect("board"), BoardKind::Open);
-    assert_eq!(
-        axes.turn_order_kind().expect("turn order"),
-        TurnOrderMode::MoveThenPlay
-    );
-    assert_eq!(
-        axes.sanctuary_slot_kind().expect("sanctuary slot"),
-        SanctuarySlotKind::None
-    );
-    assert_eq!(axes.sanctuary_mode_kind().expect("sanctuary mode"), None);
-    assert_eq!(
-        axes.effective_know_how().expect("know-how"),
-        EffectiveKnowHow::RemoveOnly
-    );
-    assert_eq!(
-        axes.command_kind().expect("command"),
-        (CommandMode::Canonical, 5)
-    );
-    assert_eq!(axes.market_kind().expect("market"), MarketMode::BlindDeck);
-    assert_eq!(
-        axes.two_player_kind().expect("2p mode"),
-        TwoPlayerMode::Standard
-    );
-    assert!(axes.validate().is_ok());
-
-    axes.board = "pm9".into();
-    axes.sanctuary_slot = "know-how".into();
-    axes.sanctuary_mode = "self-or-perim".into();
-    axes.market_mode = "open-3".into();
-    axes.two_player_mode = "twin-explorers-sum".into();
-    assert_eq!(axes.board_kind().expect("board"), BoardKind::Playmat9);
     assert_eq!(
         axes.sanctuary_slot_kind().expect("sanctuary slot"),
         SanctuarySlotKind::KnowHow
     );
     assert_eq!(
-        axes.effective_know_how().expect("know-how"),
-        EffectiveKnowHow::Sanctuary
+        axes.sanctuary_mode_kind().expect("sanctuary mode"),
+        Some(SanctuaryScope::SelfOrPerimeter)
     );
-    assert_eq!(axes.market_kind().expect("market"), MarketMode::Open3);
+    assert_eq!(axes.luck_kind().expect("luck"), Some(LuckMode::Draw3Keep3));
     assert_eq!(
-        axes.two_player_kind().expect("2p mode"),
-        TwoPlayerMode::TwinExplorersSum
+        axes.philosophy_kind().expect("philosophy"),
+        Some(PhilosophyMode::DiscardBlindTop)
     );
+    assert_eq!(axes.command_kind().expect("command"), CommandMode::Hijack3);
+    assert_eq!(
+        axes.stealth_kind().expect("stealth"),
+        StealthMode::WhiteOnly
+    );
+    assert_eq!(axes.charm_kind().expect("charm"), CharmMode::FlipOnly);
+    assert!(axes.validate().is_ok());
+
+    axes.board = "pm18".into();
+    axes.sanctuary_slot = "philosophy".into();
+    axes.sanctuary_mode = "self-and-card".into();
+    axes.philosophy_mode = "sanctuary".into();
+    axes.stealth_mode = "local-teleport".into();
+    axes.charm_mode = "peek-and-swap".into();
+    assert_eq!(axes.board_kind().expect("board"), BoardKind::Playmat18);
+    assert_eq!(
+        axes.sanctuary_slot_kind().expect("sanctuary slot"),
+        SanctuarySlotKind::Philosophy
+    );
+    assert_eq!(axes.philosophy_kind().expect("phil"), None);
+    assert_eq!(
+        axes.stealth_kind().expect("stealth"),
+        StealthMode::LocalTeleport
+    );
+    assert_eq!(axes.charm_kind().expect("charm"), CharmMode::PeekAndSwap);
 
     let ckey = axes.semantic_config_key().expect("typed ConfigKey");
     let parsed = AxisAssignment::parse_config_key(&ckey).expect("round-trip ConfigKey");
-    assert_eq!(parsed.get(lablife_core::AxisId::Board), Some("pm9"));
-    assert_eq!(parsed.get(lablife_core::AxisId::Market), Some("open-3"));
+    assert_eq!(parsed.get(lablife_core::AxisId::Board), Some("pm18"));
+    assert_eq!(
+        parsed.get(lablife_core::AxisId::Philosophy),
+        Some("sanctuary")
+    );
+    assert_eq!(
+        parsed.get(lablife_core::AxisId::Stealth),
+        Some("local-teleport")
+    );
 
     let root = repo_root();
     let model = load_cqr_model_v3(&root.join("data/audience/bgg-cqr-runtime-model.json"))

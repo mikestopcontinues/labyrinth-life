@@ -4,22 +4,17 @@ pub(super) use super::board_powers_hand::{
 
 use super::placement::sort_coords_by_explorer_proximity;
 use super::powers::finish_after_power;
-use super::sanctuary::{apply_sanctuary_action, push_sanctuary_actions};
 use super::{
-    InhabitedCoords, get_inhabited_coords, get_modifiable_coords, is_coord_in_scope,
-    is_coord_perimeter_shielded, place_card_in_board, remove_card_from_board, update_max_board,
+    InhabitedCoords, get_inhabited_coords, get_modifiable_coords, is_coord_shielded,
+    place_card_in_board, remove_card_from_board, update_max_board,
 };
 use crate::graph::{
     BoardOverlay2, BoardOverlayEntry, card_outer_portal_mask, compute_neighbor_portal_mask,
-    get_candidate_placement_coords_unsorted, get_candidate_placement_coords_unsorted_excluding,
-    is_board_connectivity_valid, is_board_connectivity_valid_with_overlay2,
+    get_candidate_placement_coords_unsorted_excluding, is_board_connectivity_valid_with_overlay2,
     neighbor_outer_portal_mask, neighbor_outer_portal_mask_with_peer, rotate_portal_mask,
 };
 use crate::hex::ALL_EDGES;
-use crate::types::{
-    BoardMap, ConnectivityMode, DevianceMode, EngineError, GameAction, GameState, HexCoord,
-    PlayerState,
-};
+use crate::types::{EngineError, GameAction, GameState, HexCoord};
 
 #[inline]
 pub(super) fn is_valid_modifiable_target(
@@ -29,41 +24,26 @@ pub(super) fn is_valid_modifiable_target(
 ) -> bool {
     state.board.contains_key(&coord)
         && !inhabited.contains(coord)
-        && !is_coord_perimeter_shielded(state, coord)
-        && is_coord_in_scope(state, coord, state.ruleset.board_modify_scope, inhabited)
-}
-
-#[inline]
-pub(super) fn board_valid(state: &GameState, board: &BoardMap, touched: &[HexCoord]) -> bool {
-    is_board_connectivity_valid(
-        board,
-        &state.cards,
-        touched,
-        state.ruleset.connectivity_mode,
-        state.ruleset.effective_playmat_spec(),
-    )
+        && !is_coord_shielded(state, coord)
 }
 
 #[inline]
 pub(super) fn board_valid_overlay(
     state: &GameState,
-    board: &BoardMap,
     touched: &[HexCoord],
     overlay: BoardOverlay2,
 ) -> bool {
     is_board_connectivity_valid_with_overlay2(
-        board,
+        &state.board,
         &state.cards,
         touched,
-        state.ruleset.connectivity_mode,
-        state.ruleset.effective_playmat_spec(),
+        state.effective_playmat_spec(),
         overlay,
     )
 }
 
 pub(super) fn push_logic_actions(state: &GameState, actions: &mut Vec<GameAction>, limit: usize) {
-    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
-    let playmat_radius = state.ruleset.effective_playmat_spec();
+    let playmat_radius = state.effective_playmat_spec();
     let mut modifiable = get_modifiable_coords(state);
     sort_coords_by_explorer_proximity(state, &mut modifiable);
     for coord in modifiable {
@@ -77,20 +57,7 @@ pub(super) fn push_logic_actions(state: &GameState, actions: &mut Vec<GameAction
             if rotation == placed.rotation {
                 continue;
             }
-            let pre_ok = (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0;
-            let valid = if !pre_ok {
-                false
-            } else if touched_only {
-                true
-            } else {
-                board_valid_overlay(
-                    state,
-                    &state.board,
-                    &[coord],
-                    BoardOverlay2::single_placed(coord, placed.card_id, rotation),
-                )
-            };
-            if valid {
+            if (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0 {
                 actions.push(GameAction::PowerLogic { coord, rotation });
                 if actions.len() >= limit {
                     return;
@@ -121,7 +88,6 @@ pub(super) fn apply_logic(
     }
     if !board_valid_overlay(
         state,
-        &state.board,
         &[coord],
         BoardOverlay2::single_placed(coord, card_id, rotation),
     ) {
@@ -135,8 +101,7 @@ pub(super) fn apply_logic(
 }
 
 pub(super) fn push_brawn_actions(state: &GameState, actions: &mut Vec<GameAction>, limit: usize) {
-    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
-    let playmat_radius = state.ruleset.effective_playmat_spec();
+    let playmat_radius = state.effective_playmat_spec();
     let effective_radius = state.ruleset.effective_board_radius();
     let mut uninhabited = get_modifiable_coords(state);
     sort_coords_by_explorer_proximity(state, &mut uninhabited);
@@ -145,27 +110,15 @@ pub(super) fn push_brawn_actions(state: &GameState, actions: &mut Vec<GameAction
         let Some(from_placed) = state.board.get(&from) else {
             continue;
         };
-        let has_under = from_placed.has_under_stack();
         let removed_id = from_placed.card_id;
-        let under_board = if has_under {
-            let mut without = state.board.clone();
-            remove_card_from_board(&mut without, from);
-            Some(without)
-        } else {
-            None
-        };
-        let (mut coords, is_sky) = if let Some(ref without) = under_board {
-            get_candidate_placement_coords_unsorted(without, inhabited.as_slice(), effective_radius)
-        } else {
-            get_candidate_placement_coords_unsorted_excluding(
-                &state.board,
-                inhabited.as_slice(),
-                Some(from),
-                effective_radius,
-            )
-        };
+        let (mut coords, is_sky) = get_candidate_placement_coords_unsorted_excluding(
+            &state.board,
+            inhabited.as_slice(),
+            Some(from),
+            effective_radius,
+        );
         if is_sky {
-            coords.retain(|&c| !is_coord_perimeter_shielded(state, c));
+            coords.retain(|&c| !is_coord_shielded(state, c));
         }
         sort_coords_by_explorer_proximity(state, &mut coords);
         let local_mask = card_outer_portal_mask(&state.cards, removed_id);
@@ -173,49 +126,15 @@ pub(super) fn push_brawn_actions(state: &GameState, actions: &mut Vec<GameAction
             if to == from {
                 continue;
             }
-            let nbr_mask = if touched_only && !has_under {
-                neighbor_outer_portal_mask(
-                    &state.board,
-                    &state.cards,
-                    to,
-                    Some(from),
-                    playmat_radius,
-                )
-            } else {
-                0
-            };
-            let touched_buf = [from, to];
+            let nbr_mask = neighbor_outer_portal_mask(
+                &state.board,
+                &state.cards,
+                to,
+                Some(from),
+                playmat_radius,
+            );
             for rotation in ALL_EDGES {
-                let valid = if touched_only && !has_under {
-                    (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0
-                } else if let Some(ref without) = under_board {
-                    let touched: &[HexCoord] = if without.contains_key(&from) {
-                        &touched_buf
-                    } else {
-                        &touched_buf[1..2]
-                    };
-                    board_valid_overlay(
-                        state,
-                        without,
-                        touched,
-                        BoardOverlay2::single_placed(to, removed_id, rotation),
-                    )
-                } else {
-                    board_valid_overlay(
-                        state,
-                        &state.board,
-                        &touched_buf,
-                        BoardOverlay2::Two(
-                            BoardOverlayEntry::Removed { coord: from },
-                            BoardOverlayEntry::Placed {
-                                coord: to,
-                                card_id: removed_id,
-                                rotation,
-                            },
-                        ),
-                    )
-                };
-                if valid {
+                if (rotate_portal_mask(local_mask, rotation) & nbr_mask) != 0 {
                     actions.push(GameAction::PowerBrawn { from, to, rotation });
                     if actions.len() >= limit {
                         return;
@@ -244,82 +163,33 @@ pub(super) fn apply_brawn(
     let Some(from_placed) = state.board.get(&from) else {
         return Err(EngineError::IllegalTarget("missing brawn card"));
     };
-    let has_under = from_placed.has_under_stack();
     let removed_id = from_placed.card_id;
     let effective_radius = state.ruleset.effective_board_radius();
-    let disc = if has_under {
-        let mut without = state.board.clone();
-        let Some(popped_id) = remove_card_from_board(&mut without, from) else {
-            return Err(EngineError::IllegalTarget("missing brawn card"));
-        };
-        let (coords, is_sky) = get_candidate_placement_coords_unsorted(
-            &without,
-            inhabited.as_slice(),
-            effective_radius,
-        );
-        if !coords.contains(&to) || (is_sky && is_coord_perimeter_shielded(state, to)) {
-            return Err(EngineError::IllegalPlacement("invalid brawn destination"));
-        }
-        let touched_buf = [from, to];
-        let touched: &[HexCoord] = if without.contains_key(&from) {
-            &touched_buf
-        } else {
-            &touched_buf[1..2]
-        };
-        if !board_valid_overlay(
-            state,
-            &without,
-            touched,
-            BoardOverlay2::single_placed(to, popped_id, rotation),
-        ) {
-            return Err(EngineError::IllegalPlacement("brawn breaks connectivity"));
-        }
-        let d = place_card_in_board(
-            &mut without,
-            popped_id,
-            to,
-            rotation,
-            is_sky,
-            state.ruleset.placement_overflow_mode,
-        );
-        state.board = without;
-        d
-    } else {
-        let (coords, is_sky) = get_candidate_placement_coords_unsorted_excluding(
-            &state.board,
-            inhabited.as_slice(),
-            Some(from),
-            effective_radius,
-        );
-        if !coords.contains(&to) || (is_sky && is_coord_perimeter_shielded(state, to)) {
-            return Err(EngineError::IllegalPlacement("invalid brawn destination"));
-        }
-        if !board_valid_overlay(
-            state,
-            &state.board,
-            &[from, to],
-            BoardOverlay2::Two(
-                BoardOverlayEntry::Removed { coord: from },
-                BoardOverlayEntry::Placed {
-                    coord: to,
-                    card_id: removed_id,
-                    rotation,
-                },
-            ),
-        ) {
-            return Err(EngineError::IllegalPlacement("brawn breaks connectivity"));
-        }
-        remove_card_from_board(&mut state.board, from);
-        place_card_in_board(
-            &mut state.board,
-            removed_id,
-            to,
-            rotation,
-            is_sky,
-            state.ruleset.placement_overflow_mode,
-        )
-    };
-    if let Some(d) = disc {
+    let (coords, is_sky) = get_candidate_placement_coords_unsorted_excluding(
+        &state.board,
+        inhabited.as_slice(),
+        Some(from),
+        effective_radius,
+    );
+    if !coords.contains(&to) || (is_sky && is_coord_shielded(state, to)) {
+        return Err(EngineError::IllegalPlacement("invalid brawn destination"));
+    }
+    if !board_valid_overlay(
+        state,
+        &[from, to],
+        BoardOverlay2::Two(
+            BoardOverlayEntry::Removed { coord: from },
+            BoardOverlayEntry::Placed {
+                coord: to,
+                card_id: removed_id,
+                rotation,
+            },
+        ),
+    ) {
+        return Err(EngineError::IllegalPlacement("brawn breaks connectivity"));
+    }
+    remove_card_from_board(&mut state.board, from);
+    if let Some(d) = place_card_in_board(&mut state.board, removed_id, to, rotation, is_sky) {
         state.discard_pile.push(d);
     }
     update_max_board(state);
@@ -329,16 +199,10 @@ pub(super) fn apply_brawn(
 
 pub(super) fn push_deviance_actions(
     state: &GameState,
-    active: &PlayerState,
     actions: &mut Vec<GameAction>,
     limit: usize,
 ) {
-    if state.ruleset.deviance_mode == DevianceMode::Sanctuary {
-        push_sanctuary_actions(state, active.explorer.is_some(), actions, limit);
-        return;
-    }
-    let touched_only = state.ruleset.connectivity_mode == ConnectivityMode::TouchedOnly;
-    let playmat_radius = state.ruleset.effective_playmat_spec();
+    let playmat_radius = state.effective_playmat_spec();
     let mut uninhabited = get_modifiable_coords(state);
     sort_coords_by_explorer_proximity(state, &mut uninhabited);
     for (i, &ca) in uninhabited.iter().enumerate() {
@@ -379,30 +243,7 @@ pub(super) fn push_deviance_actions(
                             || links_b[..len_b]
                                 .iter()
                                 .any(|&(eb, ta)| ((mb >> eb) & 1) != 0 && ((ma >> ta) & 1) != 0));
-                    let valid = if !pre_ok {
-                        false
-                    } else if touched_only {
-                        true
-                    } else {
-                        board_valid_overlay(
-                            state,
-                            &state.board,
-                            &[ca, cb],
-                            BoardOverlay2::Two(
-                                BoardOverlayEntry::Placed {
-                                    coord: ca,
-                                    card_id: pb.card_id,
-                                    rotation: rot_a,
-                                },
-                                BoardOverlayEntry::Placed {
-                                    coord: cb,
-                                    card_id: pa.card_id,
-                                    rotation: rot_b,
-                                },
-                            ),
-                        )
-                    };
-                    if valid {
+                    if pre_ok {
                         actions.push(GameAction::PowerDeviance {
                             coord_a: ca,
                             coord_b: cb,
@@ -421,13 +262,9 @@ pub(super) fn push_deviance_actions(
 
 pub(super) fn apply_deviance(
     state: &mut GameState,
-    a_idx: usize,
     is_greed_bonus: bool,
     action: GameAction,
 ) -> Result<(), EngineError> {
-    if state.ruleset.deviance_mode == DevianceMode::Sanctuary {
-        return apply_sanctuary_action(state, a_idx, is_greed_bonus, action);
-    }
     let GameAction::PowerDeviance {
         coord_a,
         coord_b,
@@ -455,7 +292,6 @@ pub(super) fn apply_deviance(
     };
     if !board_valid_overlay(
         state,
-        &state.board,
         &[coord_a, coord_b],
         BoardOverlay2::Two(
             BoardOverlayEntry::Placed {

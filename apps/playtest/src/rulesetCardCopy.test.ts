@@ -9,94 +9,154 @@ import {
 } from './rulesetCardCopy';
 
 describe('rulesetCardCopy', () => {
-  it('returns empty card-face overrides for canonical ruleset', () => {
+  it('maps Canonical v13 Know-How->Sanctuary (self-or-perim), Luck D3K3, and Hijack-3 Command', () => {
     const overrides = getCardFacePowerOverrides(CANONICAL_RULESET);
-    expect(overrides.titleOverrides).toEqual({});
-    expect(overrides.blurbOverrides).toEqual({});
-    expect(getPowerPillLabel('deviance', CANONICAL_RULESET)).toBeUndefined();
-    expect(getPowerPillLabel('know-how', CANONICAL_RULESET)).toBeUndefined();
-  });
-
-  it('maps v8 Kit 1 (Double-Crown) Deviance->Sanctuary and Luck D3K3', () => {
-    const kit1 = RULESET_PRESETS.find((r) => r.id === 'v8-kit1-double-crown')!;
-    const overrides = getCardFacePowerOverrides(kit1);
-
-    expect(overrides.titleOverrides).toEqual({ deviance: 'SANCTUARY' });
-    expect(overrides.blurbOverrides).toEqual({
-      deviance: 'shield ring + foes',
-      luck: 'draw 3, keep 3',
-    });
-    expect(getPowerPillLabel('deviance', kit1)).toBe('SANCTUARY');
-    expect(getPowerPillLabel('know-how', kit1)).toBeUndefined();
-    expect(getActivePowerCopy('deviance', kit1).label).toBe('DEVIANCE → SANCTUARY');
-  });
-
-  it('maps v8 Kit 2 (Simpler Ring) perimeter-only Sanctuary', () => {
-    const kit2 = RULESET_PRESETS.find((r) => r.id === 'v8-kit2-simpler-ring')!;
-    const overrides = getCardFacePowerOverrides(kit2);
-
-    expect(overrides.titleOverrides).toEqual({ deviance: 'SANCTUARY' });
-    expect(overrides.blurbOverrides.deviance).toBe('shield 7-card ring');
-    expect(overrides.blurbOverrides.luck).toBe('draw 3, keep 3');
-  });
-
-  it('maps v8 Kit 3 (Max BGG Open) Know-How->Sanctuary while leaving Deviance printed', () => {
-    const kit3 = RULESET_PRESETS.find((r) => r.id === 'v8-kit3-max-bgg-open')!;
-    const overrides = getCardFacePowerOverrides(kit3);
-
     expect(overrides.titleOverrides).toEqual({ 'know-how': 'SANCTUARY' });
-    expect(overrides.blurbOverrides['know-how']).toBe('shield self + ring');
-    expect(overrides.blurbOverrides.deviance).toBeUndefined();
-    expect(getPowerPillLabel('know-how', kit3)).toBe('SANCTUARY');
-    expect(getPowerPillLabel('deviance', kit3)).toBeUndefined();
-    expect(getActivePowerCopy('know-how', kit3).label).toBe('KNOW-HOW → SANCTUARY');
-  });
-
-  it('maps v8 Kit 4 (1-Edit Purist) with printed Luck and Deviance->Sanctuary', () => {
-    const kit4 = RULESET_PRESETS.find((r) => r.id === 'v8-kit4-purist-1edit')!;
-    const overrides = getCardFacePowerOverrides(kit4);
-
-    expect(overrides.titleOverrides).toEqual({ deviance: 'SANCTUARY' });
-    expect(overrides.blurbOverrides.luck).toBeUndefined();
-    expect(overrides.blurbOverrides.deviance).toBe('shield ring + foes');
-  });
-
-  it('maps custom ruleset tweaks (remove-and-draw, draw2-keep3, positional command)', () => {
-    const custom = createRuleset({
-      knowHowMode: 'remove-and-draw',
-      luckMode: 'draw2-keep3',
-      commandMode: 'positional-only',
-    });
-    const overrides = getCardFacePowerOverrides(custom);
-
-    expect(overrides.titleOverrides).toEqual({});
     expect(overrides.blurbOverrides).toEqual({
-      'know-how': 'remove & draw 1',
-      luck: 'draw 2, keep 3',
-      command: 'move other (safe)',
+      'know-how': 'shield self or ring',
+      luck: 'draw 3, keep 3',
+      command: 'hijack 3 (you score)',
     });
-    expect(getActivePowerCopy('command', custom).blurb).toContain('no hazard penalties');
+    expect(isSanctuarySlot('know-how', CANONICAL_RULESET)).toBe(true);
+    expect(isSanctuarySlot('luck', CANONICAL_RULESET)).toBe(false);
+    expect(isSanctuarySlot('philosophy', CANONICAL_RULESET)).toBe(false);
+    expect(getPowerPillLabel('know-how', CANONICAL_RULESET)).toBe('SANCTUARY');
+    expect(getPowerPillLabel('luck', CANONICAL_RULESET)).toBeUndefined();
+    expect(getActivePowerCopy('know-how', CANONICAL_RULESET).label).toBe('KNOW-HOW → SANCTUARY');
   });
 
-  it('handles luckMode === sanctuary uniformly across copy, card face, and pill helpers', () => {
-    const luckSanc = createRuleset({
-      devianceMode: 'swap-cards',
-      knowHowMode: 'remove-only',
-      luckMode: 'sanctuary',
-      sanctuaryMode: 'perimeter-and-inhabitants',
+  it('covers all 5 Sanctuary scopes across know-how, luck, and philosophy slots plus defense.slot === none', () => {
+    const noneDefense = createRuleset({
+      defense: { slot: 'none', luck: 'replace-hand', philosophy: 'discard-blind-top' },
+    });
+    expect(isSanctuarySlot('know-how', noneDefense)).toBe(false);
+    expect(getCardFacePowerOverrides(noneDefense).titleOverrides).toEqual({});
+    expect(getActivePowerCopy('luck', noneDefense).blurb).toBe('Replace hand (draw 3)');
+    expect(getActivePowerCopy('philosophy', noneDefense).blurb).toBe('Discard Goal, draw top card');
+    expect(getActivePowerCopy('philosophy', noneDefense).description).toContain(
+      'blind replacement',
+    );
+
+    const cases = [
+      {
+        slot: 'know-how' as const,
+        sanctuary: 'self-or-perim' as const,
+        blurb: 'shield self or ring',
+      },
+      {
+        slot: 'know-how' as const,
+        sanctuary: 'self-and-perim' as const,
+        blurb: 'shield self + ring',
+      },
+      { slot: 'luck' as const, sanctuary: 'card-only' as const, blurb: 'shield 1 card' },
+      { slot: 'luck' as const, sanctuary: 'self-or-card' as const, blurb: 'shield self or card' },
+      {
+        slot: 'philosophy' as const,
+        sanctuary: 'self-and-card' as const,
+        blurb: 'shield self + card',
+      },
+    ];
+    for (const c of cases) {
+      const rs =
+        c.slot === 'know-how'
+          ? createRuleset({
+              defense: {
+                slot: 'know-how',
+                sanctuary: c.sanctuary,
+                luck: 'draw2-keep3',
+                philosophy: 'discard-draw2-pick1',
+              },
+            })
+          : c.slot === 'luck'
+            ? createRuleset({
+                defense: {
+                  slot: 'luck',
+                  sanctuary: c.sanctuary,
+                  philosophy: 'discard-draw1-hand',
+                },
+              })
+            : createRuleset({
+                defense: {
+                  slot: 'philosophy',
+                  sanctuary: c.sanctuary,
+                  luck: 'draw3-keep3',
+                },
+              });
+      expect(isSanctuarySlot(c.slot, rs)).toBe(true);
+      expect(getPowerPillLabel(c.slot, rs)).toBe('SANCTUARY');
+      const overrides = getCardFacePowerOverrides(rs);
+      expect(overrides.titleOverrides[c.slot]).toBe('SANCTUARY');
+      expect(overrides.blurbOverrides[c.slot]).toBe(c.blurb);
+      expect(getActivePowerCopy(c.slot, rs).label).toContain('SANCTUARY');
+    }
+  });
+
+  it('maps Luck, Philosophy, Command, Charm, and Stealth v13 modes accurately', () => {
+    const custom = createRuleset({
+      defense: {
+        slot: 'none',
+        luck: 'draw2-keep3',
+        philosophy: 'keep-goal-hand',
+      },
+      command: 'canon3',
+      charm: 'peek-and-swap',
+      stealth: 'local-teleport',
+    });
+    expect(getCardFacePowerOverrides(custom).blurbOverrides).toEqual({
+      luck: 'draw 2, keep 3',
+      philosophy: 'keep goal, swap',
+      command: 'move other 3',
+      charm: 'peek & swap 1',
+      stealth: 'local teleport',
+    });
+    expect(getActivePowerCopy('luck', custom).blurb).toBe('Draw 2, keep 3');
+    expect(getActivePowerCopy('philosophy', custom).blurb).toContain('Keep old Goal');
+    expect(getActivePowerCopy('command', custom).blurb).toContain('3 steps');
+    expect(getActivePowerCopy('charm', custom).blurb).toContain('swap 1');
+    expect(getActivePowerCopy('stealth', custom).blurb).toContain('adjacent card');
+
+    const alt = createRuleset({
+      defense: {
+        slot: 'none',
+        luck: 'draw3-keep3',
+        philosophy: 'discard-draw2-pick1',
+      },
+      command: 'canon5',
+      charm: 'flip-and-peek',
+      stealth: 'white-or-same-card',
+    });
+    expect(getActivePowerCopy('luck', alt).blurb).toBe('Draw 3, keep 3');
+    expect(getActivePowerCopy('philosophy', alt).blurb).toContain('draw 2 pick 1');
+    expect(getActivePowerCopy('command', alt).blurb).toContain('5 steps');
+    expect(getActivePowerCopy('charm', alt).blurb).toContain('peek hand');
+    expect(getActivePowerCopy('stealth', alt).blurb).toContain('whitespace');
+    expect(getCardFacePowerOverrides(alt).blurbOverrides).toMatchObject({
+      philosophy: 'draw 2, pick 1',
+      charm: 'flip & peek hand',
+      stealth: 'gap or same card',
     });
 
-    expect(isSanctuarySlot('luck', luckSanc)).toBe(true);
-    expect(isSanctuarySlot('deviance', luckSanc)).toBe(false);
-    expect(isSanctuarySlot('know-how', luckSanc)).toBe(false);
+    const third = createRuleset({
+      defense: {
+        slot: 'none',
+        luck: 'replace-hand',
+        philosophy: 'discard-draw1-hand',
+      },
+      charm: 'flip-only',
+      stealth: 'same-card-only',
+    });
+    expect(getActivePowerCopy('philosophy', third).blurb).toContain('draw 1');
+    expect(getActivePowerCopy('charm', third).label).toBe('CHARM');
+    expect(getActivePowerCopy('stealth', third).blurb).toContain('current card');
+    expect(getCardFacePowerOverrides(third).blurbOverrides).toMatchObject({
+      philosophy: 'draw 1, pick hand',
+      stealth: 'same-card jump',
+    });
 
-    expect(getPowerPillLabel('luck', luckSanc)).toBe('SANCTUARY');
-    expect(getActivePowerCopy('luck', luckSanc).label).toBe('LUCK → SANCTUARY');
-    expect(getActivePowerCopy('luck', luckSanc).blurb).toContain('7-card ring');
-
-    const overrides = getCardFacePowerOverrides(luckSanc);
-    expect(overrides.titleOverrides).toEqual({ luck: 'SANCTUARY' });
-    expect(overrides.blurbOverrides).toEqual({ luck: 'shield ring + foes' });
+    const baseStealth = createRuleset({ stealth: 'white-only' });
+    expect(getActivePowerCopy('stealth', baseStealth).label).toBe('STEALTH');
+    expect(getActivePowerCopy('brawn', baseStealth).label).toBe('BRAWN');
+    expect(RULESET_PRESETS.find((r) => r.id === 'v13-single-card-sanctuary')).toBeDefined();
   });
 
   it('prefers rolePrintName over roleName when rendering Role Hexagon text', () => {
@@ -107,53 +167,5 @@ describe('rulesetCardCopy', () => {
       }),
     ).toBe('midnight\ncartographer');
     expect(getCardRolePrintText({ roleName: 'quiet archivist' })).toBe('quiet archivist');
-  });
-
-  it('covers remaining Sanctuary, Luck, Know-How, and Command active copy & card override branches', () => {
-    const selfOnlySanc = createRuleset({
-      devianceMode: 'sanctuary',
-      sanctuaryMode: 'self-only',
-      luckMode: 'draw3-keep3',
-      commandMode: 'hijack-score',
-      commandSteps: 4,
-    });
-    expect(getActivePowerCopy('deviance', selfOnlySanc).blurb).toContain('shield self');
-    expect(getActivePowerCopy('luck', selfOnlySanc).blurb).toContain('Draw 3');
-    expect(getActivePowerCopy('command', selfOnlySanc).blurb).toContain('YOU score');
-    expect(getCardFacePowerOverrides(selfOnlySanc).blurbOverrides).toMatchObject({
-      deviance: 'shield self',
-      luck: 'draw 3, keep 3',
-      command: 'hijack 4 (you score)',
-    });
-
-    const topDeckAndCustomSteps = createRuleset({
-      devianceMode: 'sanctuary',
-      sanctuaryMode: 'self-or-perimeter',
-      knowHowMode: 'remove-and-draw',
-      luckMode: 'top-deck-power',
-      commandMode: 'canonical',
-      commandSteps: 3,
-    });
-    expect(getActivePowerCopy('deviance', topDeckAndCustomSteps).blurb).toContain('OR ring');
-    expect(getActivePowerCopy('know-how', topDeckAndCustomSteps).blurb).toContain('Remove card');
-    expect(getActivePowerCopy('luck', topDeckAndCustomSteps).blurb).toContain('Flip top card');
-    expect(getCardFacePowerOverrides(topDeckAndCustomSteps).blurbOverrides).toMatchObject({
-      deviance: 'shield self or ring',
-      'know-how': 'remove & draw 1',
-      luck: 'flip top card power',
-      command: 'move other 3',
-    });
-
-    const draw2AndCustomLuckDraw = createRuleset({
-      luckMode: 'draw2-keep3',
-    });
-    expect(getActivePowerCopy('luck', draw2AndCustomLuckDraw).blurb).toContain('Draw 2');
-
-    const customLuckDrawCount = createRuleset({
-      luckMode: 'discard-and-draw',
-      luckDrawCount: 4,
-    });
-    expect(getCardFacePowerOverrides(customLuckDrawCount).blurbOverrides.luck).toBe('draw 4 new');
-    expect(getActivePowerCopy('brawn', customLuckDrawCount).label).toBe('BRAWN');
   });
 });

@@ -1,17 +1,13 @@
 #![allow(clippy::needless_range_loop)]
 
-use crate::encoder::{
-    ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH_ID, RULE_DIM, STATE_DIM, V6_ACTION_DIM, V11_ACTION_DIM,
-};
+use crate::encoder::{ACTION_DIM, MAX_PLAYERS, MP_ENCODER_HASH_ID, RULE_DIM, STATE_DIM};
 use crate::error::AiError;
 use crate::fast_net::{
     ACTION_HIDDEN_DIM, BinaryCursor, FastActionSetBlock, FastLayerNorm, FastLinear, FastNet,
     FastResBlock, HIDDEN_DIM, LLNN_MAGIC, LlnnHeader, MP_MODEL_DIMS, ModelDims, ModelFamily,
-    NUM_RES_BLOCKS, RULE_HIDDEN_DIM,
+    RULE_HIDDEN_DIM,
 };
 use lablife_nn::NnError;
-
-const LAZ4_MAGIC: &[u8; 4] = b"LAZ4";
 
 impl FastNet {
     /// Exhaustively validates that every parameter tensor in `FastNet` is finite (and `f16`-safe
@@ -62,37 +58,9 @@ impl FastNet {
         self.action_set.write_bytes_f16(buf);
     }
 
-    fn read_layers(
-        cursor: &mut BinaryCursor<'_>,
-        n_blocks: usize,
-        a_dim: usize,
-    ) -> Result<Self, AiError> {
-        let mut rule_fc = FastLinear::read_bytes_f16(cursor)?;
-        let mut in_fc = FastLinear::read_bytes_f16(cursor)?;
-        if a_dim < ACTION_DIM {
-            // Zero stale weights on newly activated v12 FiLM & state-block columns so v11 -> v12
-            // warm-start is mathematically zero-shift across rule_fc, in_fc, and act_fc1!
-            const V12_RECLAIMED_RULE_COLS: [usize; 10] = [17, 19, 20, 22, 23, 38, 40, 42, 47, 63];
-            for r in 0..rule_fc.out_dim {
-                let row = r * rule_fc.in_dim;
-                for &c in &V12_RECLAIMED_RULE_COLS {
-                    if c < rule_fc.in_dim {
-                        rule_fc.w_t[row + c] = 0.0;
-                    }
-                }
-            }
-            for r in 0..in_fc.out_dim {
-                let row = r * in_fc.in_dim;
-                for &c in &V12_RECLAIMED_RULE_COLS {
-                    if c < in_fc.in_dim {
-                        in_fc.w_t[row + c] = 0.0;
-                    }
-                }
-                for c in 232..288.min(in_fc.in_dim) {
-                    in_fc.w_t[row + c] = 0.0;
-                }
-            }
-        }
+    fn read_layers(cursor: &mut BinaryCursor<'_>, n_blocks: usize) -> Result<Self, AiError> {
+        let rule_fc = FastLinear::read_bytes_f16(cursor)?;
+        let in_fc = FastLinear::read_bytes_f16(cursor)?;
         let in_ln = FastLayerNorm::read_bytes(cursor)?;
         let mut res_blocks = Vec::with_capacity(n_blocks);
         for _ in 0..n_blocks {
@@ -102,12 +70,7 @@ impl FastNet {
         let val_fc1 = FastLinear::read_bytes_f16(cursor)?;
         let val_fc2 = FastLinear::read_bytes_f16(cursor)?;
         let state_to_act = FastLinear::read_bytes_f16(cursor)?;
-        let act_fc1_raw = FastLinear::read_bytes_f16(cursor)?;
-        let act_fc1 = if a_dim < ACTION_DIM {
-            act_fc1_raw.widen_inputs(ACTION_DIM, |c| c)
-        } else {
-            act_fc1_raw
-        };
+        let act_fc1 = FastLinear::read_bytes_f16(cursor)?;
         let net = Self {
             rule_fc,
             in_fc,
@@ -148,9 +111,8 @@ impl FastNet {
         Ok(())
     }
 
-    /// Loads canonical `LLNN` weights (strictly validating `ModelFamily::MpAz`, dims, and
-    /// `MP_ENCODER_HASH`) or existing `LAZ4` checkpoints (`v9`/`v10`/`v11`), widening `act_fc1`
-    /// cleanly when upgrading action feature dimensions.
+    /// Loads canonical `v13` `LLNN` weights (strictly validating `ModelFamily::MpAz`, dims, and
+    /// `MP_ENCODER_HASH`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, AiError> {
         let mut cursor = BinaryCursor::new(bytes);
         let magic = cursor.peek_bytes::<4>()?;
@@ -159,38 +121,10 @@ impl FastNet {
             hdr.validate_with_action_dims(
                 ModelFamily::MpAz,
                 MP_MODEL_DIMS,
-                &[V6_ACTION_DIM, V11_ACTION_DIM],
+                &[],
                 MP_ENCODER_HASH_ID.as_u64(),
             )?;
-            return Self::read_layers(&mut cursor, hdr.dims.num_blocks, hdr.dims.action_dim);
-        }
-        if &magic == LAZ4_MAGIC {
-            let _ = cursor.read_bytes::<4>()?;
-            let r_dim = cursor.read_u32()? as usize;
-            let s_dim = cursor.read_u32()? as usize;
-            let a_dim = cursor.read_u32()? as usize;
-            let h_dim = cursor.read_u32()? as usize;
-            let rh_dim = cursor.read_u32()? as usize;
-            let ah_dim = cursor.read_u32()? as usize;
-            let n_blocks = cursor.read_u32()? as usize;
-            if r_dim != RULE_DIM
-                || s_dim != STATE_DIM
-                || (a_dim != ACTION_DIM && a_dim != V11_ACTION_DIM && a_dim != V6_ACTION_DIM)
-                || h_dim != HIDDEN_DIM
-                || rh_dim != RULE_HIDDEN_DIM
-                || ah_dim != ACTION_HIDDEN_DIM
-                || n_blocks != NUM_RES_BLOCKS
-            {
-                return Err(AiError::Laz4DimensionMismatch {
-                    found: format!(
-                        "({r_dim},{s_dim},{a_dim},{h_dim},{rh_dim},{ah_dim},{n_blocks})"
-                    ),
-                    expected: format!(
-                        "({RULE_DIM},{STATE_DIM},{ACTION_DIM}|{V11_ACTION_DIM}|{V6_ACTION_DIM},{HIDDEN_DIM},{RULE_HIDDEN_DIM},{ACTION_HIDDEN_DIM},{NUM_RES_BLOCKS})"
-                    ),
-                });
-            }
-            return Self::read_layers(&mut cursor, n_blocks, a_dim);
+            return Self::read_layers(&mut cursor, hdr.dims.num_blocks);
         }
         Err(AiError::InvalidWeightsHeader { got: magic })
     }
@@ -248,7 +182,7 @@ mod tests {
 
     #[test]
     fn fast_net_validate_finite_and_reexports_work() {
-        assert_eq!(MP_ENCODER_HASH_ID, EncoderHash::new(0xdadb_4720_b656_310e));
+        assert_eq!(MP_ENCODER_HASH_ID, EncoderHash::new(0x419b_39eb_ac5b_8c57));
         assert_eq!(MP_ENCODER_HASH, MP_ENCODER_HASH_ID.as_u64());
 
         let mut net = FastNet::deterministic_random(99);

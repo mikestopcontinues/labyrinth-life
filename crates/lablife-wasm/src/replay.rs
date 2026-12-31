@@ -1,11 +1,11 @@
 use crate::error::{WasmError, WasmResult};
-use crate::wire::{WireGameAction, WireRulesetConfig};
+use crate::wire::WireGameAction;
 use lablife_core::{GameReplay, MAX_REPLAY_BYTES, ReplayValidationError, RulesetSpec, Seed};
 use lablife_rules::types::GameAction;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-/// Playtest wire-format replay payload (`WireRulesetConfig` + `WireGameAction[]`).
+/// Playtest wire-format replay payload (`RulesetSpec` v4 + `WireGameAction[]`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireGameReplay {
@@ -13,7 +13,7 @@ pub struct WireGameReplay {
     pub seed: Seed,
     pub player_count: u8,
     pub target_points: i16,
-    pub ruleset: WireRulesetConfig,
+    pub ruleset: RulesetSpec,
     pub actions: Vec<WireGameAction>,
 }
 
@@ -30,7 +30,6 @@ pub fn wire_replay_to_canonical_json(raw_json: &str) -> WasmResult<String> {
     }
     let wire: WireGameReplay = serde_json::from_str(raw_json).map_err(WasmError::WireReplayJson)?;
     let seed = Seed::new(wire.seed.into_inner()).map_err(WasmError::Seed)?;
-    let spec = RulesetSpec::try_from_config(&wire.ruleset.to_core())?;
     let mut actions = Vec::with_capacity(wire.actions.len());
     for (idx, wa) in wire.actions.iter().enumerate() {
         let act = wa
@@ -43,7 +42,7 @@ pub fn wire_replay_to_canonical_json(raw_json: &str) -> WasmResult<String> {
         seed,
         player_count: wire.player_count,
         target_points: wire.target_points,
-        ruleset: spec,
+        ruleset: wire.ruleset,
         actions,
     };
     replay.validate()?;

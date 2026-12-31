@@ -7,9 +7,9 @@ use lablife_ai::encoder::{
 use lablife_ai::fast_net::{ModelFamily, ReplayShardHeader};
 use lablife_rules::engine::create_game;
 use lablife_rules::types::{
-    ChaptersMode, CommandMode, CreativityMode, DevianceMode, FaithMode, FreshHexMode, GoalSwapMode,
-    KnowHowMode, LuckMode, MarketMode, OverdriveMode, PlaymatRimMode, RulesetConfig, RulesetSpec,
-    SanctuaryMode, SideHustleMode, TurnOrderMode, TwoPlayerMode, VoidBehavior,
+    BoardTopology, ChaptersMode, CharmMode, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode,
+    HazardMoveMode, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope, SideHustleMode,
+    StealthMode,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -49,97 +49,113 @@ fn make_sample(tag: f32, player_count: usize, k: usize) -> TrainingSample {
 }
 
 #[test]
-fn v12_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
+fn v13_selfplay_manifold_is_balanced_across_all_14_axes_and_boards() {
     let mut board_open = 0usize;
     let mut board_pm18 = 0usize;
-    let mut board_pm9 = 0usize;
-    let mut incoherent_hits = 0usize;
-    let mut market_open_hits = 0usize;
-    let mut chapters_hits = 0usize;
-    let mut luck_sanc_hits = 0usize;
-    let mut side_hustle_hits = 0usize;
-    let mut mid_stride_hits = 0usize;
-    let mut last_lap_hits = 0usize;
-    let mut twin_hits = 0usize;
-    let mut creativity_mkt_hits = 0usize;
-    let mut faith_fb_hits = 0usize;
-    let mut open_t_min = [i16::MAX; 7];
-    let mut open_t_max = [i16::MIN; 7];
-    let mut pm9_t_min = [i16::MAX; 7];
-    let mut pm9_t_max = [i16::MIN; 7];
+    let mut slot_none = 0usize;
+    let mut slot_kh = 0usize;
+    let mut slot_luck = 0usize;
+    let mut slot_phil = 0usize;
+    let mut card_sanc = 0usize;
+    let mut charm_ps = 0usize;
+    let mut void_hand = 0usize;
+    let mut stealth_tp = 0usize;
+    let mut phil_keep = 0usize;
+    let mut chapters_on = 0usize;
+    let mut side_hustle_on = 0usize;
+    let mut greed_on = 0usize;
+    let mut fresh_on = 0usize;
+    let mut ricochet = 0usize;
+    let mut hijack3 = 0usize;
+    let mut max_2p_target = i16::MIN;
 
     let mut dummy_deck = None;
-    for g in 0..5000usize {
+    for g in 0..4000usize {
         let sp = sample_generalist_game_spec(0, g, 0.0, 1.0);
         let rs = &sp.ruleset;
-        assert_eq!(rs.match_points, 3, "v12 must be 100% +3 match");
-        assert!(
-            RulesetSpec::try_from_config(rs).is_ok(),
-            "every v12 curriculum ruleset must satisfy RulesetSpec invariants"
-        );
-        if !rs.infinite_playmat {
-            board_open += 1;
-        } else if rs.playmat_rim_mode == PlaymatRimMode::Full18Loops {
-            board_pm18 += 1;
-        } else if rs.playmat_rim_mode == PlaymatRimMode::Half9Loops {
-            board_pm9 += 1;
-        } else {
-            panic!("unexpected rim mode {:?}", rs.playmat_rim_mode);
+        match rs.board {
+            BoardTopology::Open => board_open += 1,
+            BoardTopology::Playmat18 => board_pm18 += 1,
         }
-        if rs.void_points == 0 && rs.void_behavior == VoidBehavior::OptionalSwap {
-            incoherent_hits += 1;
-        }
-        if rs.market_mode != MarketMode::BlindDeck {
-            market_open_hits += 1;
-        }
-        if rs.chapters_mode != ChaptersMode::Off {
-            chapters_hits += 1;
-        }
-        if rs.luck_mode == LuckMode::Sanctuary {
-            luck_sanc_hits += 1;
-        }
-        if rs.side_hustle_mode != SideHustleMode::Off {
-            side_hustle_hits += 1;
-        }
-        if rs.mid_stride_play {
-            mid_stride_hits += 1;
-        }
-        if rs.last_lap_finale {
-            last_lap_hits += 1;
-        }
-        if sp.player_count == 2 && rs.two_player_mode != TwoPlayerMode::Standard {
-            twin_hits += 1;
-        }
-        if rs.creativity_mode == CreativityMode::BoardOrMarket {
-            creativity_mkt_hits += 1;
-        }
-        if rs.faith_mode == FaithMode::TableGoalFallback {
-            faith_fb_hits += 1;
-        }
-        if rs.two_player_mode == TwoPlayerMode::Standard
-            && matches!(
-                rs.turn_order_mode,
-                TurnOrderMode::ChoicePerTurn | TurnOrderMode::PlayThenMove
-            )
-            && rs.mismatch_points == 0
-        {
-            if !rs.infinite_playmat {
-                open_t_min[sp.player_count] = open_t_min[sp.player_count].min(sp.target_points);
-                open_t_max[sp.player_count] = open_t_max[sp.player_count].max(sp.target_points);
-            } else if rs.playmat_rim_mode == PlaymatRimMode::Half9Loops {
-                pm9_t_min[sp.player_count] = pm9_t_min[sp.player_count].min(sp.target_points);
-                pm9_t_max[sp.player_count] = pm9_t_max[sp.player_count].max(sp.target_points);
+        match rs.defense {
+            DefenseSlot::None { .. } => slot_none += 1,
+            DefenseSlot::KnowHow { sanctuary, .. } => {
+                slot_kh += 1;
+                if matches!(
+                    sanctuary,
+                    SanctuaryScope::CardOnly
+                        | SanctuaryScope::SelfOrCard
+                        | SanctuaryScope::SelfAndCard
+                ) {
+                    card_sanc += 1;
+                }
+            }
+            DefenseSlot::Luck { sanctuary, .. } => {
+                slot_luck += 1;
+                if matches!(
+                    sanctuary,
+                    SanctuaryScope::CardOnly
+                        | SanctuaryScope::SelfOrCard
+                        | SanctuaryScope::SelfAndCard
+                ) {
+                    card_sanc += 1;
+                }
+            }
+            DefenseSlot::Philosophy { sanctuary, .. } => {
+                slot_phil += 1;
+                if matches!(
+                    sanctuary,
+                    SanctuaryScope::CardOnly
+                        | SanctuaryScope::SelfOrCard
+                        | SanctuaryScope::SelfAndCard
+                ) {
+                    card_sanc += 1;
+                }
             }
         }
-        if g < 500 {
+        if rs.charm == CharmMode::PeekAndSwap {
+            charm_ps += 1;
+        }
+        if rs.goal_swap == GoalSwapMode::Draw1PickHand {
+            void_hand += 1;
+        }
+        if rs.stealth == StealthMode::LocalTeleport {
+            stealth_tp += 1;
+        }
+        if rs.philosophy_mode() == Some(PhilosophyMode::KeepGoalHand) {
+            phil_keep += 1;
+        }
+        if rs.chapters != ChaptersMode::Off {
+            chapters_on += 1;
+        }
+        if rs.side_hustle != SideHustleMode::Off {
+            side_hustle_on += 1;
+        }
+        if rs.greed_reinvention {
+            greed_on += 1;
+        }
+        if rs.fresh_hex == FreshHexMode::OncePerTurn {
+            fresh_on += 1;
+        }
+        if rs.hazard_move == HazardMoveMode::Ricochet {
+            ricochet += 1;
+        }
+        if rs.command == CommandMode::Hijack3 {
+            hijack3 += 1;
+        }
+        if sp.player_count == 2 {
+            max_2p_target = max_2p_target.max(sp.target_points);
+        }
+        let _ = LuckMode::Draw3Keep3;
+        if g < 300 {
             let st = create_game(
                 &sp.seed,
                 sp.player_count,
                 sp.target_points,
-                rs.clone(),
+                *rs,
                 dummy_deck.clone(),
             )
-            .expect("valid v12 manifold game");
+            .expect("valid v13 manifold game");
             if dummy_deck.is_none() {
                 dummy_deck = Some(Arc::clone(&st.cards));
             }
@@ -147,81 +163,27 @@ fn v12_selfplay_manifold_is_balanced_across_all_active_axes_and_boards() {
         }
     }
 
-    // 75% Open / 12.5% PM18 / 12.5% PM9
     assert!(
-        (3550..=3950).contains(&board_open),
+        (2500..=3100).contains(&board_open),
         "Open board skew: {board_open}"
     );
     assert!(
-        (480..=760).contains(&board_pm18),
+        (900..=1500).contains(&board_pm18),
         "PM18 board skew: {board_pm18}"
     );
+    assert!(slot_none >= 450 && slot_kh >= 850 && slot_luck >= 850 && slot_phil >= 850);
+    assert!(card_sanc >= 1500, "card sanctuary skew: {card_sanc}");
+    assert!(charm_ps >= 1000, "charm peek-swap skew: {charm_ps}");
+    assert!(void_hand >= 1000, "void draw1-pick-hand skew: {void_hand}");
     assert!(
-        (480..=760).contains(&board_pm9),
-        "PM9 board skew: {board_pm9}"
+        stealth_tp >= 700,
+        "stealth local-teleport skew: {stealth_tp}"
     );
-    assert_eq!(
-        incoherent_hits, 0,
-        "0-pt void + optional-swap must be skipped"
-    );
-    assert!(
-        market_open_hits >= 2200,
-        "OpenMarket under-sampled: {market_open_hits}"
-    );
-    assert!(
-        chapters_hits >= 2600,
-        "ChaptersMode under-sampled: {chapters_hits}"
-    );
-    assert!(
-        luck_sanc_hits >= 1600,
-        "Luck=Sanctuary under-sampled: {luck_sanc_hits}"
-    );
-    assert!(
-        side_hustle_hits >= 2200,
-        "SideHustle under-sampled: {side_hustle_hits}"
-    );
-    assert!(
-        mid_stride_hits >= 1200,
-        "MidStride under-sampled: {mid_stride_hits}"
-    );
-    assert!(
-        last_lap_hits >= 1800,
-        "LastLap under-sampled: {last_lap_hits}"
-    );
-    assert!(twin_hits >= 220, "TwinExplorers under-sampled: {twin_hits}");
-    assert!(
-        creativity_mkt_hits >= 1000,
-        "Creativity market under-sampled: {creativity_mkt_hits}"
-    );
-    assert!(
-        faith_fb_hits >= 1800,
-        "Faith fallback under-sampled: {faith_fb_hits}"
-    );
-
-    let _ = (
-        CommandMode::Canonical,
-        DevianceMode::SwapCards,
-        FreshHexMode::Off,
-        GoalSwapMode::BlindTop,
-        KnowHowMode::RemoveOnly,
-        SanctuaryMode::SelfOrPerimeter,
-    );
-
-    let target_ladder = [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)];
-    for (p, t) in target_ladder {
-        assert!(
-            open_t_min[p] <= t && t <= open_t_max[p],
-            "Open {p}P target {t} outside trained [{}, {}]",
-            open_t_min[p],
-            open_t_max[p]
-        );
-        assert!(
-            pm9_t_min[p] <= t && t <= pm9_t_max[p],
-            "PM9 {p}P target {t} outside trained [{}, {}]",
-            pm9_t_min[p],
-            pm9_t_max[p]
-        );
-    }
+    assert!(phil_keep >= 500, "phil keep-goal-hand skew: {phil_keep}");
+    assert!(chapters_on >= 2500 && side_hustle_on >= 2500);
+    assert!(greed_on >= 1700 && fresh_on >= 1700 && ricochet >= 1700);
+    assert!(hijack3 >= 1000);
+    assert!(max_2p_target >= 32, "2P max target={max_2p_target} < 32");
 }
 
 fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
@@ -479,10 +441,10 @@ fn replay_shard_roundtrip_skips_corrupt_sibling_respects_max_round_capacity_and_
 }
 
 #[test]
-fn compute_margin_targets_handles_standard_clamping_overdrive_and_twin_explorers() {
+fn compute_margin_targets_handles_standard_and_clamping() {
     // 1. Standard 3P scores relative to leader, divided by target_points = 10.
     let mut state =
-        create_game("margin-3p", 3, 10, RulesetConfig::canonical(), None).expect("valid 3p game");
+        create_game("margin-3p", 3, 10, RulesetSpec::canonical(), None).expect("valid 3p game");
     state.players[0].score = 10;
     state.players[1].score = 5;
     state.players[2].score = -2;
@@ -500,39 +462,13 @@ fn compute_margin_targets_handles_standard_clamping_overdrive_and_twin_explorers
     let m_clamped = compute_margin_targets(&state);
     assert!((m_clamped[0] - 0.0).abs() < 1e-6);
     assert!((m_clamped[1] - (-1.5)).abs() < 1e-6);
-
-    // 3. Overdrive LowerTargetByTwo divides by effective_target_points() = 8 instead of 10.
-    let mut rs_od = RulesetConfig::canonical();
-    rs_od.overdrive_mode = OverdriveMode::LowerTargetByTwo;
-    let mut s_od = create_game("margin-od", 2, 10, rs_od, None).expect("valid od game");
-    s_od.telemetry.reshuffles = 1;
-    s_od.players[0].score = 8;
-    s_od.players[1].score = 4;
-    let m_od = compute_margin_targets(&s_od);
-    assert!((m_od[0] - 0.0).abs() < 1e-6);
-    assert!((m_od[1] - (-0.5)).abs() < 1e-6);
-
-    // 4. Twin Explorers uses team effective score (min of paired seats 0&2 vs 1&3).
-    let mut rs_twin = RulesetConfig::canonical();
-    rs_twin.two_player_mode = TwoPlayerMode::TwinExplorersMin;
-    let mut s_twin = create_game("margin-twin", 2, 10, rs_twin, None).expect("valid twin game");
-    assert_eq!(s_twin.players.len(), 4);
-    s_twin.players[0].score = 8;
-    s_twin.players[2].score = 6; // team 0 min = 6
-    s_twin.players[1].score = 9;
-    s_twin.players[3].score = 10; // team 1 min = 9
-    let m_twin = compute_margin_targets(&s_twin);
-    assert!((m_twin[0] - (-0.3)).abs() < 1e-6);
-    assert!((m_twin[2] - (-0.3)).abs() < 1e-6);
-    assert!((m_twin[1] - 0.0).abs() < 1e-6);
-    assert!((m_twin[3] - 0.0).abs() < 1e-6);
 }
 
 #[test]
 fn compute_rank_targets_orders_by_outcome_then_score_and_averages_ties() {
     // 1. 4P with clear winner + 2-way tie for 2nd/3rd + sole last.
     let mut s4 =
-        create_game("rank-4p", 4, 12, RulesetConfig::canonical(), None).expect("valid 4p game");
+        create_game("rank-4p", 4, 12, RulesetSpec::canonical(), None).expect("valid 4p game");
     s4.players[0].score = 12;
     s4.players[1].score = 6;
     s4.players[2].score = 6;
@@ -546,7 +482,7 @@ fn compute_rank_targets_orders_by_outcome_then_score_and_averages_ties() {
 
     // 2. 3P shared victory: outcome precedence beats raw score, shared winners average top slots.
     let mut s3 =
-        create_game("rank-3p", 3, 10, RulesetConfig::canonical(), None).expect("valid 3p game");
+        create_game("rank-3p", 3, 10, RulesetSpec::canonical(), None).expect("valid 3p game");
     s3.players[0].score = 10;
     s3.players[1].score = 11; // higher score, but lost outcome (0.0 vs 0.5)
     s3.players[2].score = 10;
@@ -555,19 +491,4 @@ fn compute_rank_targets_orders_by_outcome_then_score_and_averages_ties() {
     assert!((r3[0] - 0.75).abs() < 1e-6);
     assert!((r3[2] - 0.75).abs() < 1e-6);
     assert!((r3[1] - 0.0).abs() < 1e-6);
-
-    // 3. Twin Explorers: 4 seats grouped into 2 winning/losing pairs.
-    let mut rs_twin = RulesetConfig::canonical();
-    rs_twin.two_player_mode = TwoPlayerMode::TwinExplorersMin;
-    let mut s_twin = create_game("rank-twin", 2, 10, rs_twin, None).expect("valid twin game");
-    s_twin.players[0].score = 10;
-    s_twin.players[2].score = 10;
-    s_twin.players[1].score = 7;
-    s_twin.players[3].score = 8;
-    let outcome_twin = [0.5, 0.0, 0.5, 0.0, 0.0, 0.0];
-    let r_twin = compute_rank_targets(&s_twin, &outcome_twin);
-    assert!((r_twin[0] - (2.5 / 3.0)).abs() < 1e-6);
-    assert!((r_twin[2] - (2.5 / 3.0)).abs() < 1e-6);
-    assert!((r_twin[1] - (0.5 / 3.0)).abs() < 1e-6);
-    assert!((r_twin[3] - (0.5 / 3.0)).abs() < 1e-6);
 }

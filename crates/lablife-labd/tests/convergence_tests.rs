@@ -7,7 +7,7 @@ use lablife_labd::api::overview::{load_overview_data_cached, load_overview_data_
 use lablife_labd::cache::LabdCache;
 use lablife_labd::config::LabdConfig;
 use lablife_labd::manifest::load_manifest_cached;
-use lablife_store::{SqliteConfigRow, SweepSqliteWriter};
+use lablife_store::{SqliteConfigRow, SweepSqliteReader, SweepSqliteWriter};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -26,18 +26,19 @@ fn write_json(path: &Path, val: &Value) -> TestResult {
 async fn minimal_mp_sqlite(db_path: &Path) -> TestResult {
     let base_axes = RulesetAxes {
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let key = format_opt_config_key(&base_axes);
@@ -46,16 +47,19 @@ async fn minimal_mp_sqlite(db_path: &Path) -> TestResult {
         id: "cfg-1".to_owned(),
         label: "Convergence Test".to_owned(),
         board: "open".to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-or-perim".to_owned(),
-        know_how_override: String::new(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
         command: "hijack3".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -291,7 +295,8 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
         .join("../..")
         .canonicalize()?;
     let real_cfg = LabdConfig::from_env(None, repo_root, None);
-    if !real_cfg.data_dir.join("mp-sweep.sqlite").exists() {
+    let mp_db = real_cfg.data_dir.join("mp-sweep.sqlite");
+    if !mp_db.exists() {
         return Ok(());
     }
     let cache = LabdCache::new();
@@ -299,6 +304,14 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
     let rc = payload
         .get("releaseConvergence")
         .ok_or("live overview missing releaseConvergence")?;
+    if let Err(err) = SweepSqliteReader::open_read_only(&mp_db).await {
+        if err.to_string().contains("incompatible MP sweep DB") {
+            // Transition guard: pre-v13 DBs must degrade gracefully without fabricating BGG projections.
+            assert!(rc.get("expectedBoxBgg").is_none_or(Value::is_null));
+            return Ok(());
+        }
+        return Err(err.into());
+    }
     assert!(rc.get("expectedBoxBgg").and_then(Value::as_f64).is_some());
     assert!(
         rc.get("contributions")
@@ -332,18 +345,19 @@ async fn overview_live_data_dir_populates_valid_release_convergence_when_present
 fn build_row(board: &str, cqr_bgg: f64, label: &str) -> Result<SqliteConfigRow, Box<dyn Error>> {
     let axes = RulesetAxes {
         board: board.to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
-        sanctuary_slot: "know-how".to_owned(),
-        sanctuary_mode: "self-or-perim".to_owned(),
-        command: "hijack3".to_owned(),
-        move_steps: "5".to_owned(),
-        power_use: "optional".to_owned(),
         fresh_hex: "once-per-turn".to_owned(),
         goal_swap: "draw2-pick1".to_owned(),
+        sanctuary_slot: "know-how".to_owned(),
+        sanctuary_mode: "self-or-perim".to_owned(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
+        command: "hijack3".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         ..Default::default()
     };
     let key = format_opt_config_key(&axes);
@@ -352,16 +366,19 @@ fn build_row(board: &str, cqr_bgg: f64, label: &str) -> Result<SqliteConfigRow, 
         id: format!("cfg-{board}"),
         label: label.to_owned(),
         board: board.to_owned(),
-        turn_order: "choice".to_owned(),
-        hazards: "physical-only".to_owned(),
-        void_rule: "optional-swap".to_owned(),
         hazard_move: "ricochet".to_owned(),
-        luck: "draw2-keep3".to_owned(),
+        fresh_hex: "once-per-turn".to_owned(),
+        goal_swap: "draw2-pick1".to_owned(),
         sanctuary_slot: "know-how".to_owned(),
         sanctuary_mode: "self-or-perim".to_owned(),
-        know_how_override: String::new(),
+        luck: "draw2-keep3".to_owned(),
+        philosophy_mode: "discard-blind-top".to_owned(),
         command: "hijack3".to_owned(),
-        deck_exhaustion: "reshuffle".to_owned(),
+        stealth_mode: "white-only".to_owned(),
+        charm_mode: "flip-only".to_owned(),
+        chapters_mode: "off".to_owned(),
+        side_hustle_mode: "off".to_owned(),
+        greed_reinvention: "off".to_owned(),
         target_seg: "opt".to_owned(),
         source: "measured",
         coherent: 1,
@@ -599,18 +616,19 @@ fn enrich_record_with_cqr_refreshes_catalog_exec_and_joint_score() -> TestResult
     )?;
     let axes = RulesetAxes {
         board: "open".into(),
-        turn_order: "choice".into(),
-        hazards: "physical-only".into(),
-        void_rule: "optional-swap".into(),
         hazard_move: "stop".into(),
-        luck: "draw2-keep3".into(),
-        sanctuary_slot: "know-how".into(),
-        sanctuary_mode: "self-or-perim".into(),
-        command: "hijack3".into(),
-        move_steps: "5".into(),
-        power_use: "optional".into(),
         fresh_hex: "once-per-turn".into(),
         goal_swap: "draw2-pick1".into(),
+        sanctuary_slot: "know-how".into(),
+        sanctuary_mode: "self-or-perim".into(),
+        luck: "draw2-keep3".into(),
+        philosophy_mode: "discard-blind-top".into(),
+        command: "hijack3".into(),
+        stealth_mode: "white-only".into(),
+        charm_mode: "flip-only".into(),
+        chapters_mode: "off".into(),
+        side_hustle_mode: "off".into(),
+        greed_reinvention: "off".into(),
         ..Default::default()
     };
     let mut rec = json!({

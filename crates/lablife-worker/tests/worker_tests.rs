@@ -1,5 +1,6 @@
 use lablife_core::{
-    GameReplay, MAX_SEED_LEN, RULESET_SCHEMA_VERSION, RulesetConfig, RulesetSpec, Seed,
+    BoardTopology, CommandMode, DefenseSlot, GameReplay, GoalSwapMode, LuckMode, MAX_SEED_LEN,
+    PhilosophyMode, RULESET_SCHEMA_VERSION, RulesetSpec, SanctuaryScope, Seed,
     canonicalize_replay_json,
 };
 use lablife_worker::{
@@ -38,11 +39,32 @@ fn req_with_if_none_match(path: &str, if_none_match: &str) -> WorkerRequest {
     }
 }
 
-fn sample_playtest_wire_ruleset(creativity_mode: &str, market_mode: &str) -> Value {
+fn sample_v4_wire_ruleset(board: &str, command: &str) -> Value {
+    json!({
+        "board": board,
+        "hazardMove": "stop",
+        "freshHex": "off",
+        "goalSwap": "draw2-pick1",
+        "defense": {
+            "slot": "know-how",
+            "sanctuary": "self-or-perim",
+            "luck": "draw3-keep3",
+            "philosophy": "discard-blind-top"
+        },
+        "command": command,
+        "stealth": "white-only",
+        "charm": "flip-only",
+        "chapters": "off",
+        "sideHustle": "off",
+        "greedReinvention": true
+    })
+}
+
+fn legacy_v3_flat_ruleset() -> Value {
     json!({
         "id": "v8-kit1-double-crown",
         "name": "Kit #1",
-        "description": "Playtest wire fixture",
+        "description": "Legacy flat fixture",
         "commandSteps": 5,
         "matchPoints": 2,
         "mismatchPoints": -1,
@@ -65,8 +87,8 @@ fn sample_playtest_wire_ruleset(creativity_mode: &str, market_mode: &str) -> Val
         "infinitePlaymat": false,
         "boardRadiusLimit": null,
         "disabledPowers": [],
-        "marketMode": market_mode,
-        "creativityMode": creativity_mode
+        "marketMode": "open2",
+        "creativityMode": "board-or-market"
     })
 }
 
@@ -195,7 +217,7 @@ fn health_decks_models_and_replays_roundtrip() {
         Seed::new("cf-seed-42").expect("seed"),
         3,
         20,
-        RulesetSpec::try_from_config(&RulesetConfig::canonical()).expect("spec"),
+        RulesetSpec::canonical(),
         vec![json!({ "type": "step-move" })],
     );
     let r_body = serde_json::to_vec(&replay).expect("serialize replay");
@@ -234,20 +256,20 @@ fn health_decks_models_and_replays_roundtrip() {
     );
     assert_eq!(r_missing.status, 404);
 
-    // 5. Playtest camelCase WireRulesetConfig normalization & Wave-B coherence enforcement
-    let wire_replay = json!({
+    // 5. Canonical RulesetSpec v4 round-trip & strict rejection of legacy v3 flat payloads
+    let v4_replay = json!({
         "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
         "seed": "cf-wire-seed",
         "playerCount": 3,
         "targetPoints": 20,
-        "ruleset": sample_playtest_wire_ruleset("board-or-market", "open2"),
-        "actions": [{ "type": "draft-market-card", "marketIdx": 0 }]
+        "ruleset": sample_v4_wire_ruleset("pm18", "canon5"),
+        "actions": [{ "type": "power-sanctuary", "protectSelf": true, "target": { "kind": "card", "cardId": 4 } }]
     });
     let w_post = handle_request(
         &req(
             "POST",
             "/api/replays",
-            serde_json::to_vec(&wire_replay).expect("ser"),
+            serde_json::to_vec(&v4_replay).expect("ser"),
         ),
         &mut store,
     );
@@ -262,35 +284,36 @@ fn health_decks_models_and_replays_roundtrip() {
     );
     assert_eq!(w_get.status, 200);
     let w_stored: Value = serde_json::from_slice(&w_get.body).expect("stored");
-    assert_eq!(w_stored["replay"]["ruleset"]["deck"]["market"], "open2");
-    assert_eq!(
-        w_stored["replay"]["ruleset"]["powers"]["creativity"],
-        "board-or-market"
-    );
+    assert_eq!(w_stored["replay"]["ruleset"]["board"], "pm18");
+    assert_eq!(w_stored["replay"]["ruleset"]["command"], "canon5");
 
-    // Reject illegal Wave-B combo (creativityMode=board-or-market with blind-deck)
-    let illegal_wire = json!({
+    // Legacy v3 flat ruleset payloads must be rejected with HTTP 400 (zero compat shim).
+    let legacy_replay = json!({
         "rulesetSchemaVersion": RULESET_SCHEMA_VERSION,
-        "seed": "cf-illegal-seed",
+        "seed": "cf-legacy-seed",
         "playerCount": 3,
         "targetPoints": 20,
-        "ruleset": sample_playtest_wire_ruleset("board-or-market", "blind-deck"),
+        "ruleset": legacy_v3_flat_ruleset(),
         "actions": []
     });
-    let illegal_post = handle_request(
+    let legacy_post = handle_request(
         &req(
             "POST",
             "/api/replays",
-            serde_json::to_vec(&illegal_wire).expect("ser"),
+            serde_json::to_vec(&legacy_replay).expect("ser"),
         ),
         &mut store,
     );
-    assert_eq!(illegal_post.status, 400);
+    assert_eq!(legacy_post.status, 400);
 
-    // Reject incoherent directly-POSTed nested RulesetSpec + whitespace-only seed
+    // Reject invalid defense tagged-union shape (missing required fields / invalid sanctuary scope) + blank seed
     let mut bad_nested = serde_json::to_value(&replay).expect("to_value");
-    bad_nested["ruleset"]["deck"]["market"] = json!("blind-deck");
-    bad_nested["ruleset"]["powers"]["creativity"] = json!("board-or-market");
+    bad_nested["ruleset"]["defense"] = json!({
+        "slot": "know-how",
+        "sanctuary": "none",
+        "luck": "draw3-keep3",
+        "philosophy": "discard-blind-top"
+    });
     let bad_nested_post = handle_request(
         &req(
             "POST",
@@ -578,13 +601,24 @@ fn room_meta_rules_authority_enforces_legality_turn_order_and_connected_seats() 
     assert_eq!(rehydrated.acting_seat(), validator.acting_seat());
 
     // Custom ruleset + out-of-range target_points validation on RoomMeta::new_with_rules
-    let wire_spec = parse_room_ruleset(Some(sample_playtest_wire_ruleset(
-        "board-or-market",
-        "open2",
-    )))
-    .expect("parse wire ruleset");
-    let custom_room = RoomMeta::new_with_rules("custom-1", "seed-custom", 3, 18, wire_spec.clone())
-        .expect("custom room");
+    let wire_spec =
+        parse_room_ruleset(Some(sample_v4_wire_ruleset("pm18", "canon5"))).expect("parse v4");
+    assert_eq!(
+        wire_spec,
+        RulesetSpec {
+            board: BoardTopology::Playmat18,
+            command: CommandMode::Canon5,
+            goal_swap: GoalSwapMode::Draw2Pick1,
+            defense: DefenseSlot::KnowHow {
+                sanctuary: SanctuaryScope::SelfOrPerimeter,
+                luck: LuckMode::Draw3Keep3,
+                philosophy: PhilosophyMode::DiscardBlindTop,
+            },
+            ..RulesetSpec::canonical()
+        }
+    );
+    let custom_room =
+        RoomMeta::new_with_rules("custom-1", "seed-custom", 3, 18, wire_spec).expect("custom room");
     assert_eq!(custom_room.target_points, 18);
     assert_eq!(custom_room.ruleset, wire_spec);
 
@@ -592,12 +626,10 @@ fn room_meta_rules_authority_enforces_legality_turn_order_and_connected_seats() 
         .expect_err("target < 3 must fail");
     assert_eq!(bad_target.status_code(), 400);
 
-    let illegal_rules = parse_room_ruleset(Some(sample_playtest_wire_ruleset(
-        "board-or-market",
-        "blind-deck",
-    )))
-    .expect_err("incoherent wire ruleset must fail");
-    assert_eq!(illegal_rules.status_code(), 400);
+    // Legacy v3 flat ruleset must be rejected by RoomMeta parser.
+    let legacy_rules = parse_room_ruleset(Some(legacy_v3_flat_ruleset()))
+        .expect_err("legacy flat ruleset must fail");
+    assert_eq!(legacy_rules.status_code(), 400);
 }
 
 #[test]
@@ -883,7 +915,7 @@ fn auth_error_status_codes_seed_cap_and_core_replay_parity() {
         "seed": "core-worker-parity",
         "playerCount": 3,
         "targetPoints": 20,
-        "ruleset": sample_playtest_wire_ruleset("board-or-market", "open2"),
+        "ruleset": sample_v4_wire_ruleset("open", "hijack3"),
         "actions": [{ "type": "step-move" }]
     })
     .to_string();
@@ -902,7 +934,7 @@ fn auth_error_status_codes_seed_cap_and_core_replay_parity() {
         "seed": "bad-target",
         "playerCount": 2,
         "targetPoints": 201,
-        "ruleset": sample_playtest_wire_ruleset("board-only", "blind-deck"),
+        "ruleset": sample_v4_wire_ruleset("open", "hijack3"),
         "actions": []
     })
     .to_string();
@@ -917,7 +949,7 @@ fn auth_error_status_codes_seed_cap_and_core_replay_parity() {
         "seed": oversize_seed,
         "playerCount": 2,
         "targetPoints": 20,
-        "ruleset": sample_playtest_wire_ruleset("board-only", "blind-deck"),
+        "ruleset": sample_v4_wire_ruleset("open", "hijack3"),
         "actions": []
     })
     .to_string();

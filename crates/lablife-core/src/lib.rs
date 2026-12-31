@@ -2,17 +2,17 @@
 #![cfg_attr(not(test), deny(clippy::expect_used, clippy::panic))]
 
 //! Zero-I/O canonical domain specification crate shared across the entire Labyrinth Life
-//! workspace (rules engine, AI, WASM, codegen, CLI, and future web workers):
+//! workspace (rules engine, AI, WASM, codegen, CLI, and web workers):
 //! - Branded IDs, hex coordinates, and explorer primitives (`id`)
 //! - Single canonical PRNGs & FNV-1a hashers (`rng`)
-//! - Generic value-balanced deck builder (`deck`, absorbed from `lablife-core`)
+//! - Generic value-balanced deck builder (`deck`)
 //! - Canonical 16-power catalog & `CardDef` (`power`)
-//! - Nested algebraic `RulesetSpec` + flat runtime `RulesetConfig` (`ruleset`)
-//! - Closed `AxisId`, `AxisCatalog`, and deterministic `AxisAssignment` (`axes`)
-//! - First-class schema-versioned `GameReplay` (`replay`)
+//! - Single algebraic `RulesetSpec` (`RULESET_SCHEMA_VERSION = 4`) (`ruleset`)
+//! - Closed 14-axis `AxisId`, `AxisCatalog`, and deterministic `AxisAssignment` (`axes`)
+//! - Schema-versioned `GameReplay` (`replay`)
 //! - Canonical OKLCH/hex/icon `ThemeCatalog` & `tokens.css` emitter (`theme`)
 //! - Analytical `Card_N` geometry & static SVG path emitter (`card_geometry`)
-//! - Typed `ModelManifest` schema & JSON/TOML loaders for `data/models/manifest.toml` (`manifest`)
+//! - Typed `ModelManifest` schema & JSON/TOML loaders (`manifest`)
 
 pub mod axes;
 pub mod card_geometry;
@@ -27,8 +27,7 @@ pub mod theme;
 
 pub use axes::{
     AxisApplyError, AxisAssignment, AxisCatalog, AxisGroup, AxisGroupMeta, AxisId, AxisOptionSpec,
-    AxisSpec, SweepAxisGroup, apply_axis_value, axis_owned_wire_keys, canonical_axis_catalog,
-    hazard_channels,
+    AxisSpec, SweepAxisGroup, apply_axis_value, axis_owned_spec_keys, canonical_axis_catalog,
 };
 pub use card_geometry::{
     CARD_DEFAULT_INNER_RADIUS, CARD_DEFAULT_OUTER_RADIUS, CARD_INNER_R, CARD_OUTER_R,
@@ -57,16 +56,12 @@ pub use rng::{
     fnv1a_64_mix, hash_seed, hash_seed_64, next_rng, shuffle_in_place, shuffle_with_rng,
 };
 pub use ruleset::{
-    AvatarAbility, AvatarRules, BoardModifyScope, BoardTopology, ChaptersMode, CommandMode,
-    ConnectivityMode, CreativityMode, DeadlockMode, DeckExhaustionMode, DeckRules, DefenseSlot,
-    DevianceMode, FaithMode, FreshHexMode, GoalSwapMode, HazardMoveMode, HazardRules,
-    KnowHowAction, KnowHowMode, LuckMode, LuckRule, MarketMode, OverdriveMode,
-    PlacementOverflowMode, PlaymatRimMode, PlaymatSpec, PowerChainMode, PowerRules,
-    RULESET_SCHEMA_VERSION, RulesetConfig, RulesetError, RulesetFieldCatalog, RulesetFieldControl,
-    RulesetFieldSpec, RulesetSelectOptionSpec, RulesetSpec, RulesetTunableDefaults, STEPS_PER_MOVE,
-    SanctuaryMode, ScoringRules, SideHustleMode, StealthScoring, TurnOrderChoice, TurnOrderMode,
-    TurnRules, TwoPlayerMode, VoidBehavior, VoidOnEmptyDeck, WireRulesetConfig,
-    canonical_ruleset_field_catalog,
+    ALLOW_NEGATIVE_SCORES, BoardTopology, ChaptersMode, CharmMode, CommandMode, DEAD_END_PENALTY,
+    DefenseSlot, FreshHexMode, GoalSwapMode, HazardMoveMode, INITIAL_HAND_SIZE, LuckMode,
+    MATCH_POINTS, MISMATCH_POINTS, PhilosophyMode, RULESET_SCHEMA_VERSION, RulesetError,
+    RulesetFieldCatalog, RulesetFieldControl, RulesetFieldSpec, RulesetSelectOptionSpec,
+    RulesetSpec, STEPS_PER_MOVE, SanctuaryScope, SideHustleMode, StealthMode, TurnOrderChoice,
+    VOID_PENALTY, canonical_ruleset_field_catalog,
 };
 pub use theme::{
     CANONICAL_CORRIDOR_HEX, CANONICAL_CORRIDOR_OKLCH, CANONICAL_INK_HEX, CANONICAL_SEAT_COLORS,

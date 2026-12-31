@@ -2,16 +2,40 @@ use super::{WireTilePos, coord_key, parse_coord_key, validate_nonzero_card_id, v
 use crate::error::WasmResult;
 use lablife_core::{CardId, EdgeIdx, Portal};
 use lablife_rules::types::{
-    ExhaustionChoice, Facing, GameAction, HexCoord, PlayerId, Power, TurnOrderChoice,
+    Facing, GameAction, HexCoord, PlayerId, Power, SanctuaryTarget, TurnOrderChoice,
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub enum WireExhaustionModeChoice {
-    SuddenDeath,
-    Armageddon,
+pub enum WireSanctuaryTarget {
+    None,
+    Perimeter,
+    #[serde(rename_all = "camelCase")]
+    Card {
+        card_id: CardId,
+    },
+}
+
+impl WireSanctuaryTarget {
+    pub const fn from_core(t: SanctuaryTarget) -> Self {
+        match t {
+            SanctuaryTarget::None => Self::None,
+            SanctuaryTarget::Perimeter => Self::Perimeter,
+            SanctuaryTarget::Card(card_id) => Self::Card { card_id },
+        }
+    }
+
+    pub fn to_core(self) -> WasmResult<SanctuaryTarget> {
+        Ok(match self {
+            Self::None => SanctuaryTarget::None,
+            Self::Perimeter => SanctuaryTarget::Perimeter,
+            Self::Card { card_id } => {
+                SanctuaryTarget::Card(validate_nonzero_card_id(card_id, "powerSanctuary.cardId")?)
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,7 +61,6 @@ pub enum WireGameAction {
     ChooseTurnOrder {
         order: TurnOrderChoice,
     },
-    UseAvatarAbility,
     #[serde(rename_all = "camelCase")]
     StepMove {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,10 +76,18 @@ pub enum WireGameAction {
         card_id: CardId,
     },
     #[serde(rename_all = "camelCase")]
+    PickGoalFromHand {
+        card_id: CardId,
+    },
+    #[serde(rename_all = "camelCase")]
     PlayCard {
         card_id: CardId,
         coord: HexCoord,
         rotation: EdgeIdx,
+    },
+    #[serde(rename_all = "camelCase")]
+    GreedReinventGoal {
+        card_id: CardId,
     },
     #[serde(rename_all = "camelCase")]
     ChoosePower {
@@ -71,7 +102,18 @@ pub enum WireGameAction {
     #[serde(rename_all = "camelCase")]
     PowerCharm {
         target_player_id: PlayerId,
-        facing: Facing,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        facing: Option<Facing>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CharmSwapCards {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        own_card_id: Option<CardId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        target_card_id: Option<CardId>,
     },
     PowerGusto,
     #[serde(rename_all = "camelCase")]
@@ -108,23 +150,16 @@ pub enum WireGameAction {
         rotation: EdgeIdx,
     },
     #[serde(rename_all = "camelCase")]
-    PowerCreativityMarket {
-        hand_card_id: CardId,
-        market_card_id: CardId,
-    },
-    #[serde(rename_all = "camelCase")]
     PowerKnowHow {
         card_key: String,
     },
     #[serde(rename_all = "camelCase")]
     PowerSanctuary {
-        protect_perimeter: bool,
+        protect_self: bool,
+        target: WireSanctuaryTarget,
     },
     PowerLuck,
-    #[serde(rename_all = "camelCase")]
-    PowerPhilosophy {
-        new_goal_card_id: CardId,
-    },
+    PowerPhilosophy,
     #[serde(rename_all = "camelCase")]
     PowerFaith {
         power: Power,
@@ -143,19 +178,6 @@ pub enum WireGameAction {
     DiscardHandCard {
         card_id: CardId,
     },
-    #[serde(rename_all = "camelCase")]
-    DraftMarketCard {
-        card_id: Option<CardId>,
-    },
-    #[serde(rename_all = "camelCase")]
-    ChooseExhaustion {
-        mode: WireExhaustionModeChoice,
-    },
-    #[serde(rename_all = "camelCase")]
-    GreedReinventGoal {
-        card_id: CardId,
-    },
-    PauseMoveToPlay,
 }
 
 impl WireGameAction {
@@ -176,10 +198,10 @@ impl WireGameAction {
                 facing,
             },
             GameAction::ChooseTurnOrder { order } => Self::ChooseTurnOrder { order },
-            GameAction::UseAvatarAbility => Self::UseAvatarAbility,
             GameAction::StepMove { branch } => Self::StepMove { branch },
             GameAction::ChooseVoidGoal { swap_goal } => Self::ChooseVoidGoal { swap_goal },
             GameAction::SelectSwappedGoal { card_id } => Self::SelectSwappedGoal { card_id },
+            GameAction::PickGoalFromHand { card_id } => Self::PickGoalFromHand { card_id },
             GameAction::PlayCard {
                 card_id,
                 coord,
@@ -189,6 +211,7 @@ impl WireGameAction {
                 coord,
                 rotation,
             },
+            GameAction::GreedReinventGoal { card_id } => Self::GreedReinventGoal { card_id },
             GameAction::ChoosePower { power } => Self::ChoosePower { power },
             GameAction::DeclinePower => Self::DeclinePower,
             GameAction::PowerFizzle => Self::PowerFizzle,
@@ -199,6 +222,13 @@ impl WireGameAction {
             } => Self::PowerCharm {
                 target_player_id,
                 facing,
+            },
+            GameAction::CharmSwapCards {
+                own_card_id,
+                target_card_id,
+            } => Self::CharmSwapCards {
+                own_card_id,
+                target_card_id,
             },
             GameAction::PowerGusto => Self::PowerGusto,
             GameAction::PowerCommand { target_player_id } => {
@@ -237,23 +267,18 @@ impl WireGameAction {
                 target_key: coord_key(target),
                 rotation,
             },
-            GameAction::PowerCreativityMarket {
-                hand_card_id,
-                market_card_id,
-            } => Self::PowerCreativityMarket {
-                hand_card_id,
-                market_card_id,
-            },
             GameAction::PowerKnowHow { coord } => Self::PowerKnowHow {
                 card_key: coord_key(coord),
             },
-            GameAction::PowerSanctuary { protect_perimeter } => {
-                Self::PowerSanctuary { protect_perimeter }
-            }
+            GameAction::PowerSanctuary {
+                protect_self,
+                target,
+            } => Self::PowerSanctuary {
+                protect_self,
+                target: WireSanctuaryTarget::from_core(target),
+            },
             GameAction::PowerLuck => Self::PowerLuck,
-            GameAction::PowerPhilosophy { new_goal_card_id } => {
-                Self::PowerPhilosophy { new_goal_card_id }
-            }
+            GameAction::PowerPhilosophy => Self::PowerPhilosophy,
             GameAction::PowerFaith { power } => Self::PowerFaith { power },
             GameAction::PowerWit { power } => Self::PowerWit { power },
             GameAction::PowerGreed => Self::PowerGreed,
@@ -265,15 +290,6 @@ impl WireGameAction {
                 power,
             },
             GameAction::DiscardHandCard { card_id } => Self::DiscardHandCard { card_id },
-            GameAction::DraftMarketCard { card_id } => Self::DraftMarketCard { card_id },
-            GameAction::ChooseExhaustion { mode } => Self::ChooseExhaustion {
-                mode: match mode {
-                    ExhaustionChoice::SuddenDeath => WireExhaustionModeChoice::SuddenDeath,
-                    ExhaustionChoice::Armageddon => WireExhaustionModeChoice::Armageddon,
-                },
-            },
-            GameAction::GreedReinventGoal { card_id } => Self::GreedReinventGoal { card_id },
-            GameAction::PauseMoveToPlay => Self::PauseMoveToPlay,
         }
     }
 
@@ -296,13 +312,15 @@ impl WireGameAction {
                 facing: *facing,
             },
             Self::ChooseTurnOrder { order } => GameAction::ChooseTurnOrder { order: *order },
-            Self::UseAvatarAbility => GameAction::UseAvatarAbility,
             Self::StepMove { branch } => GameAction::StepMove { branch: *branch },
             Self::ChooseVoidGoal { swap_goal } => GameAction::ChooseVoidGoal {
                 swap_goal: *swap_goal,
             },
             Self::SelectSwappedGoal { card_id } => GameAction::SelectSwappedGoal {
                 card_id: validate_nonzero_card_id(*card_id, "selectSwappedGoal.cardId")?,
+            },
+            Self::PickGoalFromHand { card_id } => GameAction::PickGoalFromHand {
+                card_id: validate_nonzero_card_id(*card_id, "pickGoalFromHand.cardId")?,
             },
             Self::PlayCard {
                 card_id,
@@ -312,6 +330,9 @@ impl WireGameAction {
                 card_id: validate_nonzero_card_id(*card_id, "playCard.cardId")?,
                 coord: *coord,
                 rotation: validate_rotation(*rotation, "playCard.rotation")?,
+            },
+            Self::GreedReinventGoal { card_id } => GameAction::GreedReinventGoal {
+                card_id: validate_nonzero_card_id(*card_id, "greedReinventGoal.cardId")?,
             },
             Self::ChoosePower { power } => GameAction::ChoosePower { power: *power },
             Self::DeclinePower => GameAction::DeclinePower,
@@ -323,6 +344,17 @@ impl WireGameAction {
             } => GameAction::PowerCharm {
                 target_player_id: *target_player_id,
                 facing: *facing,
+            },
+            Self::CharmSwapCards {
+                own_card_id,
+                target_card_id,
+            } => GameAction::CharmSwapCards {
+                own_card_id: own_card_id
+                    .map(|id| validate_nonzero_card_id(id, "charmSwapCards.ownCardId"))
+                    .transpose()?,
+                target_card_id: target_card_id
+                    .map(|id| validate_nonzero_card_id(id, "charmSwapCards.targetCardId"))
+                    .transpose()?,
             },
             Self::PowerGusto => GameAction::PowerGusto,
             Self::PowerCommand { target_player_id } => GameAction::PowerCommand {
@@ -368,32 +400,18 @@ impl WireGameAction {
                 target: parse_coord_key(target_key)?,
                 rotation: validate_rotation(*rotation, "powerCreativity.rotation")?,
             },
-            Self::PowerCreativityMarket {
-                hand_card_id,
-                market_card_id,
-            } => GameAction::PowerCreativityMarket {
-                hand_card_id: validate_nonzero_card_id(
-                    *hand_card_id,
-                    "powerCreativityMarket.handCardId",
-                )?,
-                market_card_id: validate_nonzero_card_id(
-                    *market_card_id,
-                    "powerCreativityMarket.marketCardId",
-                )?,
-            },
             Self::PowerKnowHow { card_key } => GameAction::PowerKnowHow {
                 coord: parse_coord_key(card_key)?,
             },
-            Self::PowerSanctuary { protect_perimeter } => GameAction::PowerSanctuary {
-                protect_perimeter: *protect_perimeter,
+            Self::PowerSanctuary {
+                protect_self,
+                target,
+            } => GameAction::PowerSanctuary {
+                protect_self: *protect_self,
+                target: target.to_core()?,
             },
             Self::PowerLuck => GameAction::PowerLuck,
-            Self::PowerPhilosophy { new_goal_card_id } => GameAction::PowerPhilosophy {
-                new_goal_card_id: validate_nonzero_card_id(
-                    *new_goal_card_id,
-                    "powerPhilosophy.newGoalCardId",
-                )?,
-            },
+            Self::PowerPhilosophy => GameAction::PowerPhilosophy,
             Self::PowerFaith { power } => GameAction::PowerFaith { power: *power },
             Self::PowerWit { power } => GameAction::PowerWit { power: *power },
             Self::PowerGreed => GameAction::PowerGreed,
@@ -407,22 +425,6 @@ impl WireGameAction {
             Self::DiscardHandCard { card_id } => GameAction::DiscardHandCard {
                 card_id: validate_nonzero_card_id(*card_id, "discardHandCard.cardId")?,
             },
-            Self::DraftMarketCard { card_id } => GameAction::DraftMarketCard {
-                card_id: match card_id {
-                    Some(id) => Some(validate_nonzero_card_id(*id, "draftMarketCard.cardId")?),
-                    None => None,
-                },
-            },
-            Self::ChooseExhaustion { mode } => GameAction::ChooseExhaustion {
-                mode: match mode {
-                    WireExhaustionModeChoice::SuddenDeath => ExhaustionChoice::SuddenDeath,
-                    WireExhaustionModeChoice::Armageddon => ExhaustionChoice::Armageddon,
-                },
-            },
-            Self::GreedReinventGoal { card_id } => GameAction::GreedReinventGoal {
-                card_id: validate_nonzero_card_id(*card_id, "greedReinventGoal.cardId")?,
-            },
-            Self::PauseMoveToPlay => GameAction::PauseMoveToPlay,
         })
     }
 }

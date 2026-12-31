@@ -1,3 +1,4 @@
+use super::canaries::MechanicActivationTotals;
 use crate::bayes_worker::{CellOutput, block_size_for_players};
 use crate::explorer_publish::cell_match_counts;
 use anyhow::{Context, Result};
@@ -350,6 +351,7 @@ pub struct PubRequest {
     pub last_games_per_sec: f64,
     pub last_batch_summary: String,
     pub last_config_warning: Option<String>,
+    pub mechanic_totals: Option<MechanicActivationTotals>,
 }
 
 pub enum PubCmd {
@@ -377,6 +379,7 @@ pub struct SnapshotCtx<'a> {
     pub last_games_per_sec: f64,
     pub last_batch_summary: &'a str,
     pub last_config_warning: Option<&'a str>,
+    pub mechanic_totals: Option<&'a MechanicActivationTotals>,
 }
 
 impl SnapshotCtx<'_> {

@@ -1,45 +1,38 @@
 use crate::rules_lab::RulesLabAxes;
 use lablife_rules::types::{
-    ChaptersMode, CreativityMode, FaithMode, MarketMode, RulesetConfig, SideHustleMode,
-    TwoPlayerMode,
+    ChaptersMode, CharmMode, FreshHexMode, GoalSwapMode, RulesetSpec, SideHustleMode, StealthMode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Wave-A & Wave-B mechanic overrides applied cleanly on top of `RulesLabAxes` in paired-CRN ablations.
+/// Active `v13` mechanic overrides applied cleanly on top of `RulesLabAxes` in paired-CRN ablations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WaveAOverrides {
     #[serde(default)]
     pub greed_reinvention: bool,
     #[serde(default)]
-    pub chapters_mode: ChaptersMode,
+    pub chapters: ChaptersMode,
     #[serde(default)]
-    pub side_hustle_mode: SideHustleMode,
+    pub side_hustle: SideHustleMode,
     #[serde(default)]
-    pub last_lap_finale: bool,
+    pub fresh_hex: FreshHexMode,
     #[serde(default)]
-    pub mid_stride_play: bool,
+    pub goal_swap: GoalSwapMode,
     #[serde(default)]
-    pub market_mode: MarketMode,
+    pub stealth: StealthMode,
     #[serde(default)]
-    pub creativity_mode: CreativityMode,
-    #[serde(default)]
-    pub faith_mode: FaithMode,
-    #[serde(default)]
-    pub two_player_mode: TwoPlayerMode,
+    pub charm: CharmMode,
 }
 
 impl WaveAOverrides {
-    pub fn apply_to(&self, ruleset: &mut RulesetConfig) {
+    pub fn apply_to(&self, ruleset: &mut RulesetSpec) {
         ruleset.greed_reinvention = self.greed_reinvention;
-        ruleset.chapters_mode = self.chapters_mode;
-        ruleset.side_hustle_mode = self.side_hustle_mode;
-        ruleset.last_lap_finale = self.last_lap_finale;
-        ruleset.mid_stride_play = self.mid_stride_play;
-        ruleset.market_mode = self.market_mode;
-        ruleset.creativity_mode = self.creativity_mode;
-        ruleset.faith_mode = self.faith_mode;
-        ruleset.two_player_mode = self.two_player_mode;
+        ruleset.chapters = self.chapters;
+        ruleset.side_hustle = self.side_hustle;
+        ruleset.fresh_hex = self.fresh_hex;
+        ruleset.goal_swap = self.goal_swap;
+        ruleset.stealth = self.stealth;
+        ruleset.charm = self.charm;
     }
 }
 

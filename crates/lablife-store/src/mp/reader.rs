@@ -1,6 +1,6 @@
 use super::{
-    IN_CLAUSE_CHUNK_SIZE, MpTargetCurveRecord, SqliteConfigSummaryRow, StoredSurrogateModel,
-    decode_beta_f32, decode_cov_upper_f32,
+    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, MpTargetCurveRecord,
+    SqliteConfigSummaryRow, StoredSurrogateModel, decode_beta_f32, decode_cov_upper_f32,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::io::{RunMetadata, open_sqlite_read_only};
@@ -44,7 +44,65 @@ pub struct SweepSqliteReader {
 impl SweepSqliteReader {
     pub async fn open_read_only(db_path: &Path) -> StoreResult<Self> {
         let pool = open_sqlite_read_only(db_path, 4).await?;
+        let mut conn = pool.acquire().await?;
+        if let Err(err) = Self::verify_schema_version(&mut conn).await {
+            drop(conn);
+            pool.close().await;
+            return Err(StoreError::InvalidData(format!(
+                "incompatible MP sweep DB at {}: {err}",
+                db_path.display()
+            )));
+        }
+        drop(conn);
         Ok(Self { pool })
+    }
+
+    /// Fail-closed check ensuring an MP sweep DB matches `MP_SWEEP_SCHEMA_VERSION` (`4` / `v13`)
+    /// and carries the v4 14-axis `configs` columns (rejects legacy `v12` 23-axis DBs loudly).
+    pub async fn verify_schema_version(conn: &mut SqliteConnection) -> StoreResult<()> {
+        let has_meta: Option<String> =
+            sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+                .fetch_optional(&mut *conn)
+                .await?
+                .and_then(|r| r.try_get::<String, _>(0).ok());
+        if has_meta.is_none() {
+            return Err(StoreError::InvalidData(format!(
+                "missing `meta` table (expected {MP_SWEEP_SCHEMA_META_KEY}={MP_SWEEP_SCHEMA_VERSION}; archive legacy v12 DBs before opening v13)"
+            )));
+        }
+        let found: Option<String> =
+            sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+                .bind(MP_SWEEP_SCHEMA_META_KEY)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let expected = MP_SWEEP_SCHEMA_VERSION.to_string();
+        if found.as_deref() != Some(expected.as_str()) {
+            return Err(StoreError::InvalidData(format!(
+                "meta.{MP_SWEEP_SCHEMA_META_KEY} mismatch: expected '{expected}', found {found:?} (archive legacy v12 DBs before opening v13)"
+            )));
+        }
+        let has_configs: Option<String> =
+            sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'configs'")
+                .fetch_optional(&mut *conn)
+                .await?
+                .and_then(|r| r.try_get::<String, _>(0).ok());
+        if has_configs.is_some() {
+            let cols: Vec<String> = sqlx::query("PRAGMA table_info(configs)")
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .filter_map(|r| r.try_get::<String, _>("name").ok())
+                .collect();
+            for axis in lablife_core::AxisId::ALL {
+                let col = axis.sweep_key();
+                if !cols.iter().any(|c| c == col) {
+                    return Err(StoreError::InvalidData(format!(
+                        "`configs` table missing v13 axis column '{col}'"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Wraps an already-opened read-only `SqlitePool` (e.g. from a daemon `PoolCache`).

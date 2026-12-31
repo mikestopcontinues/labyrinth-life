@@ -1,11 +1,9 @@
-use super::state_ext::fill_v12_state_block;
+use super::state_ext::fill_v13_state_block;
 use super::{
     EncodedContext, MAX_PLAYERS, STATE_DIM, is_effective_sabotage, is_power_sanctuary,
     local_neighborhood_stats,
 };
-use lablife_rules::engine::{
-    active_goal_power_mask, is_coord_perimeter_shielded, shares_power_with_goal,
-};
+use lablife_rules::engine::{active_goal_power_mask, is_coord_shielded, shares_power_with_goal};
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{GamePhase, GameState, HexCoord, Power};
 
@@ -19,8 +17,8 @@ pub(super) struct StateTailCtx {
     pub(super) max_opp_outlook: f32,
 }
 
-/// Fills state blocks 4–6 (`208..384`): goal mask, active move/hijack, `v12` block,
-/// active phase power vector, power histograms, and local spatial/tactical context.
+/// Fills state blocks 4–6 (`208..384`): goal mask, active move/hijack/charm-swap target, `v13`
+/// block, active phase power vector, power histograms, and local spatial/tactical context.
 pub(super) fn fill_state_tail(
     state: &GameState,
     ctx: &EncodedContext,
@@ -34,57 +32,62 @@ pub(super) fn fill_state_tail(
     let deck_power_counts = state.deck_power_counts;
     let mut idx = 208usize;
 
-    // --- 4. Own Goal Power Mask (208..224), Zeroed Opponent Goal IDs (224..288, prevents static
-    //        trajectory memorization!), and Active Phase Power Vector (288..304) ---
-    {
-        let mask = active_goal_power_mask(state, &state.players[actor_id as usize]);
-        for p in Power::ALL {
-            if (mask & p.bit()) != 0 {
-                f[idx + p.index()] = 1.0;
-            }
+    let mask = active_goal_power_mask(state, me);
+    for p in Power::ALL {
+        if (mask & p.bit()) != 0 {
+            f[idx + p.index()] = 1.0;
         }
     }
-    // 224..232: Active move/hijack visibility (0.0 on normal self moves & v9 warm-start):
-    //   224      = 1.0 when active move is CommandMode::HijackScore (caster scores victim's walk!)
-    //   225..231 = ego-relative one-hot of moving explorer when target_player_id != actor_id
-    //   231      = 1.0 whenever an opponent's explorer is being moved (Command / Hijack fork)
-    // 232..288 remain 0.0 (opponent goal match counts & outlooks live at 88..208).
+
     let active_mv = match &state.phase {
-        GamePhase::Move(mv)
-        | GamePhase::ChooseVoidGoal { mv, .. }
-        | GamePhase::SelectSwappedGoal { mv, .. } => Some(*mv),
+        GamePhase::Move(mv) | GamePhase::ChooseVoidGoal { mv, .. } => Some(*mv),
         GamePhase::SetupGoal { .. }
         | GamePhase::SetupPlace { .. }
         | GamePhase::SetupExplorer { .. }
         | GamePhase::ChooseTurnOrder
+        | GamePhase::SelectSwappedGoal { .. }
+        | GamePhase::PickGoalFromHand { .. }
         | GamePhase::PlayCard { .. }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
-        | GamePhase::DraftMarket { .. }
+        | GamePhase::CharmSwap { .. }
         | GamePhase::TrimHand { .. }
-        | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => None,
     };
     if let Some(mv) = active_mv {
         let scorer_id = lablife_rules::engine::move_scorer_id(state, mv);
         if scorer_id != mv.target_player_id {
-            f[idx + 16] = 1.0; // slot 224
+            f[idx + 16] = 1.0;
         }
         if mv.target_player_id != actor_id && n > 0 {
             let rel_mover = (mv.target_player_id as usize + n - actor_id as usize) % n;
             if rel_mover < MAX_PLAYERS {
-                f[idx + 17 + rel_mover] = 1.0; // slots 225..231
+                f[idx + 17 + rel_mover] = 1.0;
             }
-            f[idx + 23] = 1.0; // slot 231
+            f[idx + 23] = 1.0;
+        }
+    } else if let GamePhase::CharmSwap {
+        target_player_id, ..
+    } = state.phase
+        && n > 0
+    {
+        let rel_tgt = (target_player_id as usize + n - actor_id as usize) % n;
+        if rel_tgt < MAX_PLAYERS {
+            f[idx + 17 + rel_tgt] = 1.0;
         }
     }
-    fill_v12_state_block(state, ctx, actor_id, tail.eff_target, tail.target, f);
+    fill_v13_state_block(state, ctx, actor_id, tail.eff_target, tail.target, f);
     idx += 16 * 5;
-    // 288..304: active_phase_power_vec so V(s) sees offered/pending powers in ChoosePower/ResolvePower!
+
     if let GamePhase::ResolvePower { pending, .. } = &state.phase {
         f[idx + pending.power.index()] = 1.0;
-    } else if matches!(state.phase, GamePhase::SelectSwappedGoal { .. }) {
+    } else if matches!(
+        state.phase,
+        GamePhase::SelectSwappedGoal { .. } | GamePhase::PickGoalFromHand { .. }
+    ) {
         f[idx + Power::Philosophy.index()] = 1.0;
+    } else if matches!(state.phase, GamePhase::CharmSwap { .. }) {
+        f[idx + Power::Charm.index()] = 1.0;
     } else if let GamePhase::ChoosePower { played_card_id, .. } = &state.phase {
         let c = state.card(*played_card_id);
         f[idx + c.powers[0].index()] += 0.5;
@@ -102,7 +105,7 @@ pub(super) fn fill_state_tail(
     idx += 16;
 
     for p in Power::ALL {
-        if deck_power_counts[p.index()] > 0 && !rs.is_power_disabled(p) {
+        if deck_power_counts[p.index()] > 0 {
             f[idx + p.index()] = 1.0;
         }
     }
@@ -136,13 +139,9 @@ pub(super) fn fill_state_tail(
         _ => (0.0, 0.0, 0.0),
     };
 
-    let t1_score = t1_opt.map_or(0, |id| {
-        lablife_rules::engine::effective_team_score(state, id)
-    });
-    let t2_score = t2_opt.map_or(0, |id| {
-        lablife_rules::engine::effective_team_score(state, id)
-    });
-    let my_eff_score = lablife_rules::engine::effective_team_score(state, actor_id);
+    let t1_score = t1_opt.map_or(0, |id| state.players[id as usize].score);
+    let t2_score = t2_opt.map_or(0, |id| state.players[id as usize].score);
+    let my_eff_score = state.players[actor_id as usize].score;
 
     f[idx] = my_occ;
     f[idx + 1] = my_nmatch;
@@ -211,7 +210,9 @@ pub(super) fn fill_state_tail(
                 0.0
             };
         }
-        GamePhase::SelectSwappedGoal { .. } => {
+        GamePhase::SelectSwappedGoal { .. }
+        | GamePhase::PickGoalFromHand { .. }
+        | GamePhase::CharmSwap { .. } => {
             f[idx] = 1.0;
         }
         GamePhase::SetupGoal { .. }
@@ -221,9 +222,7 @@ pub(super) fn fill_state_tail(
         | GamePhase::Move(_)
         | GamePhase::ChooseVoidGoal { .. }
         | GamePhase::PlayCard { .. }
-        | GamePhase::DraftMarket { .. }
         | GamePhase::TrimHand { .. }
-        | GamePhase::DrawExhausted { .. }
         | GamePhase::GameOver { .. } => {}
     }
     let hand_goal_matches = me
@@ -238,11 +237,7 @@ pub(super) fn fill_state_tail(
     f[idx] = (state.telemetry.reshuffles as f32 / 5.0).clamp(0.0, 1.0);
     f[idx + 1] = (state.telemetry.dead_ends as f32 / 30.0).clamp(0.0, 1.0);
     f[idx + 2] = (state.telemetry.voids as f32 / 15.0).clamp(0.0, 1.0);
-    let opp_cnt = if state.is_twin_explorers {
-        2.0f32
-    } else {
-        (n.saturating_sub(1)).max(1) as f32
-    };
+    let opp_cnt = (n.saturating_sub(1)).max(1) as f32;
     f[idx + 3] = ((tail.opp_score_sum / opp_cnt) / tail.target).clamp(-0.5, 1.5);
     f[idx + 4] = if tail.max_opp_outlook.is_finite() {
         (tail.max_opp_outlook / 5.0).clamp(-1.5, 2.0)
@@ -254,16 +249,15 @@ pub(super) fn fill_state_tail(
     f[idx + 7] = tail.greed_d;
     idx += 8;
 
-    // 4 new v5 tactical context dims (380..384)
     f[idx] = my_coord.map_or(0.0, |c| {
-        if is_coord_perimeter_shielded(state, c) {
+        if is_coord_shielded(state, c) {
             1.0
         } else {
             0.0
         }
     });
     f[idx + 1] = t1_coord.map_or(0.0, |c| {
-        if is_coord_perimeter_shielded(state, c) {
+        if is_coord_shielded(state, c) {
             1.0
         } else {
             0.0

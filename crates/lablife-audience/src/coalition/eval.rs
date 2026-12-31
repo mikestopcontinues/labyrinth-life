@@ -7,7 +7,7 @@ use super::{
     GameDesignProfile, PlayerCountTelemetrySlice, RankedAudienceResult, TriggeredBounceGate,
     round1, round4,
 };
-use lablife_core::RulesetConfig;
+use lablife_core::RulesetSpec;
 use rayon::prelude::*;
 
 const ORDINAL_BGG_CENTERS: [f64; 5] = [3.6, 5.3, 6.6, 7.6, 8.7];
@@ -242,7 +242,7 @@ fn aggregate_metrics(
 pub struct AudienceInput<'a> {
     pub permutation_id: &'a str,
     pub label: &'a str,
-    pub ruleset: &'a RulesetConfig,
+    pub ruleset: &'a RulesetSpec,
     pub slices: &'a [PlayerCountTelemetrySlice],
 }
 

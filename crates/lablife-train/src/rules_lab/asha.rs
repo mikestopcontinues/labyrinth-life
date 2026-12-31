@@ -310,7 +310,7 @@ pub fn run_asha_sweep(
             let results_res: Vec<Result<SingleGameStats>> =
                 server.run_jobs_batched(&jobs, workers, fibers_per_bank, |job, eval| {
                     let sp = &specs[job.spec_idx];
-                    let rs = sp.ruleset.clone();
+                    let rs = sp.ruleset;
                     let p = job.players;
                     let tgt = job.target;
                     let g = job.game_idx;

@@ -104,7 +104,7 @@ describe('worker/roomLifecycle room init & join payload helpers', () => {
           seed: 'seed-b',
           maxPlayers: 4,
           targetPoints: 18,
-          ruleset: { marketMode: 'open2' },
+          ruleset: { board: 'pm18' },
           playerName: 'Mike',
         }),
       ),
@@ -114,7 +114,7 @@ describe('worker/roomLifecycle room init & join payload helpers', () => {
         seed: 'seed-b',
         maxPlayers: 4,
         targetPoints: 18,
-        rulesetJson: '{"marketMode":"open2"}',
+        rulesetJson: '{"board":"pm18"}',
         hostPlayerName: 'Mike',
       },
     });

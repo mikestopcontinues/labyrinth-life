@@ -1,7 +1,7 @@
 use crate::engine::{apply_action, create_game, get_acting_player_index, get_legal_actions};
 use crate::types::{
-    CardDef, EngineError, GameAction, GamePhase, GameState, PlayerId, Power, RulesetConfig,
-    RulesetError, RulesetSpec,
+    CardDef, EngineError, GameAction, GameOverReason, GamePhase, GameState, PlayerId, Power,
+    RulesetSpec, SanctuaryTarget,
 };
 use lablife_core::{GameReplay, Seed};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Canonical human-readable game event synthesized deterministically by `GameSession`.
-/// Shared identically across browser WASM, Cloudflare Workers, CLI, and test harnesses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameEvent {
@@ -52,7 +51,7 @@ impl GameSession {
         seed: impl AsRef<str>,
         player_names: Vec<String>,
         target_points: i16,
-        ruleset: RulesetConfig,
+        ruleset: RulesetSpec,
         prebuilt_deck: Option<Arc<[CardDef]>>,
         role_names_by_card: HashMap<u16, String>,
     ) -> Result<Self, EngineError> {
@@ -65,16 +64,6 @@ impl GameSession {
             ruleset,
             prebuilt_deck,
         )?;
-        let player_names = if state.is_twin_explorers && player_names.len() == 2 {
-            vec![
-                format!("{} · A", player_names[0]),
-                format!("{} · A", player_names[1]),
-                format!("{} · B", player_names[0]),
-                format!("{} · B", player_names[1]),
-            ]
-        } else {
-            player_names
-        };
         Ok(Self {
             seed,
             player_names,
@@ -86,7 +75,7 @@ impl GameSession {
         })
     }
 
-    /// Reconstructs a `GameSession` deterministically by replaying every recorded action in a `GameReplay`.
+    /// Reconstructs a `GameSession` deterministically from a `GameReplay`.
     pub fn replay_from(
         replay: &GameReplay<GameAction>,
         player_names: Option<Vec<String>>,
@@ -104,7 +93,7 @@ impl GameSession {
             replay.seed.clone(),
             names,
             replay.target_points,
-            replay.ruleset.to_config(),
+            replay.ruleset,
             prebuilt_deck,
             HashMap::new(),
         )?;
@@ -115,58 +104,58 @@ impl GameSession {
     }
 
     #[inline]
+    #[must_use]
     pub fn seed(&self) -> &Seed {
         &self.seed
     }
 
     #[inline]
+    #[must_use]
     pub fn state(&self) -> &GameState {
         &self.state
     }
 
     #[inline]
+    #[must_use]
     pub fn player_names(&self) -> &[String] {
         &self.player_names
     }
 
     #[inline]
+    #[must_use]
     pub fn events(&self) -> &[GameEvent] {
         &self.events
     }
 
     #[inline]
+    #[must_use]
     pub fn action_log(&self) -> &[GameAction] {
         &self.action_log
     }
 
     #[inline]
+    #[must_use]
     pub fn legal_actions(&self, limit: usize) -> Vec<GameAction> {
         get_legal_actions(&self.state, limit)
     }
 
     #[inline]
+    #[must_use]
     pub fn is_game_over(&self) -> bool {
         matches!(self.state.phase, GamePhase::GameOver { .. })
     }
 
-    /// Exports a compact, schema-versioned `GameReplay` (~1–2 KB) that reproduces this session bit-for-bit.
-    pub fn to_replay(&self) -> Result<GameReplay<GameAction>, RulesetError> {
-        let spec = RulesetSpec::try_from_config(&self.state.ruleset)?;
-        let logical_players = if self.state.is_twin_explorers {
-            2
-        } else {
-            self.state.players.len() as u8
-        };
-        Ok(GameReplay::new(
+    #[must_use]
+    pub fn to_replay(&self) -> GameReplay<GameAction> {
+        GameReplay::new(
             self.seed.clone(),
-            logical_players,
+            self.state.players.len() as u8,
             self.state.target_points,
-            spec,
+            *self.state.ruleset,
             self.action_log.clone(),
-        ))
+        )
     }
 
-    /// Applies `action`, appends deterministic human-readable events, and records the action in the replay log.
     pub fn apply(&mut self, action: GameAction) -> Result<TurnDelta, EngineError> {
         let next_state = apply_action(&self.state, action)?;
         let delta_events = synthesize_turn_events(
@@ -187,8 +176,7 @@ impl GameSession {
     }
 }
 
-/// Pure event synthesizer comparing `(prev, next, action)` — shared identically by `GameSession`
-/// and stateless wire callers (such as legacy snapshot-based WASM hooks).
+/// Pure deterministic event synthesizer comparing `(prev, next, action)`.
 pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
     prev_core: &GameState,
     next_core: &GameState,
@@ -355,45 +343,44 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                 None,
             );
         }
-        GameAction::UseAvatarAbility => {
-            let ab = prev_core.players[actor_id as usize].avatar_ability;
+        GameAction::PickGoalFromHand { card_id } => {
             push(
                 actor_id,
-                "avatar-ability",
-                format!("{actor_name} activated avatar ability {ab:?}."),
+                "goal-swap",
+                format!("{actor_name} selected card #{card_id} from hand as new Goal."),
                 None,
                 None,
                 None,
             );
         }
+        GameAction::CharmSwapCards {
+            own_card_id,
+            target_card_id,
+        } => {
+            let summary = if own_card_id.is_some() && target_card_id.is_some() {
+                format!("{actor_name} swapped a hand card via Charm.")
+            } else {
+                format!("{actor_name} peeked and declined to swap.")
+            };
+            push(
+                actor_id,
+                "charm-swap",
+                summary,
+                Some(Power::Charm),
+                None,
+                None,
+            );
+        }
         GameAction::ChoosePower { .. }
-        | GameAction::ChooseExhaustion { .. }
         | GameAction::ChooseVoidGoal { .. }
         | GameAction::SelectSwappedGoal { .. }
         | GameAction::DiscardHandCard { .. } => {}
-        GameAction::DraftMarketCard { card_id } => {
-            let msg = match card_id {
-                Some(cid) => format!("{actor_name} drafted card #{cid} from the Open Market."),
-                None => format!("{actor_name} drew blindly from the deck."),
-            };
-            push(actor_id, "draft-market", msg, None, None, None);
-        }
         GameAction::GreedReinventGoal { card_id } => {
             push(
                 actor_id,
                 "power",
                 format!("{actor_name} reinvented their Goal with card #{card_id}."),
                 Some(Power::Greed),
-                None,
-                None,
-            );
-        }
-        GameAction::PauseMoveToPlay => {
-            push(
-                actor_id,
-                "turn-order",
-                format!("{actor_name} paused mid-stride to play a card."),
-                None,
                 None,
                 None,
             );
@@ -420,6 +407,30 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                 );
             }
         }
+        GameAction::PowerSanctuary {
+            protect_self,
+            target,
+        } => {
+            if let GamePhase::ResolvePower { pending, .. } = &prev_core.phase {
+                let summary = match (protect_self, target) {
+                    (true, SanctuaryTarget::Card(cid)) => {
+                        format!("{actor_name} shielded self and card #{cid}.")
+                    }
+                    (false, SanctuaryTarget::Card(cid)) => {
+                        format!("{actor_name} shielded card #{cid}.")
+                    }
+                    (true, SanctuaryTarget::Perimeter) => {
+                        format!("{actor_name} shielded self and perimeter.")
+                    }
+                    (false, SanctuaryTarget::Perimeter) => {
+                        format!("{actor_name} shielded perimeter.")
+                    }
+                    (true, SanctuaryTarget::None) => format!("{actor_name} shielded self."),
+                    (false, SanctuaryTarget::None) => format!("{actor_name} used Sanctuary."),
+                };
+                push(actor_id, "power", summary, Some(pending.power), None, None);
+            }
+        }
         GameAction::PowerCuriosity { .. }
         | GameAction::PowerCharm { .. }
         | GameAction::PowerGusto
@@ -429,11 +440,9 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
         | GameAction::PowerBrawn { .. }
         | GameAction::PowerDeviance { .. }
         | GameAction::PowerCreativity { .. }
-        | GameAction::PowerCreativityMarket { .. }
         | GameAction::PowerKnowHow { .. }
-        | GameAction::PowerSanctuary { .. }
         | GameAction::PowerLuck
-        | GameAction::PowerPhilosophy { .. }
+        | GameAction::PowerPhilosophy
         | GameAction::PowerFaith { .. }
         | GameAction::PowerWit { .. }
         | GameAction::PowerGreed
@@ -464,43 +473,11 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
             None,
         );
     }
-    if next_core.telemetry.armageddons > prev_core.telemetry.armageddons {
-        push(
-            actor_id,
-            "armageddon",
-            "Armageddon! Uninhabited cards and discards reshuffled into draw pile.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if next_core.sudden_death && !prev_core.sudden_death {
-        push(
-            actor_id,
-            "sudden-death",
-            "Sudden Death invoked — no more draws!".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
-    if matches!(next_core.phase, GamePhase::DrawExhausted { .. })
-        && !matches!(prev_core.phase, GamePhase::DrawExhausted { .. })
-    {
-        push(
-            actor_id,
-            "draw-exhausted",
-            "Draw pile exhausted — leader must choose Sudden Death or Armageddon.".to_string(),
-            None,
-            None,
-            None,
-        );
-    }
     if let GamePhase::GameOver { winner_ids, reason } = &next_core.phase
         && !matches!(prev_core.phase, GamePhase::GameOver { .. })
     {
         match reason {
-            crate::types::GameOverReason::DeadlockTie => {
+            GameOverReason::DeadlockTie => {
                 push(
                     prev_core.active_player_index,
                     "deadlock-tie",
@@ -510,7 +487,7 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                     None,
                 );
             }
-            crate::types::GameOverReason::DrawExhausted => {
+            GameOverReason::DrawExhausted => {
                 push(
                     prev_core.active_player_index,
                     "draw-exhausted-draw",
@@ -521,8 +498,7 @@ pub fn synthesize_turn_events<S: std::hash::BuildHasher>(
                     None,
                 );
             }
-            crate::types::GameOverReason::TargetReached
-            | crate::types::GameOverReason::SuddenDeathEnded => {
+            GameOverReason::TargetReached => {
                 let names: Vec<String> = winner_ids.iter().map(|&id| name_of(id)).collect();
                 push(
                     winner_ids.first().copied().unwrap_or(actor_id),
@@ -549,7 +525,7 @@ mod tests {
             "session-replay-smoke",
             vec!["Alice".to_string(), "Bob".to_string()],
             7,
-            RulesetConfig::canonical(),
+            RulesetSpec::canonical(),
             None,
             HashMap::new(),
         )
@@ -565,7 +541,7 @@ mod tests {
         }
 
         assert_ne!(session.events(), []);
-        let replay = session.to_replay().expect("export replay");
+        let replay = session.to_replay();
         let replayed = GameSession::replay_from(
             &replay,
             Some(vec!["Alice".to_string(), "Bob".to_string()]),

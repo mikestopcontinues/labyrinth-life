@@ -82,12 +82,7 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   expect(canvasBox?.height ?? 0).toBeGreaterThan(150);
 
   const boardOptions = await page.locator('#rules-board-filter option').allTextContents();
-  expect(boardOptions).toEqual([
-    'All boards',
-    'Open table',
-    'Play Mat · 18 loops',
-    'Play Mat · 9 loops',
-  ]);
+  expect(boardOptions).toEqual(['All boards', 'Open Table', 'Playmat (18 Loops)']);
   await expect(page.locator('#rules-board-filter')).toHaveValue('all');
 
   // Breakout Odds and Y-axis lens switcher removed: BGG Rating only
@@ -107,12 +102,18 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   await expect(targetCurvesSection.getByRole('button', { name: 'Stacked' })).toHaveCount(0);
   await expect(targetCurvesSection.getByRole('button', { name: 'Overlaid' })).toHaveCount(0);
 
-  // Canonical 5-category selector bar: Void & Market + Endgame share Row 2, Powers on Row 3
+  // Canonical 5-category selector bar: Table & Movement, Hazards, Void Swap on Row 1; Endgame Row 2; Powers Row 3
   const controlsSection = page.getByLabel('Active ruleset controls');
   const categoryLabels = await controlsSection.locator('[data-cat-label]').allTextContents();
-  expect(categoryLabels).toEqual(['Board & Turn', 'Hazards', 'Void & Market', 'Endgame', 'Powers']);
+  expect(categoryLabels).toEqual(['Table & Movement', 'Hazards', 'Void Swap', 'Endgame', 'Powers']);
+  const tableBox = await controlsSection
+    .locator('[data-cat-label]', { hasText: 'Table & Movement' })
+    .boundingBox();
+  const hazardsBox = await controlsSection
+    .locator('[data-cat-label]', { hasText: 'Hazards' })
+    .boundingBox();
   const voidBox = await controlsSection
-    .locator('[data-cat-label]', { hasText: 'Void & Market' })
+    .locator('[data-cat-label]', { hasText: 'Void Swap' })
     .boundingBox();
   const endgameBox = await controlsSection
     .locator('[data-cat-label]', { hasText: 'Endgame' })
@@ -120,14 +121,15 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   const powersBox = await controlsSection
     .locator('[data-cat-label]', { hasText: 'Powers' })
     .boundingBox();
-  expect(Math.abs((endgameBox?.y ?? 0) - (voidBox?.y ?? 999))).toBeLessThan(10);
-  expect(endgameBox?.x ?? 0).toBeGreaterThan(voidBox?.x ?? 999);
-  expect(powersBox?.y ?? 0).toBeGreaterThan((voidBox?.y ?? 0) + 20);
+  expect(Math.abs((hazardsBox?.y ?? 0) - (tableBox?.y ?? 999))).toBeLessThan(10);
+  expect(voidBox?.x ?? 0).toBeGreaterThan(hazardsBox?.x ?? 999);
+  expect(endgameBox?.y ?? 0).toBeGreaterThan((tableBox?.y ?? 0) + 20);
+  expect(powersBox?.y ?? 0).toBeGreaterThan((endgameBox?.y ?? 0) + 20);
 
   // Canonical multi-line formatting: 3 lines per trade-off row, zero raw slugs or selector prefixes
   const firstTradeOffLink = page.locator('table tbody tr a').first();
   const tradeOffRowText = await firstTradeOffLink.innerText();
-  expect(tradeOffRowText).not.toContain('physical-only');
+  expect(tradeOffRowText).not.toContain('draw2-pick1');
   expect(tradeOffRowText).not.toContain('canon3');
   expect(tradeOffRowText).not.toContain('draw3-keep3');
   expect(tradeOffRowText).not.toContain('Luck:');
@@ -150,13 +152,15 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   const bggUrl = page.url();
   expect(decodeURIComponent(bggUrl)).toContain(FIXTURE_KEYS.bestBgg);
   expect(bggUrl).not.toBe(aiUrl);
-  // Verify Wave-A/B Playtest deep-link carries compact Open Market & Twin Explorers params cleanly
+  // Verify v13 Playtest deep-link carries compact 2-char axis params cleanly (no legacy rx)
   const playtestLink = page.getByRole('link', { name: /Playtest/i }).first();
   await expect(playtestLink).toBeVisible();
   const playtestHref = (await playtestLink.getAttribute('href')) ?? '';
-  expect(playtestHref).toContain('mk=open-3');
-  expect(playtestHref).toContain('tp=twin-explorers-sum');
-  expect(playtestHref).toContain('players=2');
+  expect(playtestHref).toContain('ch=three-act-33-66');
+  expect(playtestHref).toContain('sh=luck-only');
+  expect(playtestHref).toContain('sm=self-and-perim');
+  expect(playtestHref).toContain('lk=draw2-keep3');
+  expect(playtestHref).not.toContain('rx=');
 
   await bestTradeoffBtn.click();
   await expect(bestTradeoffBtn).toHaveAttribute('aria-pressed', 'true');
@@ -219,12 +223,12 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   });
   try {
     beforeH = await page.evaluate(() => document.body.scrollHeight);
-    const moveFirstSwapBtn = page.getByRole('button', { name: 'Set Turn order to move-first' });
-    await expect(moveFirstSwapBtn).toBeVisible();
+    const stopSwapBtn = page.getByRole('button', { name: 'Set Hazard Movement to stop' });
+    await expect(stopSwapBtn).toBeVisible();
     const tunerResponsePromise = page.waitForResponse(
       (res) => res.url().includes('/api/rules/tuner') && res.status() === 200,
     );
-    await moveFirstSwapBtn.click();
+    await stopSwapBtn.click();
     await tunerInFlight;
     midH = await page.evaluate(() => document.body.scrollHeight);
     midCurves = await page.locator('#tuner-target-curves').count();
@@ -252,14 +256,16 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
   inv.assertClean();
 });
 
-test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk and persists across reload', async ({
+test('Test on GPU (unmocked) writes canonical v13 priority-requests.json to disk and persists across reload', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
   const prioPath = path.join(E2E_DATA_DIR, 'priority-requests.json');
 
-  await page.goto(`/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV10)}`);
-  await expect(page.getByRole('button', { name: /Board: Play Mat · 18 loops/ })).toBeVisible({
+  await page.goto(`/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV13)}`);
+  await expect(
+    page.getByRole('button', { name: /Board Topology: Playmat \(18 Loops\)/ }),
+  ).toBeVisible({
     timeout: 15_000,
   });
 
@@ -280,11 +286,14 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   expect(diskData.requests).toHaveLength(4);
   for (const req of diskData.requests) {
     expect(req.axes.board).toBe('pm18');
-    expect(req.axes.move_steps).toBe('5');
-    expect(req.axes.power_use).toBe('optional');
-    expect(req.axes.fresh_hex).toBe('exclude-turn-start');
-    expect(req.axes.goal_swap).toBe('crossroads3');
-    expect(req.axes.deck_exhaustion).toBe('reshuffle');
+    expect(req.axes.hazard_move).toBe('ricochet');
+    expect(req.axes.fresh_hex).toBe('once-per-turn');
+    expect(req.axes.goal_swap).toBe('draw1-pick-hand');
+    expect(req.axes.stealth_mode).toBe('local-teleport');
+    expect(req.axes.charm_mode).toBe('peek-and-swap');
+    expect(req.axes.chapters_mode).toBe('midlife-50');
+    expect(req.axes.side_hustle_mode).toBe('greed-only');
+    expect(req.axes.greed_reinvention).toBe('on');
   }
 
   await page.reload();
@@ -294,7 +303,7 @@ test('Test on GPU (unmocked) writes canonical v10 priority-requests.json to disk
   inv.assertClean();
 });
 
-test('Progress (/rules/progress) combines convergence chart with Sweep config, uses canonical hazard labels, and saves updated grid to disk', async ({
+test('Progress (/rules/progress) combines convergence chart with Sweep config, uses canonical v13 labels, and saves updated grid to disk', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
@@ -306,18 +315,18 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   // Convergence figure kept; legacy loop logs and Live Data Files removed
   await expect(page.getByRole('heading', { level: 2, name: /Data Files/ })).toHaveCount(0);
 
-  // Canonical 5-category Sweep sections in exact order (#02–#07; #01 Convergence shown when >=2 points)
+  // Canonical 5-category Sweep sections in exact order (+ Sampler & GPU Budget)
   const progressHeadings = await page.locator('main h2').allTextContents();
   expect(progressHeadings.filter((h) => h !== 'Search Convergence')).toEqual([
-    'Board & Turn',
+    'Table & Movement',
     'Hazards',
-    'Void & Market',
+    'Void Swap',
     'Powers',
     'Endgame',
     'Sampler & GPU Budget',
   ]);
 
-  // Declutter checks: no Presets, no Estimated Coverage, no coherence checkbox, no Batch Size, #06 expanded
+  // Declutter checks: no Presets, no Estimated Coverage, no coherence checkbox, no Batch Size, Sampler expanded
   await expect(page.getByText('Presets', { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Estimated Coverage/)).toHaveCount(0);
   await expect(page.locator('#sweep-require-coherent')).toHaveCount(0);
@@ -326,22 +335,16 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   await expect(page.getByRole('heading', { level: 2, name: 'Sampler & GPU Budget' })).toBeVisible();
   await expect(page.locator('#sweep-max-cell-n')).toBeVisible();
 
-  // Canonical hazard, movement, sanctuary, and command labels
-  await expect(page.getByRole('checkbox', { name: /Walls & Void.*0 \/ −1 \/ −1/ })).toBeVisible();
-  await expect(
-    page.getByRole('checkbox', { name: /Mismatch & Walls.*−1 \/ −1 \/ 0/ }),
-  ).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /Mismatch.*−1 \/ 0 \/ 0/ })).toBeVisible();
-  await expect(
-    page.getByRole('checkbox', { name: /Mismatch, Walls, & Void.*−1 \/ −1 \/ −1/ }),
-  ).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /Canonical \(5\)/ })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /Ring & Pawns/ })).toBeVisible();
+  // Canonical v13 movement, sanctuary, command, and stealth labels
+  await expect(page.getByRole('checkbox', { name: /Bounce Both/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Canonical 5/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Self & Card/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Local Teleport/ })).toBeVisible();
 
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
 
-  const pm18Chip = page.getByRole('checkbox', { name: /Play Mat · 18 loops/i });
+  const pm18Chip = page.getByRole('checkbox', { name: /Playmat \(18 Loops\)/i });
   await expect(pm18Chip).toBeVisible();
   await pm18Chip.click();
   await saveBtn.click();

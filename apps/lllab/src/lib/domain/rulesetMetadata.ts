@@ -21,7 +21,7 @@ export const PLAYER_COUNT_COLORS: Record<number, string> = {
 
 export type RuleCategoryKey = SweepAxisGroup;
 
-export type EditableAxisKey = SweepAxisKey | 'move_steps' | 'target_offset';
+export type EditableAxisKey = SweepAxisKey | 'target_offset';
 
 export interface AxisDescriptor {
   readonly key: EditableAxisKey;
@@ -33,9 +33,9 @@ export interface AxisDescriptor {
 }
 
 const SWEEP_GROUP_HEADERS: readonly { readonly key: RuleCategoryKey; readonly label: string }[] = [
-  { key: 'turn', label: 'Board & Turn' },
+  { key: 'turn', label: 'Table & Movement' },
   { key: 'hazards', label: 'Hazards' },
-  { key: 'void', label: 'Void & Market' },
+  { key: 'void', label: 'Void Swap' },
   { key: 'powers', label: 'Powers' },
   { key: 'endgame', label: 'Endgame' },
 ];
@@ -88,15 +88,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = SWEEP_GROUP_HEADERS.flat
       ...(powerSwatch ? { powerSwatch } : {}),
     });
   }
-  if (key === 'turn') {
-    descriptors.push({
-      key: 'move_steps',
-      label: 'Move steps',
-      shortLabel: 'Steps',
-      group: 'turn',
-      description: 'Base steps per Move action (and Gusto move steps): fixed at 5.',
-    });
-  } else if (key === 'endgame') {
+  if (key === 'endgame') {
     descriptors.push({
       key: 'target_offset',
       label: 'Point targets',
@@ -111,10 +103,7 @@ export const EDITABLE_AXES: readonly AxisDescriptor[] = SWEEP_GROUP_HEADERS.flat
 export const BOARD_OPTIONS: readonly { readonly value: string; readonly label: string }[] =
   AXIS_BY_SWEEP_KEY.board.options.map((opt) => ({ value: opt.value, label: opt.label }));
 
-const KEEP_NON_SWEEP_IN_CANONICAL: ReadonlySet<string> = new Set([
-  'sanctuary_mode',
-  'know_how_override',
-]);
+const KEEP_NON_SWEEP_IN_CANONICAL: ReadonlySet<string> = new Set(['sanctuary_mode']);
 
 const canonicalValuesFor = (key: SweepAxisKey): readonly string[] =>
   AXIS_BY_SWEEP_KEY[key].options
@@ -123,28 +112,18 @@ const canonicalValuesFor = (key: SweepAxisKey): readonly string[] =>
 
 export const CANONICAL_AXIS_VALUES: Record<EditableAxisKey, readonly string[]> = {
   board: canonicalValuesFor('board'),
-  turn_order: canonicalValuesFor('turn_order'),
-  move_steps: ['5'],
-  power_use: canonicalValuesFor('power_use'),
-  hazards: canonicalValuesFor('hazards'),
-  void_rule: canonicalValuesFor('void_rule'),
-  goal_swap: canonicalValuesFor('goal_swap'),
-  fresh_hex: canonicalValuesFor('fresh_hex'),
   hazard_move: canonicalValuesFor('hazard_move'),
-  luck: canonicalValuesFor('luck'),
+  fresh_hex: canonicalValuesFor('fresh_hex'),
+  goal_swap: canonicalValuesFor('goal_swap'),
   sanctuary_slot: canonicalValuesFor('sanctuary_slot'),
   sanctuary_mode: canonicalValuesFor('sanctuary_mode'),
+  luck: canonicalValuesFor('luck'),
+  philosophy_mode: canonicalValuesFor('philosophy_mode'),
   command: canonicalValuesFor('command'),
-  know_how_override: canonicalValuesFor('know_how_override'),
-  deck_exhaustion: canonicalValuesFor('deck_exhaustion'),
-  market_mode: canonicalValuesFor('market_mode'),
+  stealth_mode: canonicalValuesFor('stealth_mode'),
+  charm_mode: canonicalValuesFor('charm_mode'),
   chapters_mode: canonicalValuesFor('chapters_mode'),
   side_hustle_mode: canonicalValuesFor('side_hustle_mode'),
   greed_reinvention: canonicalValuesFor('greed_reinvention'),
-  last_lap_finale: canonicalValuesFor('last_lap_finale'),
-  mid_stride_play: canonicalValuesFor('mid_stride_play'),
-  creativity_mode: canonicalValuesFor('creativity_mode'),
-  faith_mode: canonicalValuesFor('faith_mode'),
-  two_player_mode: canonicalValuesFor('two_player_mode'),
   target_offset: ['0'],
 };

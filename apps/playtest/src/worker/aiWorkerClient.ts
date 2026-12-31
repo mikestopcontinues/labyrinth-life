@@ -1,4 +1,5 @@
-import type { AiDifficulty, GameAction, RulesetConfig, SimulationReport } from '@lablife/engine';
+import type { RulesetSpec } from '@lablife/contract';
+import type { AiDifficulty, GameAction, SimulationReport } from '@lablife/engine';
 import {
   isAlphaZeroDifficulty,
   type AiWorkerRequest,
@@ -32,8 +33,8 @@ type BalanceBatchParams = {
   readonly games: number;
   readonly playerCount: number;
   readonly difficulty: AiDifficulty;
-  readonly rulesetA: RulesetConfig;
-  readonly rulesetB: RulesetConfig | null;
+  readonly rulesetA: RulesetSpec;
+  readonly rulesetB: RulesetSpec | null;
   readonly seedPrefix: string;
 };
 

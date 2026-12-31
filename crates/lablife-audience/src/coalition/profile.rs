@@ -3,33 +3,25 @@ use super::{
     PlayerCountTelemetrySlice, round4,
 };
 use lablife_core::{
-    BoardModifyScope, CommandMode, DevianceMode, FreshHexMode, GoalSwapMode, HazardMoveMode,
-    KnowHowMode, LuckMode, PlaymatRimMode, Power, RulesetConfig, TurnOrderMode, VoidBehavior,
+    BoardTopology, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode, HazardMoveMode,
+    RulesetSpec,
 };
 
-fn compute_playmat_profile(ruleset: &RulesetConfig) -> &'static str {
-    if !ruleset.infinite_playmat {
-        return "open_table";
-    }
-    match ruleset.playmat_rim_mode {
-        PlaymatRimMode::Full18Loops => "pm18_forgiving",
-        PlaymatRimMode::Half9Loops => "pm9_balanced",
-        PlaymatRimMode::SixLoops => "pm6_taut",
+fn compute_playmat_profile(ruleset: &RulesetSpec) -> &'static str {
+    match ruleset.board {
+        BoardTopology::Open => "open_table",
+        BoardTopology::Playmat18 => "pm18_forgiving",
     }
 }
 
 pub fn compute_deduction_and_teach_diagnostics(
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     slices: &[PlayerCountTelemetrySlice],
 ) -> DeductionAndTeachDiagnostics {
-    let neg_mismatch = f64::from(ruleset.mismatch_points.min(0)).abs();
-    let neg_dead_end = f64::from(ruleset.dead_end_penalty.min(0)).abs();
-    let neg_void = f64::from(ruleset.void_points.min(0)).abs();
-
-    let negative_deduction_channels = usize::from(neg_mismatch > 0.0)
-        + usize::from(neg_dead_end > 0.0)
-        + usize::from(neg_void > 0.0);
-    let deduction_magnitude_sum = (neg_mismatch + neg_dead_end + neg_void).round() as i32;
+    // Baked v13 constants: physical-only hazards (0 / -1 / -1), allow_negative_scores=false,
+    // turn_order=choice, power_use=optional, all 16 powers active, no sabotage cooldown.
+    let negative_deduction_channels = 2usize;
+    let deduction_magnitude_sum = 2i32;
 
     let mean_hazards_per_game = if slices.is_empty() {
         3.2
@@ -55,100 +47,50 @@ pub fn compute_deduction_and_teach_diagnostics(
             / (slices.len() as f64)
     };
 
-    let below_zero_multiplier = if ruleset.allow_negative_scores {
-        1.35
-    } else {
-        1.0
+    let involuntary_push_amplifier = match ruleset.command {
+        CommandMode::Canon5 | CommandMode::Canon3 => 1.22,
+        CommandMode::Hijack3 => 1.0,
     };
-    let involuntary_push_amplifier = if ruleset.command_mode == CommandMode::Canonical {
-        1.22
-    } else {
-        1.0
-    };
-    let weighted_channel_severity = 0.21 * neg_mismatch
-        + 0.08 * neg_dead_end
-        + 0.07 * neg_void
-        + 0.14 * (neg_mismatch - 1.0).max(0.0)
-        + 0.11 * (neg_dead_end - 1.0).max(0.0)
-        + 0.1 * (neg_void - 1.0).max(0.0);
+    let weighted_channel_severity = 0.08 + 0.07;
     let raw_loss_sting = 2.25
-        * below_zero_multiplier
         * involuntary_push_amplifier
         * mean_sting_rate
         * weighted_channel_severity
         * (0.65 + mean_hazards_per_game / 8.0).clamp(0.65, 1.6);
 
-    let disabled_cnt = ruleset.disabled_powers_mask.count_ones() as usize;
-    let active_power_count = 16usize.saturating_sub(disabled_cnt).max(4) as f64;
-    let mut distinct_mags: Vec<i32> = Vec::with_capacity(3);
-    for mag in [neg_mismatch as i32, neg_dead_end as i32, neg_void as i32] {
-        if mag > 0 && !distinct_mags.contains(&mag) {
-            distinct_mags.push(mag);
-        }
-    }
-    let distinct_penalty_magnitudes = distinct_mags.len();
-
-    let hazard_move_teach_tax = match ruleset.hazard_move_mode {
-        HazardMoveMode::RicochetWallsStopVoid => 0.42,
+    let hazard_move_teach_tax = match ruleset.hazard_move {
         HazardMoveMode::Ricochet => 0.35,
-        HazardMoveMode::StopOnHazard => 0.0,
+        HazardMoveMode::Stop => 0.0,
     };
-    let know_how_override_teach_tax = match ruleset.know_how_mode {
-        KnowHowMode::RemoveAndDraw => 0.18,
-        KnowHowMode::Sanctuary => 0.14,
-        KnowHowMode::RemoveOnly => 0.0,
-    };
-    let deviance_override_teach_tax = match ruleset.deviance_mode {
-        DevianceMode::Sanctuary => 0.14,
-        DevianceMode::SwapCards => 0.0,
-    };
-    let command_teach_tax = match ruleset.command_mode {
-        CommandMode::HijackScore => 0.18,
-        CommandMode::Canonical | CommandMode::PositionalOnly => 0.0,
-    };
-    let luck_teach_tax = match ruleset.luck_mode {
-        LuckMode::TopDeckPower => 0.10,
-        LuckMode::Sanctuary => 0.14,
-        LuckMode::DiscardAndDraw | LuckMode::Draw2Keep3 | LuckMode::Draw3Keep3 => 0.0,
-    };
-    let optional_power_teach_delta = if ruleset.optional_power { -0.15 } else { 0.0 };
-    let fresh_hex_teach_tax = match ruleset.fresh_hex_mode {
-        FreshHexMode::Off => 0.0,
-        FreshHexMode::OncePerTurn => 0.12,
-        FreshHexMode::ExcludeTurnStart => 0.20,
-    };
-    let goal_swap_teach_tax = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
-        match ruleset.goal_swap_mode {
-            GoalSwapMode::BlindTop => 0.0,
-            GoalSwapMode::Draw2Pick1 => 0.15,
-            GoalSwapMode::Crossroads3 => 0.25,
-        }
+    // Uniform 0.14 Sanctuary teach tax across Know-How, Luck, and Philosophy slots.
+    let sanctuary_teach_tax = if ruleset.defense.sanctuary_scope().is_some() {
+        0.14
     } else {
         0.0
     };
+    let command_teach_tax = match ruleset.command {
+        CommandMode::Hijack3 => 0.18,
+        CommandMode::Canon5 | CommandMode::Canon3 => 0.0,
+    };
+    let fresh_hex_teach_tax = match ruleset.fresh_hex {
+        FreshHexMode::Off => 0.0,
+        FreshHexMode::OncePerTurn => 0.12,
+    };
+    // draw1-pick-hand stays neutral vs blind-top on fixed telemetry.
+    let goal_swap_teach_tax = match ruleset.goal_swap {
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::Draw2Pick1 => 0.15,
+    };
     let estimated_teach_minutes = round4(
-        (3.2 + 0.09 * active_power_count
-            + if ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn {
-                0.45
-            } else {
-                0.0
-            }
-            + 0.16 * ((negative_deduction_channels as f64) - 2.0).max(0.0)
-            + 0.3 * (distinct_penalty_magnitudes.saturating_sub(1) as f64)
+        (3.2_f64 + 0.09 * 16.0
+            + 0.45 // turn_order=choice
             + hazard_move_teach_tax
-            + know_how_override_teach_tax
-            + deviance_override_teach_tax
+            + sanctuary_teach_tax
             + command_teach_tax
-            + luck_teach_tax
-            + optional_power_teach_delta
+            - 0.15 // power_use=optional
             + fresh_hex_teach_tax
-            + goal_swap_teach_tax
-            + if ruleset.sabotage_cooldown_turns > 0 {
-                0.45
-            } else {
-                0.0
-            })
-        .max(2.5),
+            + goal_swap_teach_tax)
+            .max(2.5),
     );
 
     let mean_dodge = round4(if slices.is_empty() {
@@ -176,20 +118,6 @@ pub fn compute_deduction_and_teach_diagnostics(
     let exploit_gameyness_penalty =
         round4((wall_dodge_term + live_void_exploit_term).clamp(0.0, 0.45));
 
-    let low_stakes_flatness_penalty = round4(
-        if neg_dead_end == 0.0 && neg_mismatch == 0.0 && neg_void == 0.0 {
-            0.36
-        } else if neg_dead_end == 0.0 && neg_mismatch == 0.0 {
-            0.25
-        } else if neg_dead_end == 0.0 {
-            0.12
-        } else if neg_void == 0.0 && neg_mismatch == 0.0 {
-            0.03
-        } else {
-            0.0
-        },
-    );
-
     DeductionAndTeachDiagnostics {
         negative_deduction_channels,
         deduction_magnitude_sum,
@@ -198,7 +126,7 @@ pub fn compute_deduction_and_teach_diagnostics(
         mean_dead_end_dodge_rate_per_100_turns: mean_dodge,
         mean_live_goal_void_rate_per_100_turns: mean_live_void,
         exploit_gameyness_penalty,
-        low_stakes_flatness_penalty,
+        low_stakes_flatness_penalty: 0.0,
         playmat_profile: compute_playmat_profile(ruleset),
     }
 }
@@ -206,7 +134,7 @@ pub fn compute_deduction_and_teach_diagnostics(
 pub fn translate_telemetry_to_design_profile(
     permutation_id: &str,
     label: &str,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     slices: &[PlayerCountTelemetrySlice],
     diag: &DeductionAndTeachDiagnostics,
     poll: &[BggPlayerCountPollRow],
@@ -261,9 +189,9 @@ pub fn translate_telemetry_to_design_profile(
         * inv_len;
     let dead_turn_excess = (0.55 - mean_scoring_rate).clamp(0.0, 0.35);
 
-    let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 }
-        - if ruleset.luck_mode == LuckMode::Sanctuary {
+    // Baked v13 constants: turn_order=choice (43.0s/turn), Luck=Sanctuary removes TrimHand (-1.2s/t).
+    let seconds_per_turn = 43.0
+        - if matches!(ruleset.defense, DefenseSlot::Luck { .. }) {
             1.2
         } else {
             0.0
@@ -292,15 +220,11 @@ pub fn translate_telemetry_to_design_profile(
         (1.0 - (play_time_minutes_exact - 24.0).max(0.0) / 65.0 - 0.22 * dead_turn_excess)
             .clamp(0.0, 1.0);
 
-    let disabled_cnt = ruleset.disabled_powers_mask.count_ones() as usize;
-    let active_power_count = 16usize.saturating_sub(disabled_cnt).max(4) as f64;
-    let has_sanctuary = ruleset.know_how_mode == KnowHowMode::Sanctuary
-        || ruleset.deviance_mode == DevianceMode::Sanctuary
-        || ruleset.luck_mode == LuckMode::Sanctuary;
+    let has_sanctuary = ruleset.defense.sanctuary_scope().is_some();
 
     let weight = (1.5
-        + 0.025 * active_power_count
-        + if is_choice_turn { 0.14 } else { 0.0 }
+        + 0.025 * 16.0
+        + 0.14 // turn_order=choice
         + 0.045 * (diag.negative_deduction_channels as f64)
         + 0.03 * (diag.estimated_teach_minutes - 5.4).max(0.0))
     .clamp(1.2, 3.2);
@@ -317,61 +241,42 @@ pub fn translate_telemetry_to_design_profile(
     let empirical_skill = if skill_cnt > 0 {
         skill_sum / (skill_cnt as f64)
     } else {
-        0.56 + if is_choice_turn { 0.03 } else { 0.0 } + if has_sanctuary { 0.02 } else { 0.0 }
+        0.59 + if has_sanctuary { 0.02 } else { 0.0 }
     };
 
     let base_playmat_spatial = match diag.playmat_profile {
         "open_table" => 0.94,
-        "pm9_balanced" | "pm6_taut" => 0.93,
         _ => 0.9,
     };
-    let fresh_hex_spatial_bonus = match ruleset.fresh_hex_mode {
+    let fresh_hex_spatial_bonus = match ruleset.fresh_hex {
         FreshHexMode::OncePerTurn => 0.015,
-        FreshHexMode::Off | FreshHexMode::ExcludeTurnStart => 0.0,
+        FreshHexMode::Off => 0.0,
     };
     let playmat_spatial_score = (base_playmat_spatial + fresh_hex_spatial_bonus
-        - 0.34 * diag.exploit_gameyness_penalty
-        - 0.42 * diag.low_stakes_flatness_penalty)
+        - 0.34 * diag.exploit_gameyness_penalty)
         .clamp(0.45, 0.96);
 
-    let zero_point_wall_bounce_softness = if matches!(
-        ruleset.hazard_move_mode,
-        HazardMoveMode::RicochetWallsStopVoid | HazardMoveMode::Ricochet
-    ) && ruleset.dead_end_penalty == 0
-    {
-        -0.025
-    } else {
-        0.0
-    };
-    let fresh_hex_agency_bonus = match ruleset.fresh_hex_mode {
+    let fresh_hex_agency_bonus = match ruleset.fresh_hex {
         FreshHexMode::Off => 0.0,
         FreshHexMode::OncePerTurn => 0.02,
-        FreshHexMode::ExcludeTurnStart => 0.01,
     };
-    let goal_swap_agency_bonus = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
-        match ruleset.goal_swap_mode {
-            GoalSwapMode::BlindTop => 0.0,
-            GoalSwapMode::Draw2Pick1 => 0.03,
-            GoalSwapMode::Crossroads3 => 0.035,
-        }
-    } else {
-        0.0
+    let goal_swap_agency_bonus = match ruleset.goal_swap {
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::Draw2Pick1 => 0.03,
     };
 
+    // Baked v13 constants: turn_order=choice (+0.02), power_use=optional (+0.02).
     let agency_control = (0.42
         + 0.38 * empirical_skill
-        + if is_choice_turn { 0.02 } else { 0.0 }
+        + 0.04
         + if has_sanctuary { 0.02 } else { 0.0 }
-        + if ruleset.optional_power { 0.02 } else { 0.0 }
         + fresh_hex_agency_bonus
         + goal_swap_agency_bonus
-        + zero_point_wall_bounce_softness
         - 0.18 * dead_turn_excess
         - 0.35 * mean_sd
         - 0.25 * mean_fizzle
         - 0.16 * diag.prospect_loss_aversion_penalty
-        - 0.36 * diag.exploit_gameyness_penalty
-        - 0.38 * diag.low_stakes_flatness_penalty)
+        - 0.36 * diag.exploit_gameyness_penalty)
         .clamp(0.1, 0.98);
 
     let mut sweet_max = 2usize;
@@ -390,28 +295,6 @@ pub fn translate_telemetry_to_design_profile(
 
     let excess_live_void_ratio =
         (diag.mean_live_goal_void_rate_per_100_turns - 0.58).clamp(0.0, 1.6);
-    let unprinted_legibility_tax =
-        if ruleset.know_how_mode == KnowHowMode::RemoveAndDraw {
-            0.026
-        } else {
-            0.0
-        } + if ruleset.hazard_move_mode == HazardMoveMode::RicochetWallsStopVoid {
-            0.012
-        } else {
-            0.0
-        };
-    let unprinted_hesitation_tax = if ruleset.know_how_mode == KnowHowMode::RemoveAndDraw {
-        0.012
-    } else {
-        0.0
-    };
-    let goal_swap_ap_tax = if ruleset.void_behavior == VoidBehavior::OptionalSwap
-        && ruleset.goal_swap_mode == GoalSwapMode::Crossroads3
-    {
-        0.04
-    } else {
-        0.0
-    };
 
     let stall_ap_lockout_risk = (0.04
         + 0.55 * mean_dl
@@ -423,77 +306,26 @@ pub fn translate_telemetry_to_design_profile(
             * (mean_hazards / 6.0).clamp(0.0, 1.0)
         + 0.07 * (5.0 - sweet_max_cont).max(0.0)
         + 0.14 * excess_live_void_ratio
-        + 0.15 * dead_turn_excess
-        + goal_swap_ap_tax
-        + unprinted_hesitation_tax)
+        + 0.15 * dead_turn_excess)
         .clamp(0.02, 0.95);
 
-    let is_disabled = |p: Power| (ruleset.disabled_powers_mask & (1u16 << p.index())) != 0;
-    let command_sharpness = if is_disabled(Power::Command) {
-        0.0
-    } else if ruleset.command_mode == CommandMode::PositionalOnly {
-        0.14
-    } else if ruleset.command_mode == CommandMode::HijackScore {
-        0.22
-    } else {
-        0.28
+    let command_sharpness = match ruleset.command {
+        CommandMode::Hijack3 => 0.22,
+        CommandMode::Canon5 | CommandMode::Canon3 => 0.28,
     };
-    let theft_sharpness = if is_disabled(Power::Charm) { 0.0 } else { 0.12 }
-        + if is_disabled(Power::Lust) { 0.0 } else { 0.08 }
-        + if ruleset.deviance_mode == DevianceMode::Sanctuary || is_disabled(Power::Deviance) {
-            0.0
-        } else {
-            0.08
-        };
-    let scope_factor = match ruleset.board_modify_scope {
-        BoardModifyScope::AdjacentToSelf => 0.72,
-        BoardModifyScope::AdjacentToAnyPlayer => 0.86,
-        BoardModifyScope::AnyBoard => 1.0,
-    };
-    let cooldown_damping = if ruleset.sabotage_cooldown_turns > 0 {
-        0.84
-    } else {
-        1.0
-    };
-    let wall_trap_teeth = if diag.low_stakes_flatness_penalty >= 0.3 {
-        0.56
-    } else if diag.low_stakes_flatness_penalty >= 0.2 {
-        0.68
-    } else if diag.low_stakes_flatness_penalty >= 0.1 {
-        0.86
-    } else {
-        1.0
-    };
-    let direct_conflict_teeth = ((0.24f64 + command_sharpness + theft_sharpness)
-        * scope_factor
-        * cooldown_damping
-        * wall_trap_teeth)
-        .clamp(0.1, 0.95);
-    let peaceful_cozy_signal =
-        round4((0.08 + 1.55 * diag.low_stakes_flatness_penalty).clamp(0.08, 0.72));
+    let theft_sharpness = 0.28;
+    let direct_conflict_teeth = (0.24f64 + command_sharpness + theft_sharpness).clamp(0.1, 0.95);
+    let peaceful_cozy_signal = 0.08_f64;
 
-    let command_chaos_tax = if is_disabled(Power::Command) {
-        0.0
-    } else if ruleset.command_mode == CommandMode::HijackScore {
-        0.015
-    } else if ruleset.command_mode == CommandMode::Canonical {
-        0.02 * f64::from(ruleset.command_steps.saturating_sub(2))
-    } else {
-        0.0
-    };
-    let top_deck_chaos_tax = if ruleset.luck_mode == LuckMode::TopDeckPower {
-        0.015
-    } else {
-        0.0
-    };
-    let goal_swap_chaos_delta = if ruleset.void_behavior == VoidBehavior::OptionalSwap {
-        match ruleset.goal_swap_mode {
-            GoalSwapMode::BlindTop => 0.0,
-            GoalSwapMode::Draw2Pick1 => -0.015,
-            GoalSwapMode::Crossroads3 => -0.02,
+    let command_chaos_tax = match ruleset.command {
+        CommandMode::Hijack3 => 0.015,
+        CommandMode::Canon5 | CommandMode::Canon3 => {
+            0.02 * f64::from(ruleset.command_steps().saturating_sub(2))
         }
-    } else {
-        0.0
+    };
+    let goal_swap_chaos_delta = match ruleset.goal_swap {
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::Draw2Pick1 => -0.015,
     };
 
     let arbitrary_chaos_risk = (0.08
@@ -502,7 +334,6 @@ pub fn translate_telemetry_to_design_profile(
         + 0.32 * diag.exploit_gameyness_penalty
         + if has_sanctuary { 0.0 } else { 0.012 }
         + command_chaos_tax
-        + top_deck_chaos_tax
         + goal_swap_chaos_delta)
         .clamp(0.03, 0.85);
     GameDesignProfile {
@@ -514,14 +345,14 @@ pub fn translate_telemetry_to_design_profile(
         true_sweet_spot_max_players: sweet_max,
         brisk_pacing: round4(brisk_pacing),
         living_spatial_map: round4(playmat_spatial_score),
-        multi_use_card_combo: round4((0.72 + 0.012 * active_power_count).clamp(0.4, 0.95)),
+        multi_use_card_combo: round4((0.72_f64 + 0.012 * 16.0).clamp(0.4, 0.95)),
         direct_conflict_teeth: round4(direct_conflict_teeth),
         peaceful_cozy_signal,
         agency_control: round4(agency_control),
         arbitrary_chaos_risk: round4(arbitrary_chaos_risk),
         stall_ap_lockout_risk: round4(stall_ap_lockout_risk),
         craft_visual_presence: 0.9,
-        ergonomic_legibility: round4((0.91f64 - unprinted_legibility_tax).clamp(0.0, 0.98)),
+        ergonomic_legibility: 0.91,
         flimsy_micro_filler_signal: 0.0,
         sterile_nameless_abstract: 0.0,
         character_satire_warmth: 0.84,

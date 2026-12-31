@@ -21,9 +21,9 @@ import type { ConfigAxes, JointRecord } from './schemas';
 function makeRecord(overrides: {
   key: string;
   board?: ConfigAxes['board'];
-  hazards?: ConfigAxes['hazards'];
-  void_rule?: ConfigAxes['void_rule'];
   hazard_move?: ConfigAxes['hazard_move'];
+  sanctuary_slot?: ConfigAxes['sanctuary_slot'];
+  command?: ConfigAxes['command'];
   eb246: number;
   raw?: number;
   avgN?: number;
@@ -33,26 +33,31 @@ function makeRecord(overrides: {
   ded?: number;
 }): JointRecord {
   const board = overrides.board ?? 'open';
-  const hazards = overrides.hazards ?? 'physical-only';
-  const void_rule = overrides.void_rule ?? 'auto-replace';
   const hazard_move = overrides.hazard_move ?? 'stop';
+  const sanctuary_slot = overrides.sanctuary_slot ?? 'know-how';
+  const command = overrides.command ?? 'canon5';
   return {
     key: overrides.key,
     id: overrides.key,
-    label: `${board} · ${hazards} · ${void_rule} · ${hazard_move}`,
+    label: `${board} · ${hazard_move} · ${sanctuary_slot} · ${command}`,
     tags: [],
     coherent: overrides.coherent ?? true,
     okAll: overrides.okAll ?? true,
     axes: {
       board,
-      turn_order: 'choice',
-      hazards,
-      void_rule,
       hazard_move,
-      luck: 'replace-hand',
-      sanctuary_slot: 'know-how',
-      sanctuary_mode: 'self-and-perim',
-      command: 'canon5',
+      fresh_hex: 'off',
+      goal_swap: 'draw2-pick1',
+      sanctuary_slot,
+      sanctuary_mode: sanctuary_slot === 'none' ? 'none' : 'self-and-perim',
+      luck: sanctuary_slot === 'luck' ? 'sanctuary' : 'replace-hand',
+      philosophy_mode: sanctuary_slot === 'philosophy' ? 'sanctuary' : 'discard-blind-top',
+      command,
+      stealth_mode: 'white-only',
+      charm_mode: 'flip-only',
+      chapters_mode: 'off',
+      side_hustle_mode: 'off',
+      greed_reinvention: 'on',
       rules_weight: 4,
     },
     ai: {
@@ -101,12 +106,12 @@ describe('landscape domain analytics', () => {
   const sample = [
     makeRecord({ key: 'base', eb246: 82.0, coalition: 7.75 }),
     makeRecord({ key: 'rico', hazard_move: 'ricochet', eb246: 82.8, coalition: 7.72 }),
-    makeRecord({ key: 'pm9', board: 'pm9', eb246: 81.2, coalition: 7.79 }),
-    makeRecord({ key: 'canon', hazards: 'canonical', eb246: 80.1, coalition: 7.83 }),
+    makeRecord({ key: 'pm18', board: 'pm18', eb246: 81.2, coalition: 7.79 }),
+    makeRecord({ key: 'hijack', command: 'hijack3', eb246: 80.1, coalition: 7.83 }),
     makeRecord({
       key: 'incoh',
-      hazards: 'canonical',
-      void_rule: 'optional-swap',
+      command: 'hijack3',
+      sanctuary_slot: 'luck',
       eb246: 79.0,
       coalition: 7.85,
       coherent: false,
@@ -116,7 +121,7 @@ describe('landscape domain analytics', () => {
   it('finds exact observed 1-edit neighbors and skips multi-axis jumps', () => {
     const idx = buildLandscapeIndex(sample);
     const edges = getOneEditNeighbors(idx, sample[0]!);
-    expect(edges.map((e) => e.target.key).toSorted()).toEqual(['canon', 'pm9', 'rico']);
+    expect(edges.map((e) => e.target.key).toSorted()).toEqual(['hijack', 'pm18', 'rico']);
     const rico = edges.find((e) => e.target.key === 'rico')!;
     expect(rico.axis).toBe('hazard_move');
     expect(rico.dEb5).toBeCloseTo(0.8);
@@ -130,13 +135,13 @@ describe('landscape domain analytics', () => {
     expect(moveRow.bestEdge?.target.key).toBe('rico');
     const boardRow = ladder.find((r) => r.axis === 'board')!;
     expect(boardRow.bestEdge?.dEb5).toBeCloseTo(-0.8);
-    expect(boardRow.values.find((v) => v.value === 'pm9')?.observed).toBe(true);
+    expect(boardRow.values.find((v) => v.value === 'pm18')?.observed).toBe(true);
   });
 
   it('computes the non-dominated Pareto step frontier ordered by 2–6P AI playability', () => {
     const eligible = sample.filter((r) => !classifyEligibility(r, DEFAULT_ELIGIBILITY).excluded);
     const frontier = computeParetoFrontier(eligible);
-    expect(frontier.map((r) => r.key)).toEqual(['canon', 'pm9', 'base', 'rico']);
+    expect(frontier.map((r) => r.key)).toEqual(['hijack', 'pm18', 'base', 'rico']);
   });
 
   it('zooms the scatter viewport tightly around the Pareto frontier while ignoring distant outliers', () => {
@@ -169,8 +174,8 @@ describe('landscape domain analytics', () => {
     const rich = [
       ...sample,
       makeRecord({
-        key: 'rico-pm9',
-        board: 'pm9',
+        key: 'rico-pm18',
+        board: 'pm18',
         hazard_move: 'ricochet',
         eb246: 81.5,
         coalition: 7.7,
@@ -182,23 +187,23 @@ describe('landscape domain analytics', () => {
     expect(peaks[0]?.isGlobal).toBe(true);
     const diffs = diffAxes(sample[0]!, sample[1]!);
     expect(diffs).toEqual([
-      { axis: 'hazard_move', label: 'Hazard movement', baseVal: 'stop', candVal: 'ricochet' },
+      { axis: 'hazard_move', label: 'Hazard Movement', baseVal: 'stop', candVal: 'ricochet' },
     ]);
   });
 
   it('distinguishes custom -to- target ladders from numeric target_offset=0 as 1-edit neighbors', () => {
     const t0 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0',
+      key: 'open|stop|off|draw2-pick1|know-how|self-and-perim|replace-hand|discard-blind-top|canon5|white-only|flip-only|off|off|on|0',
       eb246: 80.5,
       coalition: 7.72,
     });
     const t191714 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0-to-2p19-4p17-6p14',
+      key: 'open|stop|off|draw2-pick1|know-how|self-and-perim|replace-hand|discard-blind-top|canon5|white-only|flip-only|off|off|on|0-to-2p19-4p17-6p14',
       eb246: 81.2,
       coalition: 7.75,
     });
     const t191715 = makeRecord({
-      key: 'open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-and-perim|canon5|||0-to-2p19-4p17-6p15',
+      key: 'open|stop|off|draw2-pick1|know-how|self-and-perim|replace-hand|discard-blind-top|canon5|white-only|flip-only|off|off|on|0-to-2p19-4p17-6p15',
       eb246: 82.3,
       coalition: 7.78,
     });
@@ -259,8 +264,8 @@ describe('landscape domain analytics', () => {
       coalition: 7.75,
       avgN: 60,
     });
-    const estPm9: JointRecord = {
-      ...makeRecord({ key: 'pm9-est', board: 'pm9', eb246: 89.0, coalition: 7.78, avgN: 0 }),
+    const estPm18: JointRecord = {
+      ...makeRecord({ key: 'pm18-est', board: 'pm18', eb246: 89.0, coalition: 7.78, avgN: 0 }),
       bayes: {
         source: 'surrogate',
         joint5Mean: 89,
@@ -278,29 +283,28 @@ describe('landscape domain analytics', () => {
         totalGames: 0,
       },
     };
-    const lowPm18 = makeRecord({
-      key: 'pm18-low',
-      board: 'pm18',
+    const lowRico = makeRecord({
+      key: 'rico-low',
+      hazard_move: 'ricochet',
       eb246: 82.0,
       coalition: 7.76,
       avgN: 12,
     });
 
-    const idx = buildLandscapeIndex([openRec, estPm9, lowPm18]);
-    expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18', 'pm9']);
-    expect(idx.axisDomain.get('turn_order')).toEqual(['choice', 'move-first', 'play-then-move']);
+    const idx = buildLandscapeIndex([openRec, estPm18, lowRico]);
+    expect(idx.axisDomain.get('board')).toEqual(['open', 'pm18']);
+    expect(idx.axisDomain.get('hazard_move')).toEqual(['stop', 'ricochet']);
 
     expect(classifyConfidence(null)).toBe('untested');
-    expect(classifyConfidence(estPm9)).toBe('estimated');
-    expect(classifyConfidence(lowPm18)).toBe('low');
+    expect(classifyConfidence(estPm18)).toBe('estimated');
+    expect(classifyConfidence(lowRico)).toBe('low');
     expect(classifyConfidence(openRec)).toBe('confident');
 
     const ladder = buildDialLadder(idx, openRec, 'eb5');
     const boardRow = ladder.find((r) => r.axis === 'board')!;
     expect(boardRow.values.map((v) => [v.value, v.confidence])).toEqual([
       ['open', 'confident'],
-      ['pm18', 'low'],
-      ['pm9', 'estimated'],
+      ['pm18', 'estimated'],
     ]);
     expect(boardRow.bestEdge?.toValue).toBe('pm18');
   });

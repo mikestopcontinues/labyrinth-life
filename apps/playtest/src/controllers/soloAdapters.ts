@@ -6,9 +6,8 @@ import {
   type WireSoloState,
 } from '@lablife/contract';
 import {
-  CANONICAL_ONLINE_RULESET,
+  CANONICAL_RULESET,
   coordKey,
-  createRuleset,
   SOLO_MODE_PRESETS,
   stepExplorer,
   type CoordKey,
@@ -17,7 +16,7 @@ import {
   type HexCoord,
   type PlacedCard,
   type PowerName,
-  type RulesetConfig,
+  type RulesetSpec,
   type SoloPresetId,
   type TilePos,
 } from '@lablife/engine';
@@ -83,11 +82,7 @@ const normalizeBoard = (raw: WireSoloState['board']): Readonly<Record<CoordKey, 
   return out;
 };
 
-const SOLO_BASE_RULESET: RulesetConfig = createRuleset({
-  ...CANONICAL_ONLINE_RULESET,
-  id: 'solo-v7',
-  name: '1P Solo',
-});
+const SOLO_BASE_RULESET: RulesetSpec = CANONICAL_RULESET;
 
 const toSoloTilePos = (pos: WireSoloState['explorer']['pos']): TilePos => ({
   cardKey: parseSafeCoordKey(pos.cardKey),
@@ -188,8 +183,8 @@ export const toSoloBoardViewState = (state: WireSoloState): TableBoardViewState 
           facing: state.explorer.facing,
         },
         perimeterShieldUntilTurn: 0,
-        perimeterProtectsInhabitants: false,
-        wardUntilTurn: 0,
+        shieldedCardId: undefined,
+        cardShieldUntilTurn: 0,
         sabotageImmuneUntilTurn: state.sanctuaryActive ? state.turn + 1 : 0,
       },
     ],

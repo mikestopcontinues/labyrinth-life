@@ -1,7 +1,8 @@
 use super::actions::get_legal_actions;
 use crate::graph::is_valid_tile_pos;
-use crate::types::{AvatarAbility, CardId, ExhaustionResume, GamePhase, GameState, GoalSwapSource};
+use crate::types::{CardId, GamePhase, GameState};
 
+#[must_use]
 pub fn validate_invariants(state: &GameState) -> Vec<String> {
     let mut violations = Vec::new();
     let total_cards = state.cards.len();
@@ -28,18 +29,8 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
     for &id in &state.discard_pile {
         mark(id, "discard_pile", &mut violations);
     }
-    for &id in &state.crossroads_cards {
-        mark(id, "crossroads_cards", &mut violations);
-    }
-    for &id in &state.market_cards {
-        mark(id, "market_cards", &mut violations);
-    }
-    if let GamePhase::SelectSwappedGoal {
-        source: GoalSwapSource::Drawn(ref cands),
-        ..
-    } = state.phase
-    {
-        for &id in cands {
+    if let GamePhase::SelectSwappedGoal { ref candidates, .. } = state.phase {
+        for &id in candidates {
             mark(id, "drawn_goal_candidates", &mut violations);
         }
     }
@@ -49,6 +40,7 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
             mark(u, "under_stack", &mut violations);
         }
     }
+
     let is_setup = matches!(
         state.phase,
         GamePhase::SetupGoal { .. }
@@ -57,14 +49,12 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
     );
     let base_max_hand = state.max_hand_size() as usize;
     let active_max_hand: usize = match state.phase {
-        GamePhase::TrimHand { .. } | GamePhase::DrawExhausted { .. } => usize::MAX,
+        GamePhase::TrimHand { .. } => usize::MAX,
         GamePhase::PlayCard {
             is_greed_bonus: true,
             ..
         }
-        | GamePhase::DraftMarket {
-            resume: ExhaustionResume::GreedBonus { .. },
-        } => base_max_hand + 1,
+        | GamePhase::PickGoalFromHand { .. } => base_max_hand + 1,
         GamePhase::SetupGoal { .. }
         | GamePhase::SetupPlace { .. }
         | GamePhase::SetupExplorer { .. }
@@ -78,41 +68,55 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         }
         | GamePhase::ChoosePower { .. }
         | GamePhase::ResolvePower { .. }
-        | GamePhase::DraftMarket { .. }
+        | GamePhase::CharmSwap { .. }
         | GamePhase::GameOver { .. } => base_max_hand,
     };
-    if let GamePhase::ResolvePower { ref pending, .. } = state.phase
-        && state.ruleset.is_power_disabled(pending.power)
-    {
-        violations.push(format!(
-            "Disabled power {:?} entered ResolvePower",
-            pending.power
-        ));
-    }
+
     for (coord, placed) in state.board.iter() {
         match state.board.get(coord) {
             Some(found) if found.card_id == placed.card_id => {}
             _ => violations.push(format!("BoardMap grid/entries mismatch at {coord:?}")),
         }
     }
+
     for p in &state.players {
+        if p.hand.len() != p.hand_known_by.len() {
+            violations.push(format!(
+                "Player {} hand/hand_known_by length mismatch ({} != {})",
+                p.id,
+                p.hand.len(),
+                p.hand_known_by.len()
+            ));
+        }
         if let Some(gid) = p.goal_card_id {
             mark(gid, "goal", &mut violations);
         }
         for &cid in &p.hand {
             mark(cid, "hand", &mut violations);
         }
-        let mut max_allowed = if p.id == state.active_player_index {
-            active_max_hand
-        } else {
-            base_max_hand
+        let max_allowed = match state.phase {
+            GamePhase::PickGoalFromHand { player_id, .. } if p.id == player_id => base_max_hand + 1,
+            GamePhase::SetupGoal { .. }
+            | GamePhase::SetupPlace { .. }
+            | GamePhase::SetupExplorer { .. }
+            | GamePhase::ChooseTurnOrder
+            | GamePhase::Move(_)
+            | GamePhase::ChooseVoidGoal { .. }
+            | GamePhase::SelectSwappedGoal { .. }
+            | GamePhase::PickGoalFromHand { .. }
+            | GamePhase::PlayCard { .. }
+            | GamePhase::ChoosePower { .. }
+            | GamePhase::ResolvePower { .. }
+            | GamePhase::CharmSwap { .. }
+            | GamePhase::TrimHand { .. }
+            | GamePhase::GameOver { .. } => {
+                if p.id == state.active_player_index {
+                    active_max_hand
+                } else {
+                    base_max_hand
+                }
+            }
         };
-        if p.id == state.active_player_index
-            && state.turn_used_avatar
-            && p.avatar_ability == AvatarAbility::CycleHand
-        {
-            max_allowed = max_allowed.saturating_add(2);
-        }
         if !is_setup && p.hand.len() > max_allowed {
             violations.push(format!(
                 "Player {} exceeded {max_allowed}-card hand cap ({}) in phase {:?}",
@@ -126,8 +130,17 @@ pub fn validate_invariants(state: &GameState) -> Vec<String> {
         {
             violations.push(format!("Player {} stands on invalid tile", p.id));
         }
-        if !state.ruleset.allow_negative_scores && p.score < 0 {
+        if p.score < 0 {
             violations.push(format!("Player {} negative score {}", p.id, p.score));
+        }
+        if p.card_shield_until_turn > state.turn {
+            match p.shielded_card_id {
+                Some(scid) if state.board.values().any(|pl| pl.card_id == scid) => {}
+                other => violations.push(format!(
+                    "Player {} has active card shield on non-board card {other:?}",
+                    p.id
+                )),
+            }
         }
     }
 

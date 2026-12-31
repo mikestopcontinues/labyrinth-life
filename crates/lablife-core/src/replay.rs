@@ -1,8 +1,6 @@
 use crate::id::Seed;
 use crate::rng::fnv1a_64_bytes;
-use crate::ruleset::{
-    RULESET_SCHEMA_VERSION, RawRulesetSpec, RulesetError, RulesetSpec, WireRulesetConfig,
-};
+use crate::ruleset::{RULESET_SCHEMA_VERSION, RulesetError, RulesetSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -56,8 +54,7 @@ pub enum ReplayValidationError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// Compact event-sourced match log (`seed + schema_version + ruleset + Vec<Action>`, ~1–2 KB).
-/// Powers 1-click reproducible bug reports, `everystate conform` traces, and human calibration.
+/// Compact event-sourced match log (`seed + schema_version + RulesetSpec + Vec<Action>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -155,26 +152,9 @@ struct IncomingGameReplay {
     actions: Vec<Value>,
 }
 
-/// Parses a JSON ruleset payload accepting either the canonical nested `RulesetSpec` layout
-/// or the flat camelCase Playtest `WireRulesetConfig` layout, returning a validated `RulesetSpec`.
+/// Strictly parses a canonical `RulesetSpec` JSON payload (zero legacy flat-config fallback).
 pub fn parse_ruleset_value(raw: Value) -> Result<RulesetSpec, ReplayValidationError> {
-    let is_nested_spec = raw.as_object().is_some_and(|obj| {
-        obj.contains_key("turn")
-            || obj.contains_key("scoring")
-            || obj.contains_key("hazards")
-            || obj.contains_key("powers")
-            || obj.contains_key("deck")
-            || obj.contains_key("avatar")
-    });
-    if is_nested_spec {
-        let raw_spec: RawRulesetSpec = serde_json::from_value(raw)
-            .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;
-        Ok(RulesetSpec::try_from(raw_spec)?)
-    } else {
-        let wire: WireRulesetConfig = serde_json::from_value(raw)
-            .map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))?;
-        Ok(RulesetSpec::try_from_config(&wire.to_core())?)
-    }
+    serde_json::from_value(raw).map_err(|e| ReplayValidationError::InvalidJson(e.to_string()))
 }
 
 fn canonicalize_replay_with_model(
@@ -230,8 +210,7 @@ pub fn canonicalize_replay_bytes(
     canonicalize_replay_with_model(raw_json)
 }
 
-/// Validates, normalizes, and hashes a serialized `GameReplay` JSON string (accepting either full
-/// nested `RulesetSpec` or Playtest flat `WireRulesetConfig`) into a deterministic
+/// Validates, normalizes, and hashes a serialized `GameReplay` JSON string into a deterministic
 /// `CanonicalizedReplay` (`rpl-<fnv1a-64-hex>`).
 pub fn canonicalize_replay_json(
     raw_json: &str,

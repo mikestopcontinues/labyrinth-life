@@ -3,7 +3,7 @@ use lablife_core::hash_seed;
 use lablife_rules::engine::{
     apply_action_mut, create_game, get_acting_player_index, validate_invariants,
 };
-use lablife_rules::types::{CardDef, GameAction, GamePhase, GameState, Power, RulesetConfig};
+use lablife_rules::types::{CardDef, GameAction, GamePhase, GameState, Power, RulesetSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,8 +25,6 @@ pub struct SimulationReport {
     pub avg_score_spread: f64,
     pub dead_ends_per_game: f64,
     pub voids_per_game: f64,
-    pub sudden_deaths_per_game: f64,
-    pub armageddons_per_game: f64,
     pub deadlocks_per_game: f64,
     pub draws_per_game: f64,
     pub win_rate_by_seat: Vec<f64>,
@@ -40,7 +38,7 @@ pub fn run_single_game_with_policy<F>(
     seed: &str,
     player_count: usize,
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     prebuilt_deck: Option<Arc<[CardDef]>>,
     max_steps: usize,
     check_invariants: bool,
@@ -49,13 +47,7 @@ pub fn run_single_game_with_policy<F>(
 where
     F: FnMut(&GameState, usize, &mut u32) -> GameAction,
 {
-    let mut state = create_game(
-        seed,
-        player_count,
-        target_points,
-        ruleset.clone(),
-        prebuilt_deck,
-    )?;
+    let mut state = create_game(seed, player_count, target_points, *ruleset, prebuilt_deck)?;
     let mut rng_state = hash_seed(&format!("ai:{seed}"));
     let mut violations = 0usize;
 
@@ -88,7 +80,7 @@ pub fn run_simulation_with_policy<F>(
     games: usize,
     player_count: usize,
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     prebuilt_decks: Option<&[Arc<[CardDef]>]>,
     max_steps_per_game: usize,
     check_invariants: bool,
@@ -103,8 +95,6 @@ where
     let mut spread_sum = 0.0f64;
     let mut dead_ends = 0u64;
     let mut voids = 0u64;
-    let mut sudden_deaths = 0u64;
-    let mut armageddons = 0u64;
     let mut deadlocks = 0u64;
     let mut draws = 0u64;
     let mut violations = 0usize;
@@ -130,10 +120,6 @@ where
         max_board_sum += max_b as f64;
         dead_ends += final_state.telemetry.dead_ends as u64;
         voids += final_state.telemetry.voids as u64;
-        if final_state.telemetry.sudden_death_triggered {
-            sudden_deaths += 1;
-        }
-        armageddons += final_state.telemetry.armageddons as u64;
         if final_state.telemetry.deadlock_tie {
             deadlocks += 1;
         }
@@ -165,7 +151,7 @@ where
             } else {
                 let share = 1.0 / (winner_ids.len() as f64);
                 for &wid in winner_ids {
-                    let slot = lablife_rules::engine::team_id(&final_state, wid) as usize;
+                    let slot = wid as usize;
                     if slot < seat_wins.len() {
                         seat_wins[slot] += share;
                     }
@@ -214,8 +200,6 @@ where
         avg_score_spread: spread_sum / denom_c,
         dead_ends_per_game: (dead_ends as f64) / denom_g,
         voids_per_game: (voids as f64) / denom_g,
-        sudden_deaths_per_game: (sudden_deaths as f64) / denom_g,
-        armageddons_per_game: (armageddons as f64) / denom_g,
         deadlocks_per_game: (deadlocks as f64) / denom_g,
         draws_per_game: (draws as f64) / denom_g,
         win_rate_by_seat: seat_wins.into_iter().map(|w| w / denom_c).collect(),
@@ -232,7 +216,7 @@ pub fn run_heuristic_simulation(
     games: usize,
     difficulties: &[AiDifficulty],
     target_points: i16,
-    ruleset: &RulesetConfig,
+    ruleset: &RulesetSpec,
     prebuilt_decks: Option<&[Arc<[CardDef]>]>,
     max_steps_per_game: usize,
     check_invariants: bool,
@@ -247,9 +231,6 @@ pub fn run_heuristic_simulation(
         prebuilt_decks,
         max_steps_per_game,
         check_invariants,
-        |state, actor, rng| {
-            let slot = lablife_rules::engine::team_id(state, actor as u8) as usize;
-            choose_ai_action(state, difficulties[slot % difficulties.len()], rng)
-        },
+        |state, actor, rng| choose_ai_action(state, difficulties[actor % difficulties.len()], rng),
     )
 }

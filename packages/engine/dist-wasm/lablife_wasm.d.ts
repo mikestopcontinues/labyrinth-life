@@ -18,7 +18,7 @@ export class WasmGameSession {
     events_json(): string;
     static from_replay_json(replay_json: string): WasmGameSession;
     static from_replay_with_options_json(replay_json: string, players_json?: string | null, deck_json?: string | null): WasmGameSession;
-    is_board_connectivity_valid(touched_json: string, mode_json?: string | null, board_override_json?: string | null): boolean;
+    is_board_connectivity_valid(touched_json: string, board_override_json?: string | null): boolean;
     is_game_over(): boolean;
     legal_actions_json(max_actions: number): string;
     constructor(request_json: string);
@@ -27,7 +27,7 @@ export class WasmGameSession {
     preview_legal_actions_json(action_json: string, max_actions: number): string;
     rewind_to(action_count: number, include_cards: boolean): string;
     state_json(include_cards: boolean): string;
-    stealth_shortcuts_json(pos_json: string, allow_revisit_card?: boolean | null, board_override_json?: string | null): string;
+    stealth_shortcuts_json(pos_json: string, stealth_mode_json?: string | null, board_override_json?: string | null): string;
     step_explorer_json(explorer_json: string, board_override_json?: string | null): string;
     to_replay_json(): string;
     validate_invariants_json(): string;
@@ -82,7 +82,7 @@ export function wasm_get_path_connected_neighbors(board_json: string, cards_json
 
 export function wasm_get_power_specs(): string;
 
-export function wasm_get_stealth_shortcuts(board_json: string, cards_json: string, pos_json: string, allow_revisit_card: boolean): string;
+export function wasm_get_stealth_shortcuts(board_json: string, cards_json: string, pos_json: string, stealth_mode_json: string | null | undefined, playmat_radius: number, playmat_rim_mode?: string | null): string;
 
 export function wasm_has_alphazero_weights(): boolean;
 
@@ -90,7 +90,7 @@ export function wasm_has_model_slot(slot: string): boolean;
 
 export function wasm_has_solo_model_slot(slot: string): boolean;
 
-export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, mode_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
+export function wasm_is_board_connectivity_valid(board_json: string, cards_json: string, touched_json: string, playmat_radius: number, playmat_rim_mode?: string | null): boolean;
 
 export function wasm_last_solo_weight_load_error(): string | undefined;
 
@@ -134,11 +134,11 @@ export interface InitOutput {
     readonly wasm_get_legal_actions: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasm_get_path_connected_neighbors: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly wasm_get_power_specs: () => [number, number, number, number];
-    readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly wasm_get_stealth_shortcuts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly wasm_has_alphazero_weights: () => number;
     readonly wasm_has_model_slot: (a: number, b: number) => number;
     readonly wasm_has_solo_model_slot: (a: number, b: number) => number;
-    readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+    readonly wasm_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
     readonly wasm_last_solo_weight_load_error: () => [number, number];
     readonly wasm_last_weight_load_error: () => [number, number];
     readonly wasm_load_alphazero_weights: (a: number, b: number) => [number, number];
@@ -158,7 +158,7 @@ export interface InitOutput {
     readonly wasmgamesession_events_json: (a: number) => [number, number, number, number];
     readonly wasmgamesession_from_replay_json: (a: number, b: number) => [number, number, number];
     readonly wasmgamesession_from_replay_with_options_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly wasmgamesession_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly wasmgamesession_is_board_connectivity_valid: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly wasmgamesession_is_game_over: (a: number) => number;
     readonly wasmgamesession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
     readonly wasmgamesession_new: (a: number, b: number) => [number, number, number];
@@ -167,7 +167,7 @@ export interface InitOutput {
     readonly wasmgamesession_preview_legal_actions_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmgamesession_rewind_to: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmgamesession_state_json: (a: number, b: number) => [number, number, number, number];
-    readonly wasmgamesession_stealth_shortcuts_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly wasmgamesession_stealth_shortcuts_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly wasmgamesession_step_explorer_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmgamesession_to_replay_json: (a: number) => [number, number, number, number];
     readonly wasmgamesession_validate_invariants_json: (a: number) => [number, number, number, number];

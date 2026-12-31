@@ -15,7 +15,7 @@ import type { TargetOverrideMap } from '~/lib/domain/targetOverrides';
 
 export const RULES_STORAGE_KEY = 'lllab-tuner-state-v1';
 
-export const TurnSearchSchema = v.picklist(['all', 'choice', 'play-then-move', 'move-first']);
+export const HazardMoveSearchSchema = v.picklist(['all', 'stop', 'ricochet']);
 
 export const RulesStorageSchema = v.object({
   selectedKey: v.optional(v.string()),
@@ -26,7 +26,7 @@ export const RulesStorageSchema = v.object({
       requireCoherent: v.optional(v.boolean()),
       requireGatePass: v.optional(v.boolean()),
       maxDeadEndDodge: v.optional(v.nullable(v.number())),
-      turnOrderFilter: v.optional(v.string()),
+      hazardMoveFilter: v.optional(v.string()),
       minAvgN: v.optional(v.number()),
     }),
   ),
@@ -65,28 +65,19 @@ export function extractSweepExtraDomains(
   if (!cfg) return {};
   return {
     board: cfg.axes.board,
-    turn_order: cfg.axes.turn_order,
-    power_use: cfg.axes.power_use,
-    fresh_hex: cfg.axes.fresh_hex,
-    mid_stride_play: cfg.axes.mid_stride_play,
-    two_player_mode: cfg.axes.two_player_mode,
-    hazards: cfg.axes.hazards,
     hazard_move: cfg.axes.hazard_move,
-    void_rule: cfg.axes.void_rule,
+    fresh_hex: cfg.axes.fresh_hex,
     goal_swap: cfg.axes.goal_swap,
-    market_mode: cfg.axes.market_mode,
-    luck: cfg.axes.luck,
     sanctuary_slot: cfg.axes.sanctuary_slot,
     sanctuary_mode: cfg.axes.sanctuary_mode,
-    know_how_override: cfg.axes.know_how_override,
+    luck: cfg.axes.luck,
+    philosophy_mode: cfg.axes.philosophy_mode,
     command: cfg.axes.command,
+    stealth_mode: cfg.axes.stealth_mode,
+    charm_mode: cfg.axes.charm_mode,
+    chapters_mode: cfg.axes.chapters_mode,
     side_hustle_mode: cfg.axes.side_hustle_mode,
     greed_reinvention: cfg.axes.greed_reinvention,
-    creativity_mode: cfg.axes.creativity_mode,
-    faith_mode: cfg.axes.faith_mode,
-    deck_exhaustion: cfg.axes.deck_exhaustion,
-    chapters_mode: cfg.axes.chapters_mode,
-    last_lap_finale: cfg.axes.last_lap_finale,
     target_offset: ['opt'],
   };
 }
@@ -115,12 +106,7 @@ export function pickDefaultConfigKey(
 ): string {
   if (topBayesKey && index.byKey.has(topBayesKey)) return topBayesKey;
   const w3 = records.find(
-    (r) =>
-      r.coherent &&
-      r.okAll &&
-      r.tags.includes('W3') &&
-      r.axes.board === 'open' &&
-      r.axes.hazards === 'physical-only',
+    (r) => r.coherent && r.okAll && r.tags.includes('W3') && r.axes.board === 'open',
   );
   return w3?.key ?? topPeakKey ?? records[0]?.key ?? '';
 }
@@ -179,7 +165,7 @@ export interface RulesHydrationUrlPatch {
   key?: string;
   base?: string;
   delta?: DeltaMetricKey;
-  turn?: 'choice' | 'play-then-move' | 'move-first';
+  hazardMove?: 'stop' | 'ricochet';
   minN?: string;
 }
 
@@ -189,7 +175,7 @@ export function resolveRulesHydrationState(args: {
     readonly key?: string;
     readonly base?: string;
     readonly delta?: string;
-    readonly turn?: string;
+    readonly hazardMove?: string;
     readonly minN?: string;
   };
   readonly sharedBoardFilter: BoardFilterValue;
@@ -231,13 +217,13 @@ export function resolveRulesHydrationState(args: {
       hasPatch = true;
     }
     if (
-      !searchParams.turn &&
-      saved.filter?.turnOrderFilter &&
-      saved.filter.turnOrderFilter !== 'all'
+      !searchParams.hazardMove &&
+      saved.filter?.hazardMoveFilter &&
+      saved.filter.hazardMoveFilter !== 'all'
     ) {
-      const parsedTurn = v.safeParse(TurnSearchSchema, saved.filter.turnOrderFilter);
-      if (parsedTurn.success && parsedTurn.output !== 'all') {
-        patch.turn = parsedTurn.output;
+      const parsedHm = v.safeParse(HazardMoveSearchSchema, saved.filter.hazardMoveFilter);
+      if (parsedHm.success && parsedHm.output !== 'all') {
+        patch.hazardMove = parsedHm.output;
         hasPatch = true;
       }
     }
