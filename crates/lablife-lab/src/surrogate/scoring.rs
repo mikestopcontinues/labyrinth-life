@@ -3,11 +3,30 @@ use serde::{Deserialize, Serialize};
 
 #[inline]
 fn band(x: f64, lo: f64, hi: f64, falloff: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     if x >= lo && x <= hi {
         return 1.0;
     }
     let d = if x < lo { lo - x } else { x - hi };
     (1.0 - d / falloff.max(1e-6)).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn ramp_up(x: f64, start: f64, span: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    ((x - start) / span.max(1e-6)).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn ramp_down(x: f64, knee: f64, span: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    (1.0 - (x - knee).max(0.0) / span.max(1e-6)).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -32,13 +51,15 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
         5 => (0.48, 0.52),
         _ => (0.42, 0.46),
     };
-    let s_ec = ((m[MetricId::ExpMinusClb] - 0.08) / ec_span).clamp(0.0, 1.0);
-    let s_cp = ((m[MetricId::ClbMinusPol] - 0.12) / cp_span).clamp(0.0, 1.0);
+    let s_ec = ramp_up(m[MetricId::ExpMinusClb], 0.08, ec_span);
+    let s_cp = ramp_up(m[MetricId::ClbMinusPol], 0.12, cp_span);
     let s_kl = band(m[MetricId::Kl], 0.15, 0.50, 0.14);
     // Avoid punishing strong tactical Q-spread with a narrow upper cliff: full score over [0.050, 0.35],
     // gentle falloff only for pathological runaway Q-spread (> 0.35).
     let qs_scaled = m[MetricId::QSpread] * (players as f64) * 0.5;
-    let s_qs = if qs_scaled < 0.050 {
+    let s_qs = if !qs_scaled.is_finite() {
+        0.0
+    } else if qs_scaled < 0.050 {
         (qs_scaled / 0.050).clamp(0.0, 1.0)
     } else if qs_scaled <= 0.35 {
         1.0
@@ -58,9 +79,9 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
     let s_tot_t = band(m[MetricId::Turns], 32.0, 44.0, 18.0);
     let s_rpp = band(rpp, rpp_lo, rpp_hi, 5.0);
     let p95_knee = 50.0 + 4.0 * (players.saturating_sub(2) as f64);
-    let s_p95 = (1.0 - (m[MetricId::P95] - p95_knee).max(0.0) / 28.0).clamp(0.0, 1.0);
-    let s_cv = (1.0 - (m[MetricId::Cv] - 0.20).max(0.0) / 0.25).clamp(0.0, 1.0);
-    let s_clean = (1.0 - (m[MetricId::SdPlusDraw] - 0.01).max(0.0) / 0.18).clamp(0.0, 1.0);
+    let s_p95 = ramp_down(m[MetricId::P95], p95_knee, 28.0);
+    let s_cv = ramp_down(m[MetricId::Cv], 0.20, 0.25);
+    let s_clean = ramp_down(m[MetricId::SdPlusDraw], 0.01, 0.18);
     let pc = (s_tot_t * 22.0 + s_rpp * 18.0 + s_p95 * 22.0 + s_cv * 14.0 + s_clean * 24.0)
         .clamp(0.0, 100.0);
 
@@ -79,9 +100,9 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
         5 => 0.21,
         _ => 0.19,
     };
-    let s_ru = (1.0 - (m[MetricId::RuMargin] - ru_knee).max(0.0) / 0.28).clamp(0.0, 1.0);
-    let s_loss = (1.0 - (m[MetricId::UnclampLoss] - 0.05).max(0.0) / 0.18).clamp(0.0, 1.0);
-    let s_score_rate = ((m[MetricId::ScoringRate] - 0.35) / 0.22).clamp(0.0, 1.0);
+    let s_ru = ramp_down(m[MetricId::RuMargin], ru_knee, 0.28);
+    let s_loss = ramp_down(m[MetricId::UnclampLoss], 0.05, 0.18);
+    let s_score_rate = ramp_up(m[MetricId::ScoringRate], 0.35, 0.22);
     let ar = (s_late * 20.0
         + s_close * 18.0
         + s_mid * 16.0
@@ -90,10 +111,10 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
         + s_score_rate * 16.0)
         .clamp(0.0, 100.0);
 
-    let s_seat = (1.0 - (m[MetricId::SeatSkewExcess] - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
-    let s_hp = ((m[MetricId::MinHp] - 0.28) / 0.30).clamp(0.0, 1.0);
-    let s_fz = (1.0 - (m[MetricId::MaxFizzle] - 0.005).max(0.0) / 0.08).clamp(0.0, 1.0);
-    let s_bt = (1.0 - (m[MetricId::BtSpread] - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
+    let s_seat = ramp_down(m[MetricId::SeatSkewExcess], 0.04, 0.16);
+    let s_hp = ramp_up(m[MetricId::MinHp], 0.28, 0.30);
+    let s_fz = ramp_down(m[MetricId::MaxFizzle], 0.005, 0.08);
+    let s_bt = ramp_down(m[MetricId::BtSpread], 1.5, 2.5);
     let fr = (s_seat * 30.0 + s_hp * 25.0 + s_fz * 25.0 + s_bt * 20.0).clamp(0.0, 100.0);
 
     let p95_gate = 108.0 + 4.0 * (players.saturating_sub(4) as f64);
@@ -104,7 +125,8 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
         5 => 5.5,
         _ => 4.8,
     };
-    let ok = m[MetricId::SdPlusDraw] <= 0.2
+    let ok = raw_m.iter().all(|v| v.is_finite())
+        && m[MetricId::SdPlusDraw] <= 0.2
         && m[MetricId::VoidLive] <= 3.5
         && m[MetricId::Ded] <= 5.0
         && m[MetricId::MaxFizzle] <= 0.1
@@ -282,6 +304,45 @@ mod tests {
             let mut m = base;
             m[metric.index()] = bad_val;
             assert!(!score_cell_ai(&m, p).ok);
+        }
+    }
+
+    #[test]
+    fn non_finite_inputs_fail_closed_with_bounded_scores() {
+        let base = baseline_4p();
+        let base_sc = score_cell_ai(&base, 4);
+        assert!(base_sc.ok);
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let all_bad = [bad; NUM_METRICS];
+            let s = score_cell_ai(&all_bad, 4);
+            assert!(!s.ok);
+            for v in [s.sk, s.pc, s.ar, s.fr, s.pm] {
+                assert!(v.is_finite() && (0.0..=100.0).contains(&v));
+                assert!((v - 0.0).abs() < 1e-12);
+            }
+
+            // Single non-finite metric on upper-bounded ramp must never coerce to 1.0 or pass `ok`.
+            for metric in [
+                MetricId::P95,
+                MetricId::UnclampLoss,
+                MetricId::Kl,
+                MetricId::QSpread,
+                MetricId::MinHp,
+                MetricId::MaxFizzle,
+                MetricId::DeadEnds,
+            ] {
+                let mut m = base;
+                m[metric.index()] = bad;
+                let ms = score_cell_ai(&m, 4);
+                assert!(!ms.ok);
+                for v in [ms.sk, ms.pc, ms.ar, ms.fr, ms.pm] {
+                    assert!(v.is_finite() && (0.0..=100.0).contains(&v));
+                }
+                if !matches!(metric, MetricId::DeadEnds) {
+                    assert!(ms.pm < base_sc.pm);
+                }
+            }
         }
     }
 }

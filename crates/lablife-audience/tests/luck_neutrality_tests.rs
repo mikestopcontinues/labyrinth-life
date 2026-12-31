@@ -318,7 +318,7 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         "sanc=none vs know-how delta {sn_delta:+.5} outside [-0.068, -0.042]"
     );
 
-    // 3. All 4 solo archetypes share uniform narrative_hook = 0.76
+    // 3. All 7 named solo archetypes share uniform narrative_hook = 0.76; unknown falls back to 0.65.
     let mk_solo = |arch: &str| lablife_audience::SoloEvalProfileInput {
         archetype: arch.to_owned(),
         label: arch.to_owned(),
@@ -335,7 +335,14 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         extra_rules_count: 2,
     };
     let sh = lablife_audience::build_solo_mode_profile(&mk_solo("shadow-hunt"));
-    for arch in ["usurpers-wake", "the-other-you", "patron-tour"] {
+    for arch in [
+        "usurpers-wake",
+        "the-other-you",
+        "patron-tour",
+        "the-ferryman",
+        "no-honor-among-thieves",
+        "devils-arithmetic",
+    ] {
         let p = lablife_audience::build_solo_mode_profile(&mk_solo(arch));
         assert_eq!(
             p.narrative_hook.to_bits(),
@@ -344,4 +351,6 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         );
     }
     assert_eq!(sh.narrative_hook, 0.76);
+    let fallback = lablife_audience::build_solo_mode_profile(&mk_solo("unknown-archetype"));
+    assert_eq!(fallback.narrative_hook, 0.65);
 }

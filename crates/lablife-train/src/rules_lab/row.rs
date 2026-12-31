@@ -253,8 +253,7 @@ pub(crate) fn build_rules_lab_row(
         gate_failures.push(format!("Rounds/Player {rpp:.1} < {rpp_gate:.1}"));
     }
 
-    let pareto_mean =
-        0.30 * pillar_skill + 0.30 * pillar_pacing + 0.25 * pillar_arc + 0.15 * pillar_fairness;
+    let pareto_mean = ai_sc.pm as f32;
 
     RulesLabRow {
         wave,
