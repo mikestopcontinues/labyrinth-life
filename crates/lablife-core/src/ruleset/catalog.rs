@@ -109,14 +109,18 @@ pub fn canonical_ruleset_field_catalog() -> RulesetFieldCatalog {
         select_field(
             "freshHex",
             AxisGroup::MovementHazards,
-            "Fresh Hex Bonus",
-            "Optional bonus point for entering a newly visited hex.",
+            "Fresh-Hex Scoring",
+            "Whether re-entering the same card in one turn can score Goal matches again.",
             vec![
-                opt("off", "Off", "No fresh-hex exploration bonus."),
+                opt(
+                    "off",
+                    "Re-score Hexes",
+                    "Every card entry during movement scores normally.",
+                ),
                 opt(
                     "once-per-turn",
                     "Once per Turn",
-                    "Award +1 the first time you step onto a fresh hex each turn.",
+                    "Matching hexes score +3 only the first time you enter them each turn.",
                 ),
             ],
         ),

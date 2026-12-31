@@ -70,20 +70,20 @@ export const RULESET_FIELD_CATALOG: RulesetFieldCatalog = {
     {
       "wireKey": "freshHex",
       "group": "movement-hazards",
-      "label": "Fresh Hex Bonus",
-      "description": "Optional bonus point for entering a newly visited hex.",
+      "label": "Fresh-Hex Scoring",
+      "description": "Whether re-entering the same card in one turn can score Goal matches again.",
       "control": {
         "control": "select",
         "options": [
           {
             "value": "off",
-            "label": "Off",
-            "description": "No fresh-hex exploration bonus."
+            "label": "Re-score Hexes",
+            "description": "Every card entry during movement scores normally."
           },
           {
             "value": "once-per-turn",
             "label": "Once per Turn",
-            "description": "Award +1 the first time you step onto a fresh hex each turn."
+            "description": "Matching hexes score +3 only the first time you enter them each turn."
           }
         ]
       }
@@ -415,20 +415,20 @@ export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetSpec, RulesetFie
   "freshHex": {
     "wireKey": "freshHex",
     "group": "movement-hazards",
-    "label": "Fresh Hex Bonus",
-    "description": "Optional bonus point for entering a newly visited hex.",
+    "label": "Fresh-Hex Scoring",
+    "description": "Whether re-entering the same card in one turn can score Goal matches again.",
     "control": {
       "control": "select",
       "options": [
         {
           "value": "off",
-          "label": "Off",
-          "description": "No fresh-hex exploration bonus."
+          "label": "Re-score Hexes",
+          "description": "Every card entry during movement scores normally."
         },
         {
           "value": "once-per-turn",
           "label": "Once per Turn",
-          "description": "Award +1 the first time you step onto a fresh hex each turn."
+          "description": "Matching hexes score +3 only the first time you enter them each turn."
         }
       ]
     }

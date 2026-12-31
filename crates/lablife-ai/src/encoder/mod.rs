@@ -268,7 +268,7 @@ impl EncodedContext {
                 seen_counts[g.powers[0].index()] += 1;
                 seen_counts[g.powers[1].index()] += 1;
             }
-            // Count only opponent hand cards explicitly revealed to `actor_id` (plus own hand).
+            // Count only opponent hand cards explicitly revealed to `actor_id` (own hand is encoded separately at state[304..320]).
             if p.id != actor_id {
                 for (pos, &cid) in p.hand.iter().enumerate() {
                     if p.card_known_by(pos, actor_id) {

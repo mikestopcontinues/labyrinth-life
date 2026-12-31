@@ -92,7 +92,7 @@ export function buildFixtureSqlite(dbPath: string): void {
 
   const nowIso = '2026-12-31T08:00:00.000Z';
   const featurePlan = {
-    version: 4,
+    version: 2,
     dim: 4,
     mainEnd: 4,
     boards: ['pm18'],

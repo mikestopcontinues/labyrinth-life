@@ -97,18 +97,18 @@ export const AXIS_CATALOG: AxisCatalog = {
       "sweepKey": "fresh_hex",
       "group": "movement-hazards",
       "sweepGroup": "turn",
-      "label": "Fresh Hex Bonus",
+      "label": "Fresh-Hex Scoring",
       "shortLabel": "Fresh Hex",
-      "description": "Bonus point granted for stepping onto a newly visited hex.",
+      "description": "Whether re-entering the same card in one turn can score Goal matches again.",
       "defaultValue": "off",
       "rulesDefault": "off",
       "optionalInSweep": true,
       "options": [
         {
           "value": "off",
-          "label": "Off",
-          "hint": "No bonus",
-          "description": "No fresh-hex exploration bonus.",
+          "label": "Re-score Hexes",
+          "hint": "Re-score",
+          "description": "Every card entry during movement scores normally.",
           "sweepCore": true,
           "inSweep": true,
           "aliases": []
@@ -116,8 +116,8 @@ export const AXIS_CATALOG: AxisCatalog = {
         {
           "value": "once-per-turn",
           "label": "Once per Turn",
-          "hint": "+1/turn",
-          "description": "Award +1 the first time you visit a fresh hex each turn.",
+          "hint": "1×/hex",
+          "description": "Matching hexes score +3 only the first time you enter them each turn.",
           "sweepCore": false,
           "inSweep": true,
           "aliases": []

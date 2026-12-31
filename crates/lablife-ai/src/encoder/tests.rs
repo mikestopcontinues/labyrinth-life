@@ -240,4 +240,56 @@ mod imperfect_info_and_hash_tests {
         assert_eq!(MP_ENCODER_HASH, MP_ENCODER_HASH_ID.as_u64());
         assert_eq!(MP_ENCODER_HASH, 0x419b_39eb_ac5b_8c57);
     }
+
+    #[test]
+    fn card_sanctuary_action_encodes_sanctuary_slot_not_target_card_powers() {
+        use lablife_rules::types::{GameAction, Power, SanctuaryTarget};
+        let rs = RulesetSpec {
+            defense: DefenseSlot::Philosophy {
+                sanctuary: SanctuaryScope::CardOnly,
+                luck: LuckMode::Draw3Keep3,
+            },
+            ..RulesetSpec::canonical()
+        };
+        let mut s = create_game("card-sanc-enc", 2, 15, rs, None).expect("game");
+        while matches!(
+            s.phase,
+            GamePhase::SetupGoal { .. }
+                | GamePhase::SetupPlace { .. }
+                | GamePhase::SetupExplorer { .. }
+        ) {
+            let la = get_legal_actions(&s, 32);
+            apply_action_mut(&mut s, la[0]).expect("setup");
+        }
+        let target_cid = s
+            .board
+            .values()
+            .find(|placed| {
+                let c = s.card(placed.card_id);
+                c.powers[0] != Power::Philosophy && c.powers[1] != Power::Philosophy
+            })
+            .expect("board card without Philosophy")
+            .card_id;
+        let act = GameAction::PowerSanctuary {
+            protect_self: false,
+            target: SanctuaryTarget::Card(target_cid),
+        };
+        let (_, af) = encode_state_and_actions(&s, &[act]);
+        let a = &af[0];
+        assert!((a[28] - 1.0).abs() < 1e-6, "is_sanctuary must be 1.0");
+        assert!(a[29].abs() < 1e-6, "is_sabotage must be 0.0");
+        assert!(
+            a[68..80].iter().all(|&v| v.abs() < 1e-6),
+            "Sanctuary semantic tags must stay zeroed"
+        );
+        assert!(
+            (a[96 + Power::Philosophy.index()] - 1.0).abs() < 1e-6,
+            "Sanctuary slot power must be encoded"
+        );
+        for p in Power::ALL {
+            if p != Power::Philosophy {
+                assert!(a[96 + p.index()].abs() < 1e-6);
+            }
+        }
+    }
 }

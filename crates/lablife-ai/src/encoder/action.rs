@@ -422,6 +422,18 @@ fn encode_actions_with_ctx_inner(
             };
             a[68..80].copy_from_slice(&power_semantic_tags_for_ruleset(p, rs));
             a[96 + p.index()] = 1.0;
+        } else if matches!(action, GameAction::PowerSanctuary { .. }) {
+            a[28] = 1.0;
+            let sp = if let GamePhase::ResolvePower { pending, .. } = &state.phase {
+                pending.power
+            } else {
+                match rs.defense {
+                    DefenseSlot::KnowHow { .. } | DefenseSlot::None { .. } => Power::KnowHow,
+                    DefenseSlot::Luck { .. } => Power::Luck,
+                    DefenseSlot::Philosophy { .. } => Power::Philosophy,
+                }
+            };
+            a[96 + sp.index()] = 1.0;
         } else if let Some(cid) = card_opt {
             let c = state.card(cid);
             a[28] = (if is_power_sanctuary(c.powers[0], rs) {
@@ -447,18 +459,6 @@ fn encode_actions_with_ctx_inner(
             }
             a[96 + c.powers[0].index()] += 0.5;
             a[96 + c.powers[1].index()] += 0.5;
-        } else if matches!(action, GameAction::PowerSanctuary { .. }) {
-            a[28] = 1.0;
-            let sp = if let GamePhase::ResolvePower { pending, .. } = &state.phase {
-                pending.power
-            } else {
-                match rs.defense {
-                    DefenseSlot::KnowHow { .. } | DefenseSlot::None { .. } => Power::KnowHow,
-                    DefenseSlot::Luck { .. } => Power::Luck,
-                    DefenseSlot::Philosophy { .. } => Power::Philosophy,
-                }
-            };
-            a[96 + sp.index()] = 1.0;
         }
 
         if let Some(cid) = card_opt {

@@ -62,11 +62,11 @@ fn human_board_label(slug: &str) -> &str {
     }
 }
 
-fn human_turn_order_label(slug: &str) -> &str {
+fn human_command_label(slug: &str) -> &str {
     match slug {
-        "choice" => "Choice",
-        "move-first" => "Move-first",
-        "play-first" => "Play-first",
+        "canon5" => "Canon (5)",
+        "canon3" => "Canon (3)",
+        "hijack3" => "Hijack (3)",
         _ => slug,
     }
 }
@@ -168,14 +168,14 @@ fn build_multi_input(
     let axes = cand.get("axes");
     let label = match (
         axes.and_then(|a| a.get("board")).and_then(Value::as_str),
-        axes.and_then(|a| a.get("turn_order"))
-            .and_then(Value::as_str),
+        axes.and_then(|a| a.get("command")).and_then(Value::as_str),
     ) {
-        (Some(board), Some(turn)) => format!(
+        (Some(board), Some(cmd)) => format!(
             "{} · {}",
             human_board_label(board),
-            human_turn_order_label(turn)
+            human_command_label(cmd)
         ),
+        (Some(board), None) => human_board_label(board).to_owned(),
         _ => key.to_owned(),
     };
 

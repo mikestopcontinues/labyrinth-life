@@ -343,7 +343,22 @@ describe('useTabletopStaging', () => {
         protectSelf: false,
         target: { kind: 'card', cardId: targetCardId },
       });
-      // Fallback to power-know-how when no sanctuary card target matches
+      // Under know-how Sanctuary slot, clicking an unshieldable card is ignored (no invalid power-know-how)
+      const countBeforeUnshieldable = dispatched.length;
+      setLegal([{ type: 'power-sanctuary', protectSelf: true, target: { kind: 'none' } }]);
+      flush();
+      staging.handleSelectBoardCard(keyA);
+      expect(dispatched).toHaveLength(countBeforeUnshieldable);
+
+      // Under non-Sanctuary Know-How, board click dispatches power-know-how removal
+      setSt({
+        ...baseState,
+        ruleset: {
+          ...baseState.ruleset,
+          defense: { slot: 'none', luck: 'draw3-keep3', philosophy: 'discard-blind-top' },
+        },
+        phase: { kind: 'resolve-power', pending: pendingPower('know-how'), isGreedBonus: false },
+      });
       setLegal([{ type: 'power-know-how', cardKey: keyA }]);
       flush();
       staging.handleSelectBoardCard(keyA);

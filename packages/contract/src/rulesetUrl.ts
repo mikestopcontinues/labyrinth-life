@@ -325,9 +325,18 @@ export function applyCompactAxisOverrides(
     if (rawVal === undefined) continue;
     const canonical = normalizeAxisOption(axis.id, rawVal);
     if (canonical === undefined) continue;
-    if (axis.id === 'sanctuary-mode' && ss === 'none') continue;
-    if (axis.id === 'luck' && ss === 'luck') continue;
-    if (axis.id === 'philosophy' && ss === 'philosophy') continue;
+    if (
+      axis.id === 'sanctuary-mode' &&
+      (ss === 'none' || (ss !== undefined && canonical === 'none'))
+    )
+      continue;
+    if (axis.id === 'luck' && (ss === 'luck' || (ss !== undefined && canonical === 'sanctuary')))
+      continue;
+    if (
+      axis.id === 'philosophy' &&
+      (ss === 'philosophy' || (ss !== undefined && canonical === 'sanctuary'))
+    )
+      continue;
     next = applyAxisToSpec(next, axis.id, canonical);
   }
 

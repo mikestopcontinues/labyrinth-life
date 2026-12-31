@@ -180,8 +180,10 @@ fn apply_power_action_inner(
                         pos: ex.pos,
                         facing: new_facing,
                     });
-                    state.players[t_idx].reveal_hand_to(state.active_player_index);
-                    state.telemetry.charm_peeks += 1;
+                    if !state.players[t_idx].hand.is_empty() {
+                        state.players[t_idx].reveal_hand_to(state.active_player_index);
+                        state.telemetry.charm_peeks += 1;
+                    }
                     finish_after_power(state, is_greed_bonus);
                 }
                 CharmMode::PeekAndSwap => {

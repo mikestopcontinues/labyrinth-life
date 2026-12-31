@@ -346,6 +346,7 @@ export function useTabletopStaging(options: UseTabletopStagingOptions) {
         options.dispatch(sancAct);
         return;
       }
+      if (s.ruleset.defense.slot === 'know-how') return;
       options.dispatch({ type: 'power-know-how', cardKey: key });
       return;
     }

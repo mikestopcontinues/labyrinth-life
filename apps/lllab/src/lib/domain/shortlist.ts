@@ -64,7 +64,7 @@ export function summarizeRuleDiffs(
 /**
  * Curates up to 4 structurally distinct, high-value MP rulesets for immediate human
  * playtesting: top Open table pick, a structurally distinct Open table variant (>=2 rule
- * differences when available), top Play Mat (18 loops), and top Play Mat (9 loops).
+ * differences when available), and top Play Mat (18 loops) picks.
  * Never duplicates keys or fabricates missing boards.
  */
 export function curatePlaytestShortlist(

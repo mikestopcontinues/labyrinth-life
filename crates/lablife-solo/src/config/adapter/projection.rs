@@ -300,7 +300,7 @@ fn collect_common_deltas(
     }
     deltas.push(SoloRulebookDelta::new(
         "clock",
-        "reshuffle-sudden-death",
+        "reshuffle",
         format!("{:?}", target.clock),
     ));
     if target.turn_order != projected.turn_order {
