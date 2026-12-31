@@ -6134,6 +6134,11 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
     )
     .unwrap();
     lablife_labd::config::write_json_atomic(
+        &aud_dir.join("role-writers-room-32.json"),
+        &json!({ "cards": [] }),
+    )
+    .unwrap();
+    lablife_labd::config::write_json_atomic(
         &aud_dir.join("working-baseline-v1-audit.json"),
         &json!({
             "priorBands": {
