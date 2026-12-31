@@ -34,12 +34,12 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
     };
     let s_ec = ((m[MetricId::ExpMinusClb] - 0.08) / ec_span).clamp(0.0, 1.0);
     let s_cp = ((m[MetricId::ClbMinusPol] - 0.12) / cp_span).clamp(0.0, 1.0);
-    let s_kl = band(m[MetricId::Kl], 0.08, 0.55, 0.15);
-    // Avoid punishing strong tactical Q-spread with a narrow upper cliff: full score over [0.025, 0.35],
+    let s_kl = band(m[MetricId::Kl], 0.15, 0.50, 0.14);
+    // Avoid punishing strong tactical Q-spread with a narrow upper cliff: full score over [0.050, 0.35],
     // gentle falloff only for pathological runaway Q-spread (> 0.35).
     let qs_scaled = m[MetricId::QSpread] * (players as f64) * 0.5;
-    let s_qs = if qs_scaled < 0.025 {
-        (qs_scaled / 0.025).clamp(0.0, 1.0)
+    let s_qs = if qs_scaled < 0.050 {
+        (qs_scaled / 0.050).clamp(0.0, 1.0)
     } else if qs_scaled <= 0.35 {
         1.0
     } else {
@@ -49,19 +49,19 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
 
     let rpp = m[MetricId::Turns] / (players as f64);
     let (rpp_lo, rpp_hi) = match players {
-        2 => (14.0, 24.0),
-        3 => (11.0, 18.0),
-        4 => (9.0, 15.0),
-        5 => (7.5, 13.0),
-        _ => (6.5, 11.0),
+        2 => (15.0, 21.0),
+        3 => (11.0, 16.0),
+        4 => (9.0, 13.0),
+        5 => (7.5, 11.0),
+        _ => (6.5, 10.0),
     };
-    let s_tot_t = band(m[MetricId::Turns], 34.0, 58.0, 24.0);
-    let s_rpp = band(rpp, rpp_lo, rpp_hi, 6.0);
-    let p95_knee = 72.0 + 5.0 * (players.saturating_sub(4) as f64);
-    let s_p95 = (1.0 - (m[MetricId::P95] - p95_knee).max(0.0) / 40.0).clamp(0.0, 1.0);
-    let s_cv = (1.0 - (m[MetricId::Cv] - 0.32).max(0.0) / 0.3).clamp(0.0, 1.0);
-    let s_clean = (1.0 - (m[MetricId::SdPlusDraw] - 0.05).max(0.0) / 0.25).clamp(0.0, 1.0);
-    let pc = (s_tot_t * 24.0 + s_rpp * 20.0 + s_p95 * 16.0 + s_cv * 12.0 + s_clean * 28.0)
+    let s_tot_t = band(m[MetricId::Turns], 32.0, 44.0, 18.0);
+    let s_rpp = band(rpp, rpp_lo, rpp_hi, 5.0);
+    let p95_knee = 50.0 + 4.0 * (players.saturating_sub(2) as f64);
+    let s_p95 = (1.0 - (m[MetricId::P95] - p95_knee).max(0.0) / 28.0).clamp(0.0, 1.0);
+    let s_cv = (1.0 - (m[MetricId::Cv] - 0.20).max(0.0) / 0.25).clamp(0.0, 1.0);
+    let s_clean = (1.0 - (m[MetricId::SdPlusDraw] - 0.01).max(0.0) / 0.18).clamp(0.0, 1.0);
+    let pc = (s_tot_t * 22.0 + s_rpp * 18.0 + s_p95 * 22.0 + s_cv * 14.0 + s_clean * 24.0)
         .clamp(0.0, 100.0);
 
     let s_late = band(m[MetricId::LateLc], 1.2, 5.5, 2.0);
@@ -73,26 +73,26 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
     // Player-count-normalized runner-up margin knee: `second_s` is the maximum of `(N - 1)`
     // chasers, so 2P (1 chaser) naturally has a wider expected gap than 6P (5 chasers).
     let ru_knee = match players {
-        2 => 0.36,
-        3 => 0.30,
-        4 => 0.26,
-        5 => 0.24,
-        _ => 0.22,
+        2 => 0.32,
+        3 => 0.27,
+        4 => 0.23,
+        5 => 0.21,
+        _ => 0.19,
     };
-    let s_ru = (1.0 - (m[MetricId::RuMargin] - ru_knee).max(0.0) / 0.3).clamp(0.0, 1.0);
-    let s_loss = (1.0 - (m[MetricId::UnclampLoss] - 0.32).max(0.0) / 0.35).clamp(0.0, 1.0);
-    let s_score_rate = ((m[MetricId::ScoringRate] - 0.35) / 0.30).clamp(0.0, 1.0);
-    let ar = (s_late * 22.0
-        + s_close * 20.0
-        + s_mid * 18.0
-        + s_ru * 15.0
-        + s_loss * 15.0
-        + s_score_rate * 10.0)
+    let s_ru = (1.0 - (m[MetricId::RuMargin] - ru_knee).max(0.0) / 0.28).clamp(0.0, 1.0);
+    let s_loss = (1.0 - (m[MetricId::UnclampLoss] - 0.05).max(0.0) / 0.18).clamp(0.0, 1.0);
+    let s_score_rate = ((m[MetricId::ScoringRate] - 0.35) / 0.22).clamp(0.0, 1.0);
+    let ar = (s_late * 20.0
+        + s_close * 18.0
+        + s_mid * 16.0
+        + s_ru * 16.0
+        + s_loss * 14.0
+        + s_score_rate * 16.0)
         .clamp(0.0, 100.0);
 
     let s_seat = (1.0 - (m[MetricId::SeatSkewExcess] - 0.04).max(0.0) / 0.16).clamp(0.0, 1.0);
-    let s_hp = ((m[MetricId::MinHp] - 0.18) / 0.18).clamp(0.0, 1.0);
-    let s_fz = (1.0 - (m[MetricId::MaxFizzle] - 0.02).max(0.0) / 0.1).clamp(0.0, 1.0);
+    let s_hp = ((m[MetricId::MinHp] - 0.28) / 0.30).clamp(0.0, 1.0);
+    let s_fz = (1.0 - (m[MetricId::MaxFizzle] - 0.005).max(0.0) / 0.08).clamp(0.0, 1.0);
     let s_bt = (1.0 - (m[MetricId::BtSpread] - 1.5).max(0.0) / 2.5).clamp(0.0, 1.0);
     let fr = (s_seat * 30.0 + s_hp * 25.0 + s_fz * 25.0 + s_bt * 20.0).clamp(0.0, 100.0);
 
@@ -111,7 +111,7 @@ pub fn score_cell_ai(raw_m: &[f64; NUM_METRICS], players: usize) -> AiCellScore 
         && m[MetricId::P95] <= p95_gate
         && rpp >= rpp_gate;
 
-    let pm = 0.3 * sk + 0.3 * pc + 0.25 * ar + 0.15 * fr;
+    let pm = 0.32 * sk + 0.20 * pc + 0.28 * ar + 0.20 * fr;
     AiCellScore {
         pm,
         sk,
@@ -192,3 +192,96 @@ pub fn compute_hypervolume(points: &[(f64, f64)], ref_x: f64, ref_y: f64) -> f64
 // 3. Sherman-Morrison Rank-1 Precision Inverse Update (D-Optimal Equalization)
 // 4. Pooled-Alpha Paired-CRN `pol0` MFMC + CRN Deal-Effect Centering + Margin Co-Kriging
 // ================================================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn baseline_4p() -> [f64; NUM_METRICS] {
+        let mut m = [0.0f64; NUM_METRICS];
+        m[MetricId::ExpMinusClb.index()] = 0.30;
+        m[MetricId::ClbMinusPol.index()] = 0.35;
+        m[MetricId::Kl.index()] = 0.14;
+        m[MetricId::QSpread.index()] = 0.020; // qs_scaled = 0.040 at 4P
+        m[MetricId::Turns.index()] = 40.0; // rpp = 10.0 at 4P
+        m[MetricId::P95.index()] = 56.0;
+        m[MetricId::Cv.index()] = 0.24;
+        m[MetricId::SdPlusDraw.index()] = 0.0;
+        m[MetricId::LateLc.index()] = 2.5;
+        m[MetricId::Close2nd.index()] = 0.50;
+        m[MetricId::MidLift.index()] = 2.2; // norm_mid = 0.40 at 4P
+        m[MetricId::RuMargin.index()] = 0.28;
+        m[MetricId::UnclampLoss.index()] = 0.08;
+        m[MetricId::ScoringRate.index()] = 0.46;
+        m[MetricId::SeatSkewExcess.index()] = 0.02;
+        m[MetricId::MinHp.index()] = 0.48;
+        m[MetricId::MaxFizzle.index()] = 0.005;
+        m[MetricId::BtSpread.index()] = 3.0;
+        m
+    }
+
+    #[test]
+    fn recalibrated_knees_separate_live_regime_and_preserve_bounds_and_weights() {
+        let base = baseline_4p();
+        let sc = score_cell_ai(&base, 4);
+        assert!(sc.ok);
+        let expected_pm = 0.32 * sc.sk + 0.20 * sc.pc + 0.28 * sc.ar + 0.20 * sc.fr;
+        assert!((sc.pm - expected_pm).abs() < 1e-12);
+        // Live-regime 4P cells must stay strictly inside (0, 100) on all 4 pillars.
+        for pillar in [sc.sk, sc.pc, sc.ar, sc.fr, sc.pm] {
+            assert!(pillar > 0.0 && pillar < 100.0);
+        }
+
+        // Monotonic separation on tightened knees:
+        let mut sharper_sk = base;
+        sharper_sk[MetricId::Kl.index()] = 0.20;
+        sharper_sk[MetricId::QSpread.index()] = 0.030;
+        assert!(score_cell_ai(&sharper_sk, 4).sk > sc.sk + 1.5);
+
+        let mut slower_tail = base;
+        slower_tail[MetricId::P95.index()] = 70.0;
+        slower_tail[MetricId::Cv.index()] = 0.34;
+        assert!(score_cell_ai(&slower_tail, 4).pc < sc.pc - 15.0);
+
+        let mut harsher_loss = base;
+        harsher_loss[MetricId::UnclampLoss.index()] = 0.16;
+        assert!(score_cell_ai(&harsher_loss, 4).ar < sc.ar - 5.0);
+
+        let mut weaker_power = base;
+        weaker_power[MetricId::MinHp.index()] = 0.32;
+        assert!(score_cell_ai(&weaker_power, 4).fr < sc.fr - 10.0);
+
+        let low = [0.0f64; NUM_METRICS];
+        let high = [100.0f64; NUM_METRICS];
+        for vec in [low, high] {
+            for p in 2..=6 {
+                let s = score_cell_ai(&vec, p);
+                for v in [s.sk, s.pc, s.ar, s.fr, s.pm] {
+                    assert!((0.0..=100.0).contains(&v) && v.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hard_disqualification_gates_remain_unchanged() {
+        let base = baseline_4p();
+        assert!(score_cell_ai(&base, 4).ok);
+
+        let cases: [(usize, MetricId, f64); 8] = [
+            (4, MetricId::SdPlusDraw, 0.201),
+            (4, MetricId::VoidLive, 3.51),
+            (4, MetricId::Ded, 5.01),
+            (4, MetricId::MaxFizzle, 0.101),
+            (4, MetricId::P95, 108.1),
+            (6, MetricId::P95, 116.1),
+            (2, MetricId::Turns, 19.9), // rpp 9.95 < 10.0
+            (6, MetricId::Turns, 28.7), // rpp 4.78 < 4.8
+        ];
+        for (p, metric, bad_val) in cases {
+            let mut m = base;
+            m[metric.index()] = bad_val;
+            assert!(!score_cell_ai(&m, p).ok);
+        }
+    }
+}
