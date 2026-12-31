@@ -2,6 +2,7 @@
 //! active-mask compilation, hardened atomic Cosmo SSH push, and bounded process-group-safe
 //! pull sync (`POST /api/solo/sync-cosmo`).
 
+use super::sweep_proc::run_script_supervised;
 use super::tuner::try_canonical_wave6_multi_mode_space;
 use super::{resolve_bayes_status_path, resolve_solo_dbs_with_stamps};
 use crate::cache::{LabdCache, read_json_value_blocking};
@@ -16,8 +17,8 @@ use serde_json::{Map, Value, json};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
-use tokio::sync::{OwnedMutexGuard, oneshot};
+use tokio::process::Command;
+use tokio::sync::OwnedMutexGuard;
 
 pub const SOLO_SWEEP_CONFIG_FILENAME: &str = "solo-sweep-config.json";
 const COSMO_PUSH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -210,66 +211,6 @@ pub fn build_cosmo_push_ssh_command(host: &str, expected_len: usize) -> LabdResu
     Ok(cmd)
 }
 
-#[cfg(unix)]
-async fn send_pgid_signal(pgid: u32, sig: &str) {
-    let neg_pgid = format!("-{pgid}");
-    let _ = Command::new("kill")
-        .args([sig, "--", &neg_pgid])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
-}
-
-#[cfg(unix)]
-async fn pgid_is_alive(pgid: u32) -> bool {
-    let neg_pgid = format!("-{pgid}");
-    Command::new("kill")
-        .args(["-0", "--", &neg_pgid])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(unix)]
-async fn wait_for_pgid_gone(pgid: u32, max_wait: Duration) {
-    let deadline = tokio::time::Instant::now() + max_wait;
-    let mut ticks = 0u32;
-    while pgid_is_alive(pgid).await {
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        ticks += 1;
-        if ticks.is_multiple_of(8) {
-            send_pgid_signal(pgid, "-KILL").await;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-async fn kill_process_group_and_wait(child: &mut Child, pid: Option<u32>, grace: Duration) {
-    #[cfg(unix)]
-    if let Some(pgid) = pid {
-        send_pgid_signal(pgid, "-TERM").await;
-        let child_reaped = matches!(tokio::time::timeout(grace, child.wait()).await, Ok(Ok(_)));
-        if !child_reaped || pgid_is_alive(pgid).await {
-            send_pgid_signal(pgid, "-KILL").await;
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            wait_for_pgid_gone(pgid, Duration::from_secs(3)).await;
-        }
-        return;
-    }
-    #[cfg(not(unix))]
-    let _ = (pid, grace);
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-}
-
 async fn push_config_json_to_cosmo(host: &str, json_bytes: &[u8]) -> Result<(), String> {
     if json_bytes.is_empty() {
         return Err("refusing to push empty solo-sweep-config.json payload".to_owned());
@@ -391,143 +332,6 @@ pub async fn save_solo_sweep_config(cfg: &LabdConfig, input: Value) -> LabdResul
         "cosmoSynced": cosmo_synced,
         "cosmoError": cosmo_error,
     }))
-}
-
-struct CancelOnDrop {
-    tx: Option<oneshot::Sender<()>>,
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
-enum SupervisorOutcome {
-    Exited {
-        status: std::process::ExitStatus,
-        out_buf: Vec<u8>,
-        err_buf: Vec<u8>,
-    },
-    TimedOut,
-    WaitError(String),
-}
-
-enum SelectOutcome {
-    Cancelled,
-    TimedOut,
-    Finished(Vec<u8>, Vec<u8>, std::io::Result<std::process::ExitStatus>),
-}
-
-/// Runs `cmd` inside its own Unix process group under a detached supervisor that retains `guard`
-/// until the entire process group is terminated and reaped on completion, timeout, or caller drop.
-pub(super) async fn run_script_supervised(
-    mut cmd: Command,
-    timeout: Duration,
-    guard: OwnedMutexGuard<()>,
-) -> LabdResult<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    cmd.process_group(0);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| LabdError::Internal(anyhow::anyhow!("failed spawning sync script: {e}")))?;
-    let pid = child.id();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-
-    let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-    let (done_tx, done_rx) = oneshot::channel::<SupervisorOutcome>();
-    let mut cancel_guard = CancelOnDrop {
-        tx: Some(cancel_tx),
-    };
-
-    tokio::spawn(async move {
-        let _lock = guard;
-        let sel = {
-            let mut out_buf = Vec::new();
-            let mut err_buf = Vec::new();
-            let work = async {
-                let out_fut = async {
-                    if let Some(mut r) = stdout.take() {
-                        let _ = r.read_to_end(&mut out_buf).await;
-                    }
-                };
-                let err_fut = async {
-                    if let Some(mut r) = stderr.take() {
-                        let _ = r.read_to_end(&mut err_buf).await;
-                    }
-                };
-                tokio::join!(out_fut, err_fut);
-                let status = child.wait().await;
-                (out_buf, err_buf, status)
-            };
-            let sleep = tokio::time::sleep(timeout);
-            tokio::pin!(work, sleep);
-            tokio::select! {
-                biased;
-                _ = &mut cancel_rx => SelectOutcome::Cancelled,
-                () = &mut sleep => SelectOutcome::TimedOut,
-                (o, e, s) = &mut work => SelectOutcome::Finished(o, e, s),
-            }
-        };
-        match sel {
-            SelectOutcome::Cancelled => {
-                kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
-            }
-            SelectOutcome::TimedOut => {
-                kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
-                let _ = done_tx.send(SupervisorOutcome::TimedOut);
-            }
-            SelectOutcome::Finished(out_buf, err_buf, Ok(status)) => {
-                #[cfg(unix)]
-                if let Some(pgid) = pid
-                    && pgid_is_alive(pgid).await
-                {
-                    kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
-                }
-                let _ = done_tx.send(SupervisorOutcome::Exited {
-                    status,
-                    out_buf,
-                    err_buf,
-                });
-            }
-            SelectOutcome::Finished(_, _, Err(e)) => {
-                #[cfg(unix)]
-                if let Some(pgid) = pid
-                    && pgid_is_alive(pgid).await
-                {
-                    kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
-                }
-                let _ = done_tx.send(SupervisorOutcome::WaitError(e.to_string()));
-            }
-        }
-    });
-
-    let outcome = done_rx
-        .await
-        .map_err(|_| LabdError::Internal(anyhow::anyhow!("Cosmo sync supervisor dropped")))?;
-    let _ = cancel_guard.tx.take();
-    match outcome {
-        SupervisorOutcome::Exited {
-            status,
-            out_buf,
-            err_buf,
-        } => Ok((status, out_buf, err_buf)),
-        SupervisorOutcome::TimedOut => Err(LabdError::Internal(anyhow::anyhow!(
-            "Cosmo sync timed out after {}s",
-            timeout.as_secs()
-        ))),
-        SupervisorOutcome::WaitError(msg) => Err(LabdError::Internal(anyhow::anyhow!(
-            "Cosmo sync failed: {msg}"
-        ))),
-    }
 }
 
 /// `POST /api/solo/sync-cosmo` executing `scripts/sync-solo-wave6.sh` inside a detached

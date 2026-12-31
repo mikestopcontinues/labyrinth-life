@@ -8,6 +8,7 @@ mod queries;
 mod screen_score;
 pub mod swaps;
 pub mod sweep;
+mod sweep_proc;
 pub mod tuner;
 mod tuner_fit;
 

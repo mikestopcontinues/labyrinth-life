@@ -1,7 +1,10 @@
 //! Unit & regression tests for atomic byte-verified SSH push commands and detached
 //! process-group teardown on caller future drop and timeout.
 
-use super::{build_remote_push_cmd, run_script_supervised};
+use super::build_remote_push_cmd;
+use crate::solo::sweep_proc::run_script_supervised;
+#[cfg(unix)]
+use crate::solo::sweep_proc::{PgidProbe, parse_pgid_probe};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -196,4 +199,12 @@ async fn supervised_sync_timeout_kills_term_resistant_descendant_before_releasin
         "TERM-resistant descendant pid {child_pid} still alive immediately after timeout return"
     );
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn parse_pgid_probe_fails_closed_on_spawn_error() {
+    use std::io;
+    let err = io::Error::new(io::ErrorKind::NotFound, "kill missing");
+    assert_eq!(parse_pgid_probe(Err(err)), PgidProbe::ProbeError);
 }
