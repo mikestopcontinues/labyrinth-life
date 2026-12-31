@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import solid from '@solidjs/vite-plugin';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
@@ -18,7 +18,13 @@ export default defineConfig({
       reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'lcov' : 'html'],
       reportsDirectory: '.test/unit',
       include: ['src/**/*.ts'],
-      exclude: ['**/*.{config,test,spec,mock}.*', '**/*.d.ts', 'src/worker/aiWorker.ts'],
+      exclude: [
+        '**/*.{config,test,spec,mock}.*',
+        '**/*.d.ts',
+        'src/test/**',
+        'src/worker/aiWorker.ts',
+        'src/routes/**/*.ts',
+      ],
       thresholds: {
         statements: 85,
         branches: 80,
@@ -34,23 +40,25 @@ export default defineConfig({
           clearMocks: true,
           mockReset: true,
           include: ['src/**/*.test.ts'],
-          exclude: ['src/controllers/usePlayControllers.test.ts'],
+          exclude: ['src/**/*.svelte.test.ts'],
         },
       },
       {
-        plugins: [solid()],
+        plugins: [svelte()],
         resolve: {
           alias: {
             '#wasm-runtime': path.resolve(appDir, '../../packages/engine/src/wasmNode.ts'),
+            '$app/navigation': path.resolve(appDir, 'src/test/mocks/appNavigation.ts'),
+            '$app/state': path.resolve(appDir, 'src/test/mocks/appState.ts'),
           },
-          conditions: ['browser', 'development'],
+          conditions: ['browser'],
         },
         test: {
           name: 'ui',
-          environment: 'jsdom',
+          environment: 'happy-dom',
           clearMocks: true,
           mockReset: true,
-          include: ['src/controllers/usePlayControllers.test.ts', 'src/**/*.test.tsx'],
+          include: ['src/**/*.svelte.test.ts'],
         },
       },
     ],

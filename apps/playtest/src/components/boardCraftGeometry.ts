@@ -4,7 +4,7 @@ import type {
   ActiveMoverDescriptor,
   TableBoardViewState,
 } from '../controllers/tableSessionAdapter';
-import type { TileHighlight } from './HexBoardTileHighlights';
+import type { TileHighlight } from './stagedOverlayTypes';
 import { resolveSteppingStoneWorld } from './tileCorridorGeometry';
 
 /**
@@ -150,10 +150,10 @@ export const buildExtrudedPawnGeometry = (
   );
 
   // Split chevron along central spine (tip -> notch) for crisp two-tone beveled top
-  const tipT = top[0]!;
-  const leftT = top[1]!;
-  const notchT = top[2]!;
-  const rightT = top[3]!;
+  const tipT = top[0];
+  const leftT = top[1];
+  const notchT = top[2];
+  const rightT = top[3];
 
   const leftNormals = {
     x: leftT[0] - (tipT[0] + notchT[0]) / 2,
@@ -169,10 +169,10 @@ export const buildExtrudedPawnGeometry = (
   const walls: ExtrudedWallFacet[] = [];
   for (let i = 0; i < 4; i++) {
     const j = (i + 1) % 4;
-    const b0 = base[i]!;
-    const b1 = base[j]!;
-    const t1 = top[j]!;
-    const t0 = top[i]!;
+    const b0 = base[i];
+    const b1 = base[j];
+    const t1 = top[j];
+    const t0 = top[i];
 
     // Outward edge normal for CCW/CW polygon in screen coords (positive Y down)
     const ex = b1[0] - b0[0];

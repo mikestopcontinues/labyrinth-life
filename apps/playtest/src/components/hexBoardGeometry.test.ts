@@ -8,9 +8,7 @@ import {
   type GameState,
   type PlacedCard,
 } from '@lablife/engine';
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('@lablife/ui', () => import('@lablife/contract'));
+import { describe, expect, it } from 'vitest';
 
 import { computeShieldVisuals } from '../shieldVisuals';
 import {
@@ -81,10 +79,10 @@ describe('hexBoardGeometry', () => {
     const base = createGame({
       seed: 'geom-explorers',
       players: [
-        { name: 'P1', control: 'human', color: PLAYER_COLORS[0]! },
-        { name: 'P2', control: 'easy', color: PLAYER_COLORS[1]! },
-        { name: 'P3', control: 'easy', color: PLAYER_COLORS[2]! },
-        { name: 'P4', control: 'easy', color: PLAYER_COLORS[3]! },
+        { name: 'P1', control: 'human', color: PLAYER_COLORS[0] },
+        { name: 'P2', control: 'easy', color: PLAYER_COLORS[1] },
+        { name: 'P3', control: 'easy', color: PLAYER_COLORS[2] },
+        { name: 'P4', control: 'easy', color: PLAYER_COLORS[3] },
       ],
       ruleset: CANONICAL_RULESET,
     });
@@ -102,23 +100,23 @@ describe('hexBoardGeometry', () => {
       board,
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           explorer: { pos: sharedPos, facing: 'out' },
           sabotageImmuneUntilTurn: 5,
         },
         {
-          ...base.players[1]!,
+          ...base.players[1],
           explorer: { pos: sharedPos, facing: 'in' },
         },
         {
-          ...base.players[2]!,
+          ...base.players[2],
           explorer: {
             pos: { cardKey: '9,9', worldEdge: 2, portal: 'cw' },
             facing: 'out',
           },
         },
         {
-          ...base.players[3]!,
+          ...base.players[3],
           explorer: null,
         },
       ],
@@ -157,8 +155,8 @@ describe('hexBoardGeometry', () => {
     const base = createGame({
       seed: 'tile-world-pos',
       players: [
-        { name: 'P1', control: 'human', color: PLAYER_COLORS[0]! },
-        { name: 'P2', control: 'easy', color: PLAYER_COLORS[1]! },
+        { name: 'P1', control: 'human', color: PLAYER_COLORS[0] },
+        { name: 'P2', control: 'easy', color: PLAYER_COLORS[1] },
       ],
       ruleset: CANONICAL_RULESET,
     });
@@ -174,7 +172,7 @@ describe('hexBoardGeometry', () => {
     expect(inPos.y).toBeCloseTo(outPos.y, 5);
     expect(Math.abs(inPos.angleDeg - outPos.angleDeg)).toBe(180);
 
-    const card = base.cardsById[10]!;
+    const card = base.cardsById[10];
     const nonWallEdge = card.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
     const portal = card.tiles[nonWallEdge] === 'loop' ? 'ccw' : 'outer';
     const stonePos = getTileWorldPos(

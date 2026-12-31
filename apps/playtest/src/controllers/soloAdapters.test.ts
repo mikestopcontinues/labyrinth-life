@@ -1,8 +1,6 @@
 import type { WireSoloAction } from '@lablife/contract';
 import { SoloSessionClient, type SoloPresetId } from '@lablife/engine';
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('@lablife/ui', () => import('@lablife/contract'));
+import { describe, expect, it } from 'vitest';
 
 import {
   buildSoloBoardEntities,
@@ -24,6 +22,22 @@ import {
   formatSoloPhilosophySlotLabel,
   getSoloPhilosophySlots,
 } from './soloPowerHelpers';
+
+const makeMovePhase = (
+  actor:
+    | { readonly kind: 'hunter'; readonly index: number }
+    | { readonly kind: 'rival' }
+    | { readonly kind: 'patron' },
+) => ({
+  kind: 'move' as const,
+  actor,
+  stepsRemaining: 2,
+  moveKind: { kind: 'normal' as const },
+  after: { kind: 'end-turn' as const },
+  startCoord: { q: 0, r: 0 },
+  hitHazardThisMove: false,
+  enteredOtherHexThisMove: false,
+});
 
 describe('soloAdapters', () => {
   it('validates SoloPresetId values accurately', () => {
@@ -209,7 +223,7 @@ describe('soloAdapters', () => {
 
       // Wrapped powerA/powerB card titles
       const boardView = toSoloBoardViewState(shSt.value);
-      const anyCard = Object.values(boardView.cardsById)[0]!;
+      const anyCard = Object.values(boardView.cardsById)[0];
       if (anyCard.roleName.includes('/')) {
         expect(anyCard.rolePrintName).toContain('\n');
       }
@@ -358,6 +372,64 @@ describe('soloAdapters', () => {
       const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
       expect(bankedChip?.value).toBe('3/10');
       expect(bankedChip?.popoverValue).toBe('A 2/5 · B 1/5');
+
+      // Exercise hunter, rival, patron, and partner active movers + goal IDs across archetypes
+      const shRes = SoloSessionClient.create('shadow-hunt-clean', 'mover-sh');
+      const ptRes = SoloSessionClient.create('patron-tour-dual-lens', 'mover-pt');
+      if (!shRes.ok || !ptRes.ok) throw new Error('Failed to create mover test sessions');
+      try {
+        const shSt = shRes.value.getState();
+        const ptSt = ptRes.value.getState();
+        if (!shSt.ok || !ptSt.ok) throw new Error('Failed to read mover test states');
+        if (shSt.value.mode.archetype === 'shadow-hunt') {
+          expect(
+            toSoloBoardViewState({
+              ...shSt.value,
+              phase: makeMovePhase({ kind: 'hunter', index: 0 }),
+            }).activeMover?.entityId,
+          ).toBe('hunter-0');
+        }
+        if (uwSt.value.mode.archetype === 'usurpers-wake') {
+          expect(
+            toSoloBoardViewState({
+              ...uwSt.value,
+              phase: makeMovePhase({ kind: 'rival' }),
+            }).activeMover?.entityId,
+          ).toBe('rival-0');
+        }
+        if (ptSt.value.mode.archetype === 'patron-tour') {
+          expect(
+            toSoloBoardViewState({
+              ...ptSt.value,
+              phase: makeMovePhase({ kind: 'patron' }),
+            }).activeMover?.entityId,
+          ).toBe('patron-0');
+        }
+        expect(
+          toSoloBoardViewState({
+            ...twSt.value,
+            mode: { ...twSt.value.mode, leadIsA: false },
+          }).activeMover?.entityId,
+        ).toBe('partner-0');
+        expect(getPrimarySoloGoalId(shSt.value)).toBeDefined();
+        expect(getPrimarySoloGoalId(uwSt.value)).toBeDefined();
+        expect(getPrimarySoloGoalId(ptSt.value)).toBeDefined();
+        expect(
+          getPrimarySoloGoalId({ ...twSt.value, mode: { ...twSt.value.mode, leadIsA: false } }),
+        ).toBeDefined();
+        expect(formatSoloOutcomeLabel({ ...twSt.value, outcome: { kind: 'victory' } })).toBe(
+          'Victory!',
+        );
+        expect(
+          formatSoloOutcomeLabel({
+            ...shSt.value,
+            outcome: { kind: 'defeat', reason: 'hunter-capture' },
+          }),
+        ).toContain('Defeat');
+      } finally {
+        shRes.value.dispose();
+        ptRes.value.dispose();
+      }
     } finally {
       uwRes.value.dispose();
       twRes.value.dispose();

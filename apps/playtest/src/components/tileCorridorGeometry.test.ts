@@ -1,7 +1,5 @@
 import { CANONICAL_RULESET, createGame, hexToPixel, type GameState } from '@lablife/engine';
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('@lablife/ui', () => import('@lablife/contract'));
+import { describe, expect, it } from 'vitest';
 
 import {
   computePortalAngleDeg,
@@ -14,14 +12,14 @@ describe('tileCorridorGeometry', () => {
   it('centers explorer dart polygon optically near (0, 0) and fits inside the narrowest stone', () => {
     const pts = EXPLORER_DART_POINTS.split(' ').map((pair) => {
       const [x, y] = pair.split(',').map(Number);
-      return [x!, y!] as const;
+      return [x, y] as const;
     });
     const xs = pts.map(([x]) => x);
     const ys = pts.map(([, y]) => y);
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(16);
     expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(15);
     // Triangle (tip, top wing, notch) area centroid is within 0.5px of origin
-    const areaCentroidX = (pts[0]![0] + pts[1]![0] + pts[2]![0]) / 3;
+    const areaCentroidX = (pts[0][0] + pts[1][0] + pts[2][0]) / 3;
     expect(Math.abs(areaCentroidX)).toBeLessThan(0.5);
   });
 
@@ -44,7 +42,7 @@ describe('tileCorridorGeometry', () => {
       ],
       ruleset: CANONICAL_RULESET,
     });
-    const card = base.cardsById[1]!;
+    const card = base.cardsById[1];
     const board: GameState['board'] = {
       '0,0': { cardId: card.id, coord: { q: 0, r: 0 }, rotation: 0, underStack: [] },
       '1,0': { cardId: card.id, coord: { q: 1, r: 0 }, rotation: 2, underStack: [] },
@@ -52,7 +50,7 @@ describe('tileCorridorGeometry', () => {
 
     const nonWallEdge = card.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
     expect(nonWallEdge).toBeGreaterThanOrEqual(0);
-    const tileType = card.tiles[nonWallEdge]!;
+    const tileType = card.tiles[nonWallEdge];
     const portal = tileType === 'loop' ? 'ccw' : 'outer';
 
     const unrotated = resolveSteppingStoneWorld(

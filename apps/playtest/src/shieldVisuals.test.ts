@@ -17,13 +17,13 @@ const makeTwoPlayerState = (): GameState => {
   const base = createGame({
     seed: 'shield-visual-test',
     players: [
-      { name: 'Alice', control: 'human', color: PLAYER_COLORS[0]! },
-      { name: 'Bob', control: 'medium', color: PLAYER_COLORS[1]! },
+      { name: 'Alice', control: 'human', color: PLAYER_COLORS[0] },
+      { name: 'Bob', control: 'medium', color: PLAYER_COLORS[1] },
     ],
-    ruleset: RULESET_PRESETS[0]!.spec,
+    ruleset: RULESET_PRESETS[0].spec,
   });
-  const card0 = base.players[0]!.hand[0]!;
-  const card1 = base.players[1]!.hand[0]!;
+  const card0 = base.players[0].hand[0];
+  const card1 = base.players[1].hand[0];
   return {
     ...base,
     turn: 3,
@@ -33,11 +33,11 @@ const makeTwoPlayerState = (): GameState => {
     },
     players: [
       {
-        ...base.players[0]!,
+        ...base.players[0],
         explorer: { pos: { cardKey: '0,0', worldEdge: 0, portal: 'outer' }, facing: 'out' },
       },
       {
-        ...base.players[1]!,
+        ...base.players[1],
         explorer: { pos: { cardKey: '1,0', worldEdge: 0, portal: 'outer' }, facing: 'out' },
       },
     ],
@@ -58,11 +58,11 @@ describe('computeShieldVisuals', () => {
       ...base,
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           perimeterShieldCoord: { q: 0, r: 0 },
           perimeterShieldUntilTurn: 5,
         },
-        base.players[1]!,
+        base.players[1],
       ],
     };
 
@@ -87,17 +87,17 @@ describe('computeShieldVisuals', () => {
 
   it('places a Single-Card Sanctuary anchor crest strictly on the shielded card hex', () => {
     const base = makeTwoPlayerState();
-    const targetCardId = base.board['1,0']!.cardId;
+    const targetCardId = base.board['1,0'].cardId;
     const state: GameState = {
       ...base,
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           shieldedCardId: targetCardId,
           cardShieldUntilTurn: 6,
           sabotageImmuneUntilTurn: 6,
         },
-        base.players[1]!,
+        base.players[1],
       ],
     };
 
@@ -123,14 +123,14 @@ describe('computeShieldVisuals', () => {
       turn: 5,
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           perimeterShieldCoord: { q: 0, r: 0 },
           perimeterShieldUntilTurn: 5,
-          shieldedCardId: base.board['1,0']!.cardId,
+          shieldedCardId: base.board['1,0'].cardId,
           cardShieldUntilTurn: 5,
           sabotageImmuneUntilTurn: 5,
         },
-        base.players[1]!,
+        base.players[1],
       ],
     };
 
@@ -144,9 +144,9 @@ describe('computeShieldVisuals', () => {
     const state: GameState = {
       ...base,
       players: [
-        base.players[0]!,
+        base.players[0],
         {
-          ...base.players[1]!,
+          ...base.players[1],
           sabotageImmuneUntilTurn: 5,
         },
       ],

@@ -307,9 +307,6 @@ importers:
 
   apps/playtest:
     dependencies:
-      '@kobalte/core':
-        specifier: ^2.1.1
-        version: 2.1.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
       '@lablife/contract':
         specifier: workspace:*
         version: link:../../packages/contract
@@ -319,30 +316,12 @@ importers:
       '@lablife/ui':
         specifier: workspace:*
         version: link:../../packages/ui
-      '@lucide/solid':
-        specifier: ^1.94.0
-        version: 1.94.0(solid-js@2.0.6)
       '@lucide/svelte':
         specifier: 1.96.0
         version: 1.96.0(svelte@5.64.0)
-      '@solidjs/router':
-        specifier: ^2.0.1
-        version: 2.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)
-      '@solidjs/web':
-        specifier: 2.0.6
-        version: 2.0.6(solid-js@2.0.6)
       bits-ui:
         specifier: 2.24.5
         version: 2.24.5(@internationalized/date@3.12.4)(@sveltejs/kit@3.7.0(@sveltejs/vite-plugin-svelte@7.4.0(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0)(typescript@7.1.2))(svelte@5.64.0)(zod@4.6.6)
-      runed:
-        specifier: ^0.38.0
-        version: 0.38.0(@sveltejs/kit@3.7.0(@sveltejs/vite-plugin-svelte@7.4.0(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0)(typescript@7.1.2))(svelte@5.64.0)(zod@4.6.6)
-      solid-js:
-        specifier: 2.0.6
-        version: 2.0.6
-      svelte-sonner:
-        specifier: 1.2.3
-        version: 1.2.3(svelte@5.64.0)
       valibot:
         specifier: 1.6.0
         version: 1.6.0(typescript@7.1.2)
@@ -350,9 +329,6 @@ importers:
       '@axe-core/playwright':
         specifier: 4.14.1
         version: 4.14.1(playwright-core@1.66.1)
-      '@solidjs/vite-plugin':
-        specifier: 3.0.1
-        version: 3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(solid-js@2.0.6)
       '@sveltejs/adapter-static':
         specifier: 4.0.2
         version: 4.0.2(@sveltejs/kit@3.7.0(@sveltejs/vite-plugin-svelte@7.4.0(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0)(typescript@7.1.2))
@@ -368,9 +344,6 @@ importers:
       '@types/node':
         specifier: 22.13.10
         version: 22.13.10
-      jsdom:
-        specifier: 31.3.0
-        version: 31.3.0
       svelte:
         specifier: 5.64.0
         version: 5.64.0
@@ -3338,11 +3311,6 @@ packages:
       svelte: ^4.0.0 || ^5.0.0
       typescript: ^5.0.0 || ^6.0.0 || ^7.1.0
 
-  svelte-sonner@1.2.3:
-    resolution: {integrity: sha512-SjQaDI/k6L/ordD2w84XOkGv3kaZwyGRsJzR+lHW097/aJCaydvp63VblMTFsrakm58BxRjUSySK/BWH9jdY1Q==}
-    peerDependencies:
-      svelte: ^5.0.0
-
   svelte-toolbelt@0.10.7:
     resolution: {integrity: sha512-gjuUVEEpo38UJCeI1ssE3NxG31tYENczPTcTGTXf4338qAQNdR9I1oAEbQY0KQFmbdUojNIhHuRNix7ThwFNxQ==}
     engines: {node: '>=18', pnpm: '>=8.7.0'}
@@ -4743,17 +4711,6 @@ snapshots:
       solid-js: 2.0.6
 
   '@solidjs/signals@2.0.6': {}
-
-  '@solidjs/vite-plugin@3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(solid-js@2.0.6)':
-    dependencies:
-      '@ampproject/remapping': 2.3.0
-      '@solidjs/compiler': 2.0.3
-      '@solidjs/web': 2.0.6(solid-js@2.0.6)
-      magic-string: 0.30.21
-      merge-anything: 5.1.7
-      solid-js: 2.0.6
-      vite: '@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1)'
-      vitefu: 1.1.4(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))
 
   '@solidjs/vite-plugin@3.0.1(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.1(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(yaml@2.9.1))':
     dependencies:
@@ -6188,10 +6145,6 @@ snapshots:
       typescript: 7.1.2
     transitivePeerDependencies:
       - picomatch
-
-  svelte-sonner@1.2.3(svelte@5.64.0):
-    dependencies:
-      svelte: 5.64.0
 
   svelte-toolbelt@0.10.7(@sveltejs/kit@3.7.0(@sveltejs/vite-plugin-svelte@7.4.0(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0))(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@22.13.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.19.3)(typescript@7.1.2)(yaml@2.9.1))(svelte@5.64.0)(typescript@7.1.2))(svelte@5.64.0)(zod@4.6.6):
     dependencies:

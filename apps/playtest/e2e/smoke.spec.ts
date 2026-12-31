@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import * as v from 'valibot';
+import { expectNoAxeViolations } from './axeHelper';
 
 test('splash screen -> play tabletop flow, on-board staging, card inspect, and history replay', async ({
   page,
@@ -35,8 +36,10 @@ test('splash screen -> play tabletop flow, on-board staging, card inspect, and h
 
   // 2. Enter via default Splash Screen (/)
   await page.goto('/');
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
   await expect(page.getByText('Canonical rules')).toBeVisible();
+  await expectNoAxeViolations(page, 'Splash (/)');
 
   // Select 2 Players + Relaxed opponents + toggle Play Mat preview on and back to Open Table
   await page
@@ -56,11 +59,10 @@ test('splash screen -> play tabletop flow, on-board staging, card inspect, and h
   await page.getByRole('button', { name: 'Play Now' }).click();
   await expect(page).toHaveURL(/\/play\?.*seed=/);
   await expect(page.getByText('Choose your Goal')).toBeVisible();
+  await expectNoAxeViolations(page, 'Tabletop (/play) setup-goal');
 
   // 3. Human picks a Goal card from the peeking bottom hand fan
-  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
-    has: page.locator('svg'),
-  });
+  const handButtons = page.locator('section[aria-label*="Hand"] button[aria-pressed]');
   await expect(handButtons.first()).toBeVisible();
   await handButtons.first().click();
 
@@ -127,9 +129,12 @@ test('advanced settings page syncs algebraic v13 ruleset axes and launches custo
   });
 
   await page.goto('/');
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await page.getByRole('link', { name: /Advanced Settings/ }).click();
   await expect(page).toHaveURL(/\/settings/);
-  await expect(page.getByRole('heading', { name: 'Advanced Settings & v13 Rules' })).toBeVisible();
+  await page.locator('html[data-hydrated="true"]').waitFor();
+  await page.getByRole('heading', { name: 'Advanced Settings & v13 Rules' }).waitFor();
+  await expectNoAxeViolations(page, 'Settings (/settings)');
 
   // Sanctuary Slot lets users switch Know-How <-> Luck <-> Philosophy <-> None cleanly
   const sanctuarySelect = page.getByRole('combobox', { name: 'Sanctuary Slot' });
@@ -182,9 +187,7 @@ test('supports v13 Single-Card Sanctuary, Charm Peek & Swap, and graceful AlphaZ
     '/play?seed=v13-sc-smoke&kit=v13-single-card-sanctuary&players=2&ai=easy&speed=fast',
   );
   await expect(page.getByText('Choose your Goal')).toBeVisible();
-  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
-    has: page.locator('svg'),
-  });
+  const handButtons = page.locator('section[aria-label*="Hand"] button[aria-pressed]');
   await handButtons.first().click();
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 
@@ -232,17 +235,17 @@ test('loads zero .wasm/model assets on Splash (/) and zero /api/models weights o
   });
 
   await page.goto('/');
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
   await expect(page.getByText('Canonical rules')).toBeVisible();
+  await expectNoAxeViolations(page, 'Splash (/)');
   expect(wasmUrls).toEqual([]);
   expect(modelUrls).toEqual([]);
 
   // Heuristic-only /play loads WASM for game rules + bot worker, but NEVER fetches /api/models/*
   await page.goto('/play?seed=heuristic-no-model&players=2&ai=easy&speed=fast');
   await expect(page.getByText('Choose your Goal')).toBeVisible();
-  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
-    has: page.locator('svg'),
-  });
+  const handButtons = page.locator('section[aria-label*="Hand"] button[aria-pressed]');
   await handButtons.first().click();
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 
@@ -260,13 +263,31 @@ test('shows unclipped viewport-centered alert with Retry and Close when HowToPla
     pageErrors.push(err.message);
   });
 
-  // Match both built JS chunks (HowToPlayModal-*.js) and Vite dev TSX module requests
-  const howToPlayPattern = /HowToPlayModal.*\.(?:[jt]sx?)(?:\?.*)?$/;
+  // Track loaded JS chunks so aborting HowToPlayModal works on both hashed prod bundles and dev modules
+  let abortNewChunks = false;
+  const loadedChunks = new Set<string>();
+  const trackChunk = (req: { url: () => string }) => {
+    if (abortNewChunks) return;
+    const u = req.url();
+    if (/\/_app\/immutable\/chunks\/.*\.js$/.test(u)) {
+      loadedChunks.add(u);
+    }
+  };
+  page.on('request', trackChunk);
+
+  const howToPlayPattern = /HowToPlayModal.*\.(?:svelte|[jt]sx?)(?:\?.*)?$/;
+  const lazyChunkPattern = /\/_app\/immutable\/chunks\/.*\.js(?:\?.*)?$/;
   await page.route(howToPlayPattern, (route) => route.abort());
+  await page.route(lazyChunkPattern, (route) =>
+    abortNewChunks && !loadedChunks.has(route.request().url()) ? route.abort() : route.continue(),
+  );
 
   try {
     // 1. Splash screen (/)
     await page.goto('/');
+    await page.locator('html[data-hydrated="true"]').waitFor();
+    await page.waitForLoadState('networkidle');
+    abortNewChunks = true;
     await page.getByRole('button', { name: 'How to Play' }).click();
     const splashAlert = page.getByRole('alert');
     await expect(splashAlert).toBeVisible();
@@ -278,8 +299,12 @@ test('shows unclipped viewport-centered alert with Retry and Close when HowToPla
     await expect(splashAlert).toBeHidden();
 
     // 2. Tabletop (/play) with overflow: hidden + full-bleed .boardCanvas
+    abortNewChunks = false;
     await page.goto('/play?seed=how-to-play-fail&players=2&ai=easy');
+    await page.locator('html[data-hydrated="true"]').waitFor();
     await expect(page.getByText('Choose your Goal')).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    abortNewChunks = true;
     await page.getByRole('button', { name: 'Game menu' }).click();
     await page.getByRole('menuitem', { name: 'How to Play' }).click();
     const playAlert = page.getByRole('alert');
@@ -295,7 +320,9 @@ test('shows unclipped viewport-centered alert with Retry and Close when HowToPla
     await page.getByRole('button', { name: 'Game menu' }).click();
     await page.getByRole('menuitem', { name: 'How to Play' }).click();
     await expect(playAlert).toBeVisible();
+    abortNewChunks = false;
     await page.unroute(howToPlayPattern);
+    await page.unroute(lazyChunkPattern);
     await playAlert.getByRole('button', { name: 'Retry' }).click();
     await expect(playAlert).toBeHidden();
 
@@ -305,7 +332,9 @@ test('shows unclipped viewport-centered alert with Retry and Close when HowToPla
     await howToPlayDialog.getByRole('button', { name: 'Got it' }).click();
     await expect(howToPlayDialog).toBeHidden();
   } finally {
+    page.off('request', trackChunk);
     await page.unroute(howToPlayPattern);
+    await page.unroute(lazyChunkPattern);
   }
 
   expect(pageErrors).toEqual([]);
@@ -325,6 +354,7 @@ test('persists custom player names from /settings through /play and page reload'
   });
 
   await page.goto('/settings');
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await page.getByRole('button', { name: '2P', exact: true }).click();
   await page.getByRole('textbox', { name: 'Player 1 name' }).fill('Captain Ada');
   await page.getByRole('textbox', { name: 'Player 2 name' }).fill('Bot Turing');
@@ -360,9 +390,7 @@ test('supports Undo and History drawer Branch From Here with paused AI speed per
   await page.goto('/play?seed=undo-branch-e2e&players=2&ai=easy&speed=fast');
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 
-  const handButtons = page.locator('section[aria-label*="Hand"] button').filter({
-    has: page.locator('svg'),
-  });
+  const handButtons = page.locator('section[aria-label*="Hand"] button[aria-pressed]');
   await handButtons.first().click();
   await expect(page.getByText('Place starting card')).toBeVisible({ timeout: 20_000 });
 

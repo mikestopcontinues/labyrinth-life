@@ -7,8 +7,8 @@ describe('MpTableSessionAdapter & tabletop view projections', () => {
     const adapter = MpTableSessionAdapter.create({
       seed: 'adapter-seam-test',
       players: [
-        { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
-        { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
+        { name: 'You', control: 'human', color: PLAYER_COLORS[0] },
+        { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1] },
       ],
       ruleset: CANONICAL_RULESET,
     });
@@ -21,14 +21,14 @@ describe('MpTableSessionAdapter & tabletop view projections', () => {
     const legal = adapter.legalActions();
     expect(legal.length).toBeGreaterThan(0);
 
-    const preview = adapter.previewAction(legal[0]!);
+    const preview = adapter.previewAction(legal[0]);
     expect(preview.ok).toBe(true);
     expect(adapter.actionCount()).toBe(0);
 
-    const previewNextLegal = adapter.previewLegalActions(legal[0]!);
+    const previewNextLegal = adapter.previewLegalActions(legal[0]);
     expect(previewNextLegal.length).toBeGreaterThan(0);
 
-    const applied = adapter.applyAction(legal[0]!);
+    const applied = adapter.applyAction(legal[0]);
     expect(applied.ok).toBe(true);
     expect(adapter.actionCount()).toBe(1);
 
@@ -49,12 +49,12 @@ describe('MpTableSessionAdapter & tabletop view projections', () => {
     expect(histView.turn).toBe(initial.turn);
     expect(histView.events).toBe(initial.events);
 
-    const handView = toHandPlayerView(initial.players[0]!);
+    const handView = toHandPlayerView(initial.players[0]);
     expect(handView).toEqual({
-      id: initial.players[0]!.id,
-      name: initial.players[0]!.name,
-      hand: initial.players[0]!.hand,
-      goalCardId: initial.players[0]!.goalCardId,
+      id: initial.players[0].id,
+      name: initial.players[0].name,
+      hand: initial.players[0].hand,
+      goalCardId: initial.players[0].goalCardId,
     });
 
     adapter.dispose();

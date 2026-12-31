@@ -1,10 +1,8 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "$app/tsconfig",
   "compilerOptions": {
     "lib": ["es2023", "dom", "dom.iterable"],
-    "types": ["node", "vite/client"],
-    "jsx": "preserve",
-    "jsxImportSource": "@solidjs/web"
+    "types": ["$app/types", "node", "vite-plus/client", "svelte"]
   },
   "include": ["src"]
 }

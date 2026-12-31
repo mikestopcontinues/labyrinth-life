@@ -21,19 +21,8 @@
       "project": ["src/**/*.{ts,tsx,svelte}"]
     },
     "apps/playtest": {
-      "entry": ["src/main.tsx", "src/worker/aiWorker.ts"],
-      "ignoreDependencies": [
-        "@axe-core/playwright",
-        "@lucide/svelte",
-        "@sveltejs/adapter-static",
-        "@sveltejs/kit",
-        "@sveltejs/vite-plugin-svelte",
-        "bits-ui",
-        "runed",
-        "svelte-check",
-        "svelte-sonner"
-      ],
-      "project": ["src/**/*.{ts,tsx,svelte}", "e2e/**/*.ts"]
+      "entry": ["src/routes/**/*.{ts,svelte}", "src/worker/aiWorker.ts"],
+      "project": ["src/**/*.{ts,svelte}", "e2e/**/*.ts"]
     },
     "apps/lllab": {
       "entry": ["src/main.tsx"],

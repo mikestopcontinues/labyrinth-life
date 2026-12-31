@@ -148,10 +148,10 @@ describe('soloPowerHelpers & soloStaging', () => {
   it('computes board rotations, placement previews, and staged overlays across all power modes', () => {
     const sh = makeState('shadow-hunt', 'stg-sh');
     const keys = Object.keys(sh.board);
-    const k1 = coordKey(sh.board[keys[0]!]!.coord);
-    const k2 = coordKey(sh.board[keys[1]!]!.coord);
-    const c1 = sh.board[k1]!;
-    const c2 = sh.board[k2]!;
+    const k1 = coordKey(sh.board[keys[0]].coord);
+    const k2 = coordKey(sh.board[keys[1]].coord);
+    const c1 = sh.board[k1];
+    const c2 = sh.board[k2];
 
     const logicPhase: WireSoloState = {
       ...sh,

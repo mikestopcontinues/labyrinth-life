@@ -146,7 +146,7 @@ export const hasAlphaZeroSeat = (players: readonly PlayerConfig[]): boolean =>
 export const findHumanUndoIndex = (history: readonly HistoryEntry[]): number => {
   let idx = history.length - 1;
   while (idx > 0) {
-    const snap = history[idx]!.state;
+    const snap = history[idx].state;
     const actorIdx = getActingPlayerIndex(snap);
     if (actorIdx >= 0 && snap.players[actorIdx]?.control === 'human') {
       break;

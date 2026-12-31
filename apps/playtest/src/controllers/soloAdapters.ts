@@ -25,8 +25,8 @@ import type {
   SoloBoardEntities,
   SoloEntityToken,
   SoloSightlineBeam,
-} from '../components/HexBoardSoloEntities';
-import type { TileHighlight } from '../components/HexBoardTileHighlights';
+} from '../components/soloEntityTypes';
+import type { TileHighlight } from '../components/stagedOverlayTypes';
 import { toEdgeIdx } from '../search';
 import { collectUniqueStealthDests, resolveSoloActorExplorer } from './soloPowerHelpers';
 import { computeMoveStepHighlights } from './stagingHelpers';
@@ -106,7 +106,7 @@ const resolveSoloActiveMover = (state: WireSoloState): ActiveMoverDescriptor | n
           playerId: 0,
           pos,
           facing: exp.facing,
-          color: CANONICAL_SEAT_COLORS[0]!,
+          color: CANONICAL_SEAT_COLORS[0],
         };
       case 'partner':
         return {
@@ -177,7 +177,7 @@ export const toSoloBoardViewState = (state: WireSoloState): TableBoardViewState 
       {
         id: 0,
         name: 'You',
-        color: CANONICAL_SEAT_COLORS[0]!,
+        color: CANONICAL_SEAT_COLORS[0],
         explorer: {
           pos: toSoloTilePos(state.explorer.pos),
           facing: state.explorer.facing,
@@ -505,14 +505,14 @@ export const computeSoloTileHighlights = (
       if (matched) onDispatch(matched);
     };
     if (step.kind === 'choice' && stepActs.length === 1 && stepActs[0]?.branch !== undefined) {
-      const forced = step.options.find((opt) => opt.branch === stepActs[0]!.branch);
+      const forced = step.options.find((opt) => opt.branch === stepActs[0].branch);
       if (forced) {
         return [
           {
             pos: forced.next.pos,
             kind: 'next-step',
             label: '→',
-            onSelect: () => onDispatch(stepActs[0]!),
+            onSelect: () => onDispatch(stepActs[0]),
           },
         ];
       }

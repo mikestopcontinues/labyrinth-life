@@ -191,8 +191,8 @@ const AI_TIER_SHORT_LABELS: Readonly<Record<AiDifficulty, string>> = {
 const DEFAULT_AI_NAMES = ['Aria', 'Milo', 'Nova', 'Soren', 'Kira'] as const;
 
 export const resolvePresetById = (kitId?: string) => {
-  if (!kitId) return RULESET_PRESETS[0]!;
-  return RULESET_PRESETS.find((r) => r.id === kitId) ?? RULESET_PRESETS[0]!;
+  if (!kitId) return RULESET_PRESETS[0];
+  return RULESET_PRESETS.find((r) => r.id === kitId) ?? RULESET_PRESETS[0];
 };
 
 export const findMatchingPresetId = (spec: RulesetSpec): string | undefined => {
@@ -256,7 +256,7 @@ export const buildPlayersForOpponentMode = (
     return {
       name: defaultNameForSeat(idx, seatControl),
       control: seatControl,
-      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length],
     };
   });
 };
@@ -305,7 +305,7 @@ export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfi
     return parsedSeats.map((control, idx) => ({
       name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
-      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length],
     }));
   }
 
@@ -315,7 +315,7 @@ export const buildPlayersFromSearch = (search: PlaySearch): readonly PlayerConfi
     return {
       name: parsedNames[idx] ?? defaultNameForSeat(idx, control),
       control,
-      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length]!,
+      color: CANONICAL_SEAT_COLORS[idx % CANONICAL_SEAT_COLORS.length],
     };
   });
 };
@@ -325,7 +325,7 @@ export const inferUniformAiTier = (players: readonly PlayerConfig[]): AiDifficul
     (p): p is PlayerConfig & { control: AiDifficulty } => p.control !== 'human',
   );
   if (aiSeats.length === 0) return undefined;
-  const first = aiSeats[0]!.control;
+  const first = aiSeats[0].control;
   return aiSeats.every((p) => p.control === first) ? first : undefined;
 };
 
@@ -355,7 +355,7 @@ export const serializePlaySearch = (params: {
     axisFields[shortKey] = encoded.axisParams[shortKey];
   }
 
-  const kitValue = preset.id !== RULESET_PRESETS[0]!.id ? preset.id : undefined;
+  const kitValue = preset.id !== RULESET_PRESETS[0].id ? preset.id : undefined;
 
   return {
     seed: params.seed,
@@ -375,34 +375,6 @@ export const serializePlaySearch = (params: {
     goals: params.goals === false ? false : undefined,
   };
 };
-
-export const snapshotPlaySearch = (search: PlaySearch): PlaySearch => ({
-  mode: search.mode,
-  solo: search.solo,
-  seed: search.seed,
-  kit: search.kit,
-  bd: search.bd,
-  hm: search.hm,
-  fh: search.fh,
-  gs: search.gs,
-  ss: search.ss,
-  sm: search.sm,
-  lk: search.lk,
-  ph: search.ph,
-  cm: search.cm,
-  st: search.st,
-  ca: search.ca,
-  ch: search.ch,
-  sh: search.sh,
-  gr: search.gr,
-  players: search.players,
-  ai: search.ai,
-  seats: search.seats,
-  names: search.names,
-  target: search.target,
-  speed: search.speed,
-  goals: search.goals,
-});
 
 export const getPlayConfigKey = (params: {
   readonly seed: string;

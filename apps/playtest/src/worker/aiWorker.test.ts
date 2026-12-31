@@ -104,10 +104,10 @@ describe('playtest AI worker', () => {
     const session = GameSessionClient.create({
       seed: 'worker-turn-1',
       players: [
-        { name: 'AI 1', control: 'medium', color: PLAYER_COLORS[0]! },
-        { name: 'AI 2', control: 'medium', color: PLAYER_COLORS[1]! },
+        { name: 'AI 1', control: 'medium', color: PLAYER_COLORS[0] },
+        { name: 'AI 2', control: 'medium', color: PLAYER_COLORS[1] },
       ],
-      ruleset: RULESET_PRESETS[0]!.spec,
+      ruleset: RULESET_PRESETS[0].spec,
     });
     try {
       const replayJson = session.toReplayJson();
@@ -128,8 +128,8 @@ describe('playtest AI worker', () => {
   it('streams Balance Lab progress across A & B rulesets and returns both reports', async () => {
     const client = createAiWorkerClient(() => createInProcessWorker().worker);
     const progressTicks: BalanceProgress[] = [];
-    const presetA = RULESET_PRESETS[0]!;
-    const presetB = RULESET_PRESETS[1]!;
+    const presetA = RULESET_PRESETS[0];
+    const presetB = RULESET_PRESETS[1];
 
     const result = await client.runBalanceBatch(
       {
@@ -166,8 +166,8 @@ describe('playtest AI worker', () => {
         games: 6,
         playerCount: 2,
         difficulty: 'easy',
-        rulesetA: RULESET_PRESETS[0]!.spec,
-        rulesetB: RULESET_PRESETS[1]!.spec,
+        rulesetA: RULESET_PRESETS[0].spec,
+        rulesetB: RULESET_PRESETS[1].spec,
         seedPrefix: 'worker-cancel-test',
       },
       (p) => {
@@ -198,10 +198,10 @@ describe('playtest AI worker', () => {
     const session = GameSessionClient.create({
       seed: 'worker-az-cancel',
       players: [
-        { name: 'AZ 1', control: 'az-expert', color: PLAYER_COLORS[0]! },
-        { name: 'AZ 2', control: 'az-expert', color: PLAYER_COLORS[1]! },
+        { name: 'AZ 1', control: 'az-expert', color: PLAYER_COLORS[0] },
+        { name: 'AZ 2', control: 'az-expert', color: PLAYER_COLORS[1] },
       ],
-      ruleset: RULESET_PRESETS[0]!.spec,
+      ruleset: RULESET_PRESETS[0].spec,
     });
     const replayJson = session.toReplayJson();
     session.dispose();
@@ -240,10 +240,10 @@ describe('playtest AI worker', () => {
     const session = GameSessionClient.create({
       seed: 'worker-late-cancel',
       players: [
-        { name: 'AI 1', control: 'easy', color: PLAYER_COLORS[0]! },
-        { name: 'AI 2', control: 'easy', color: PLAYER_COLORS[1]! },
+        { name: 'AI 1', control: 'easy', color: PLAYER_COLORS[0] },
+        { name: 'AI 2', control: 'easy', color: PLAYER_COLORS[1] },
       ],
-      ruleset: RULESET_PRESETS[0]!.spec,
+      ruleset: RULESET_PRESETS[0].spec,
     });
     const replayJson = session.toReplayJson();
     session.dispose();
@@ -385,7 +385,7 @@ describe('playtest AI worker', () => {
           games: 2,
           playerCount: 2,
           difficulty: 'easy',
-          rulesetA: RULESET_PRESETS[0]!.spec,
+          rulesetA: RULESET_PRESETS[0].spec,
           rulesetB: null,
           seedPrefix: 'aborted',
         },
@@ -424,12 +424,14 @@ describe('playtest AI worker', () => {
       games: 2,
       playerCount: 2,
       difficulty: 'easy',
-      rulesetA: RULESET_PRESETS[0]!.spec,
+      rulesetA: RULESET_PRESETS[0].spec,
       rulesetB: null,
       seedPrefix: 'single-rs',
     });
     expect(singleRes.reportA.gamesRequested).toBe(2);
     expect(singleRes.reportB).toBeNull();
+    expect(mergeSimulationReports([], 'empty', 2).gamesRequested).toBe(0);
+    expect(mergeSimulationReports([singleRes.reportA])).toBe(singleRes.reportA);
     singleClient.dispose();
   });
 });

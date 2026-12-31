@@ -205,5 +205,45 @@ describe('validatePlaytestFeedbackDraft & saveReplayWithFeedback', () => {
       urlSearch: '',
     });
     expect(brokenJson).toEqual({ ok: false, error: 'session disposed' });
+
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:mock', revokeObjectURL: vi.fn() });
+    vi.stubGlobal('document', {
+      createElement: () => ({ href: '', download: '', click: vi.fn() }),
+    });
+    const arrayReplay = await saveReplayWithFeedback({
+      seed: 'arr-seed',
+      existingReplayId: null,
+      getReplayJson: () => '[1,2,3]',
+      draft: { funRating: 3, tensionRating: 3, clarityRating: 3, notes: '' },
+      rulesetSummary: '',
+      urlSearch: '',
+    });
+    expect(arrayReplay).toEqual({ ok: true, mode: 'download', replayId: null });
+
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    const nonErrThrow = await saveReplayWithFeedback({
+      seed: 's2',
+      existingReplayId: null,
+      getReplayJson: () => {
+        throw 'non-error string';
+      },
+      draft: { funRating: 3, tensionRating: 3, clarityRating: 3, notes: '' },
+      rulesetSummary: '',
+      urlSearch: '',
+    });
+    expect(nonErrThrow).toEqual({ ok: false, error: 'non-error string' });
+
+    const offlineBad = await saveReplayWithFeedback({
+      seed: 'non-obj',
+      existingReplayId: null,
+      getReplayJson: () => '"hello"',
+      draft: { funRating: 3, tensionRating: 3, clarityRating: 3, notes: '' },
+      rulesetSummary: '',
+      urlSearch: '',
+    });
+    expect(offlineBad.ok).toBe(true);
   });
 });

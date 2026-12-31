@@ -9,8 +9,6 @@ import {
 } from '@lablife/engine';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@lablife/ui', () => import('@lablife/contract'));
-
 import { toSoloBoardViewState } from '../controllers/soloAdapters';
 import { computeShieldVisuals } from '../shieldVisuals';
 import {
@@ -75,13 +73,13 @@ describe('boardCraftGeometry', () => {
     const base = createGame({
       seed: 'board-craft-highlights',
       players: [
-        { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
-        { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
+        { name: 'You', control: 'human', color: PLAYER_COLORS[0] },
+        { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1] },
       ],
       ruleset: CANONICAL_RULESET,
     });
-    const card0 = base.cardsById[1]!;
-    const card1 = base.cardsById[2]!;
+    const card0 = base.cardsById[1];
+    const card1 = base.cardsById[2];
     const e0 = card0.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
     const p0 = card0.tiles[e0] === 'loop' ? ('ccw' as const) : ('outer' as const);
     const e1 = card1.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
@@ -96,11 +94,11 @@ describe('boardCraftGeometry', () => {
       },
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           explorer: { pos: { cardKey: '0,0', worldEdge: e0, portal: p0 }, facing: 'out' },
         },
         {
-          ...base.players[1]!,
+          ...base.players[1],
           explorer: { pos: { cardKey: '1,0', worldEdge: e1, portal: p1 }, facing: 'in' },
         },
       ],
@@ -136,14 +134,14 @@ describe('boardCraftGeometry', () => {
     const base = createGame({
       seed: 'board-craft-command-move',
       players: [
-        { name: 'Commander', control: 'human', color: PLAYER_COLORS[0]! },
-        { name: 'Commanded', control: 'easy', color: PLAYER_COLORS[1]! },
-        { name: 'Bystander', control: 'easy', color: PLAYER_COLORS[2]! },
+        { name: 'Commander', control: 'human', color: PLAYER_COLORS[0] },
+        { name: 'Commanded', control: 'easy', color: PLAYER_COLORS[1] },
+        { name: 'Bystander', control: 'easy', color: PLAYER_COLORS[2] },
       ],
       ruleset: CANONICAL_RULESET,
     });
-    const card0 = base.cardsById[1]!;
-    const card1 = base.cardsById[2]!;
+    const card0 = base.cardsById[1];
+    const card1 = base.cardsById[2];
     const e0 = card0.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
     const p0 = card0.tiles[e0] === 'loop' ? ('ccw' as const) : ('outer' as const);
     const e1 = card1.tiles.findIndex((t) => t !== 'wall') as 0 | 1 | 2 | 3 | 4 | 5;
@@ -169,15 +167,15 @@ describe('boardCraftGeometry', () => {
       },
       players: [
         {
-          ...base.players[0]!,
+          ...base.players[0],
           explorer: { pos: { cardKey: '0,0', worldEdge: e0, portal: p0 }, facing: 'out' },
         },
         {
-          ...base.players[1]!,
+          ...base.players[1],
           explorer: { pos: { cardKey: '1,0', worldEdge: e1, portal: p1 }, facing: 'in' },
         },
         {
-          ...base.players[2]!,
+          ...base.players[2],
           explorer: null,
         },
       ],
@@ -214,14 +212,14 @@ describe('boardCraftGeometry', () => {
     const p1Stone = resolveSteppingStoneWorld(
       state.board,
       state.cardsById,
-      state.players[1]!.explorer!.pos,
-      state.players[1]!.explorer!.facing,
+      state.players[1].explorer!.pos,
+      state.players[1].explorer!.facing,
     )!;
     const p0Stone = resolveSteppingStoneWorld(
       state.board,
       state.cardsById,
-      state.players[0]!.explorer!.pos,
-      state.players[0]!.explorer!.facing,
+      state.players[0].explorer!.pos,
+      state.players[0].explorer!.facing,
     )!;
     expect(hl.routeFilaments).toHaveLength(2);
     for (const seg of hl.routeFilaments) {
@@ -267,7 +265,7 @@ describe('boardCraftGeometry', () => {
       expect(mover.entityId).toBe('partner-0');
       expect(mover.color).toBe(SOLO_TOKEN_COLORS.partner);
 
-      const primaryPos = boardView.players[0]!.explorer!.pos;
+      const primaryPos = boardView.players[0].explorer!.pos;
       const hl = computeBoardInteractionHighlights(
         boardView,
         [{ pos: primaryPos, kind: 'next-step', onSelect: vi.fn() }],
@@ -322,7 +320,7 @@ describe('boardCraftGeometry', () => {
       expect(mover.entityId).toBe('hunter-0');
       expect(mover.color).toBe(SOLO_TOKEN_COLORS.hunter);
 
-      const primaryPos = boardView.players[0]!.explorer!.pos;
+      const primaryPos = boardView.players[0].explorer!.pos;
       const hl = computeBoardInteractionHighlights(
         boardView,
         [{ pos: primaryPos, kind: 'next-step', onSelect: vi.fn() }],

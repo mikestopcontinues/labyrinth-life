@@ -66,8 +66,18 @@
     }
   }
 
-  .goalHexBtn {
+  .cardArtWrap {
     display: block;
+    inline-size: 100%;
+    pointer-events: none;
+  }
+
+  .goalHexBtn {
+    position: absolute;
+    inset: 0;
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
     padding: 0;
     border: none;
     background: transparent;
@@ -253,8 +263,11 @@
   /* Pure hexagonal hit-target & silhouette — zero rectangular box/border/outline */
   .handCardBtn {
     pointer-events: auto;
+    position: absolute;
+    inset: 0;
     display: block;
     inline-size: 100%;
+    block-size: 100%;
     padding: 0;
     border: none;
     background: transparent;

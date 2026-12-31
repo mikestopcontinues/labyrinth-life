@@ -49,6 +49,7 @@ function withFixtureDir(
       'declare function $effect(fn: () => void | (() => void)): void;',
       'declare module "$app/navigation" { export function goto(url: string, opts?: { replace?: boolean; reset?: boolean; refreshAll?: boolean }): Promise<void>; }',
       'declare module "$app/state" { export const page: { readonly url: URL }; }',
+      'declare module "runed" { export class PersistedState<T> { current: T; constructor(key: string, initial: T); } export class IsDocumentVisible { readonly current: boolean; } }',
       'declare module "*.svelte" { const Component: Record<string, unknown>; export default Component; }',
     ].join('\n'),
   );

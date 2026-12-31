@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import * as v from 'valibot';
+import { expectNoAxeViolations } from './axeHelper';
 
 test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 feedback cleanly', async ({
   page,
@@ -31,6 +32,7 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
 
   // 1. Splash -> 1P Solo shows ONLY the 4 confirmed modes, with zero Wave 1 / v7 switcher
   await page.goto('/');
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await page.getByRole('button', { name: '1P Solo' }).click();
   await expect(page.getByRole('group', { name: 'Solo rules variant' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Wave 1 Simpler' })).toHaveCount(0);
@@ -42,11 +44,13 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   await expect(modeGroup.getByRole('button', { name: /The Grand Tour/ })).toBeVisible();
   await expect(modeGroup.getByRole('button', { name: /Auditor's Spotlight/ })).toBeVisible();
   await expect(modeGroup.getByRole('button', { name: /Twin Sightline/ })).toBeVisible();
+  await expectNoAxeViolations(page, 'Splash 1P Solo selector');
   await page.getByRole('button', { name: 'Play Solo' }).click();
 
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=shadow-hunt-clean/);
   await expect(page.getByLabel('Solo status')).toContainText('Shadow Hunt');
   await expect(page.locator('[data-solo-token="hunter"]').first()).toBeVisible();
+  await expectNoAxeViolations(page, 'Solo Shadow Hunt (/play?mode=solo)');
 
   // Confirmed champion uses ismcts32 directly with zero /api/models fetches
   await page.getByRole('button', { name: 'Hint' }).click();
@@ -71,6 +75,7 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   // 2. Title Screen -> Twin Sightline -> persist SoloReplay + D1 feedback
   await page.getByRole('button', { name: 'Game menu' }).click();
   await page.getByRole('menuitem', { name: 'Title Screen' }).click();
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await page.getByRole('button', { name: '1P Solo' }).click();
   await expect(modeGroup.getByRole('button')).toHaveCount(4);
   await modeGroup.getByRole('button', { name: /Twin Sightline/ }).click();
@@ -82,7 +87,7 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   await expect(page.getByLabel('Solo status').getByText('0/10')).toBeVisible();
   await expect(page.locator('[data-solo-token="partner"]')).toBeVisible();
 
-  await page.getByRole('button', { name: 'View solo objectives and status' }).click();
+  await page.getByLabel('Solo status').getByRole('button').click();
   await expect(page.getByText('A 0/5 · B 0/5')).toBeVisible();
   await page.keyboard.press('Escape');
 
@@ -139,6 +144,7 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   // 3. Splash -> Auditor's Spotlight -> Advanced Settings (no variant switcher) -> launch
   await page.getByRole('button', { name: 'Game menu' }).click();
   await page.getByRole('menuitem', { name: 'Title Screen' }).click();
+  await page.locator('html[data-hydrated="true"]').waitFor();
   await page.getByRole('button', { name: '1P Solo' }).click();
   await modeGroup.getByRole('button', { name: /Auditor's Spotlight/ }).click();
   await page.getByRole('link', { name: 'Advanced Settings' }).click();

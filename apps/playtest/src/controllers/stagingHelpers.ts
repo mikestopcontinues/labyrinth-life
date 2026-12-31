@@ -10,7 +10,7 @@ import {
   type StepOutcome,
   type TilePos,
 } from '@lablife/engine';
-import type { PlacementPreview, TileHighlight } from '../components/HexBoard';
+import type { PlacementPreview, TileHighlight } from '../components/stagedOverlayTypes';
 import { getDevianceTargetableKeys } from '../playHelpers';
 import { toEdgeIdx } from '../search';
 
@@ -42,7 +42,7 @@ export const cycleRotation = (
   if (valid.length > 0) {
     const idx = valid.indexOf(current);
     const nextIdx = ((idx === -1 ? 0 : idx + delta) + valid.length) % valid.length;
-    return valid[nextIdx]!;
+    return valid[nextIdx];
   }
   return toEdgeIdx(current + delta);
 };
@@ -296,7 +296,7 @@ export const computeDevianceRotationStep = (
     }
     const allA = Array.from(new Set(pairs.map((p) => p.rotA)));
     const nextA = cycleRotation(allA, currentA, delta);
-    return pairs.find((p) => p.rotA === nextA) ?? pairs[0]!;
+    return pairs.find((p) => p.rotA === nextA) ?? pairs[0];
   }
   const sameA = Array.from(new Set(pairs.filter((p) => p.rotA === currentA).map((p) => p.rotB)));
   if (sameA.length > 1) {
@@ -304,7 +304,7 @@ export const computeDevianceRotationStep = (
   }
   const allB = Array.from(new Set(pairs.map((p) => p.rotB)));
   const nextB = cycleRotation(allB, currentB, delta);
-  return pairs.find((p) => p.rotB === nextB) ?? pairs[0]!;
+  return pairs.find((p) => p.rotB === nextB) ?? pairs[0];
 };
 
 export const computeMoveStepHighlights = (

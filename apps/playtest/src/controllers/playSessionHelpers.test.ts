@@ -26,7 +26,7 @@ function makeState(controls: readonly PlayerConfig['control'][]): GameState {
     players: controls.map((control, idx) => ({
       name: `P${idx + 1}`,
       control,
-      color: PLAYER_COLORS[idx % PLAYER_COLORS.length]!,
+      color: PLAYER_COLORS[idx % PLAYER_COLORS.length],
     })),
     ruleset: CANONICAL_RULESET,
   });

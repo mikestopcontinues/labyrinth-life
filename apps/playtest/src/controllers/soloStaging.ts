@@ -7,7 +7,7 @@ import {
   type HexCoord,
   type TilePos,
 } from '@lablife/engine';
-import type { PlacementPreview, StagedHexOverlay } from '../components/HexBoard';
+import type { PlacementPreview, StagedHexOverlay } from '../components/stagedOverlayTypes';
 import { toEdgeIdx } from '../search';
 import { buildCanonicalSoloDevianceAction, getLegalStealthFacings } from './soloPowerHelpers';
 import {

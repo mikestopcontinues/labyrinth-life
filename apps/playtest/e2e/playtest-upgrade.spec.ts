@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import * as v from 'valibot';
+import { expectNoAxeViolations } from './axeHelper';
 
 test('opens Active Rules diff drawer from compact URL tweaks and persists post-game feedback to D1', async ({
   page,
@@ -21,7 +22,7 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
   );
 
   // 2. Toggle Active Rules diff drawer and verify exact tweaks appear
-  const rulesChip = page.getByRole('button', { name: 'Toggle active rules drawer' });
+  const rulesChip = page.getByRole('button', { name: /toggle active rules drawer/i });
   await expect(rulesChip).toBeVisible();
   await expect(rulesChip).toContainText('2 tweaks');
   await rulesChip.click();
@@ -32,6 +33,7 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
   await expect(rulesDrawer).toContainText(seed);
   await expect(rulesDrawer).toContainText('Playmat (18 Loops)');
   await expect(rulesDrawer).toContainText('Local Teleport');
+  await expectNoAxeViolations(page, 'Active Rules Drawer');
   await page.keyboard.press('Escape');
   await expect(rulesDrawer).toBeHidden();
 
@@ -42,6 +44,7 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
 
   const dialog = page.getByRole('dialog', { name: 'Rate This Match' });
   await expect(dialog).toBeVisible();
+  await expectNoAxeViolations(page, 'Rate Match Dialog');
   await dialog.getByRole('button', { name: 'Fun 5 out of 5' }).click();
   await dialog.getByRole('button', { name: 'Tension 4 out of 5' }).click();
   await dialog.getByRole('button', { name: 'Clarity 5 out of 5' }).click();
@@ -56,7 +59,7 @@ test('opens Active Rules diff drawer from compact URL tweaks and persists post-g
   expect(fbRes.status()).toBe(200);
   const urlMatch = /\/api\/replays\/(rpl-[0-9a-f]{16})\/feedback$/.exec(fbRes.url());
   expect(urlMatch?.[1]).toBeTruthy();
-  const replayId = urlMatch![1]!;
+  const replayId = urlMatch![1];
   await expect(dialog.getByRole('status')).toContainText(`Saved feedback with replay ${replayId}`);
 
   // Confirm GET /api/replays/:id/feedback round-trips cleanly from D1
@@ -106,6 +109,7 @@ test('renders cleanly across phone (390x844) and tablet (768x1024) touch viewpor
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Labyrinth Life' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Play Now' })).toBeInViewport();
+  await expectNoAxeViolations(page, 'Splash phone (390x844)');
   const splashOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth + 1,
   );
@@ -117,7 +121,7 @@ test('renders cleanly across phone (390x844) and tablet (768x1024) touch viewpor
   await expect(page.getByRole('button', { name: 'Fit' })).toBeVisible();
 
   // Open Active Rules drawer as a mobile bottom sheet
-  await page.getByRole('button', { name: 'Toggle active rules drawer' }).click();
+  await page.getByRole('button', { name: /toggle active rules drawer/i }).click();
   const rulesDrawer = page.getByRole('complementary', { name: 'Active ruleset and diffs' });
   await expect(rulesDrawer).toBeVisible();
   await expect(rulesDrawer).toBeInViewport();

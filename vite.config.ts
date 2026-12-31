@@ -15,6 +15,8 @@ export default defineConfig({
       'vp check --fix --no-error-on-unmatched-pattern',
     'packages/{ui,contract}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
     'packages/ui/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
+    'apps/playtest/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'apps/playtest/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
   },
 
   fmt: {
@@ -111,8 +113,6 @@ export default defineConfig({
         files: [
           'apps/lllab/src/**/*.ts',
           'apps/lllab/src/**/*.tsx',
-          'apps/playtest/src/**/*.ts',
-          'apps/playtest/src/**/*.tsx',
           'packages/ui/src/**/*.ts',
           'packages/ui/src/**/*.tsx',
         ],

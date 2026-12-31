@@ -13,7 +13,7 @@ import {
   type PlacedCard,
   type TilePos,
 } from '@lablife/engine';
-import { CARD_INNER_R } from '@lablife/ui';
+import { CARD_INNER_R } from '@lablife/contract';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import type { computeShieldVisuals } from '../shieldVisuals';
 import { resolveActiveMover, type ResolvedActiveMover } from './boardCraftGeometry';

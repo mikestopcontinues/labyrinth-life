@@ -1,33 +1,22 @@
-import { createRouter, defineRoutes } from '@solidjs/router';
-import { lazy } from 'solid-js';
-import { playSearchSchema } from './search';
+import type { PlaySearchInput } from './search';
 
-const ROUTE_PATHS = {
-  home: '/',
-  settings: '/settings',
-  play: '/play',
-} as const;
+const appendSearchParams = (basePath: string, search?: PlaySearchInput): string => {
+  if (!search) return basePath;
+  const params = new URLSearchParams();
+  for (const [key, val] of Object.entries(search)) {
+    if (val === undefined || val === null || val === '') continue;
+    if (typeof val === 'boolean') {
+      params.set(key, val ? '1' : '0');
+    } else {
+      params.set(key, String(val));
+    }
+  }
+  const qs = params.toString();
+  return qs.length > 0 ? `${basePath}?${qs}` : basePath;
+};
 
-const SplashPage = lazy(() => import('./pages/SplashPage'));
-const SettingsPage = lazy(() => import('./pages/SettingsPage'));
-const PlayPage = lazy(() => import('./pages/PlayPage'));
-
-const routes = defineRoutes([
-  {
-    path: ROUTE_PATHS.home,
-    component: SplashPage,
-  },
-  {
-    path: ROUTE_PATHS.settings,
-    search: playSearchSchema,
-    component: SettingsPage,
-  },
-  {
-    path: ROUTE_PATHS.play,
-    search: playSearchSchema,
-    component: PlayPage,
-  },
-]);
-
-export const Router = createRouter({ routes });
-export const { paths } = Router;
+export const paths = {
+  home: (): string => '/',
+  settings: (search?: PlaySearchInput): string => appendSearchParams('/settings', search),
+  play: (search?: PlaySearchInput): string => appendSearchParams('/play', search),
+};

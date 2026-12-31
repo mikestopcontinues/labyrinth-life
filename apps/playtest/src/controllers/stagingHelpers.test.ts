@@ -33,8 +33,8 @@ function makeBaseState(overrides: Partial<GameState> = {}): GameState {
   const base = createGame({
     seed: 'staging-helpers-seed',
     players: [
-      { name: 'You', control: 'human', color: PLAYER_COLORS[0]! },
-      { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1]! },
+      { name: 'You', control: 'human', color: PLAYER_COLORS[0] },
+      { name: 'Aria', control: 'easy', color: PLAYER_COLORS[1] },
     ],
     ruleset: CANONICAL_RULESET,
   });

@@ -124,7 +124,7 @@ describe('playtest URL search schemas & helpers', () => {
     const pmQuery = serializePlaySearch({
       seed: 'seed-pm',
       ruleset: pmPreset.spec,
-      basePresetId: RULESET_PRESETS[0]!.id,
+      basePresetId: RULESET_PRESETS[0].id,
       players,
       targetPoints: 20,
     });
@@ -250,9 +250,9 @@ describe('playtest URL search schemas & helpers', () => {
     expect(encodeNamesParam(basePlayers)).toBeUndefined();
 
     const customPlayers = [
-      { ...basePlayers[0]!, name: 'Mike, Sr.' },
-      basePlayers[1]!,
-      { ...basePlayers[2]!, name: 'Captain %100' },
+      { ...basePlayers[0], name: 'Mike, Sr.' },
+      basePlayers[1],
+      { ...basePlayers[2], name: 'Captain %100' },
     ];
     const encoded = serializePlaySearch({
       seed: 'named-seed',
@@ -264,11 +264,7 @@ describe('playtest URL search schemas & helpers', () => {
 
     const parsed = v.parse(playSearchSchema, encoded);
     const restored = buildPlayersFromSearch(parsed);
-    expect(restored.map((p) => p.name)).toEqual([
-      'Mike, Sr.',
-      basePlayers[1]!.name,
-      'Captain %100',
-    ]);
+    expect(restored.map((p) => p.name)).toEqual(['Mike, Sr.', basePlayers[1].name, 'Captain %100']);
 
     expect(parseNamesParam('%E0%A4%A,' + 'x'.repeat(60))).toEqual(['%E0%A4%A', 'x'.repeat(32)]);
 

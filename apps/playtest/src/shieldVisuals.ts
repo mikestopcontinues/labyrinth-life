@@ -105,7 +105,7 @@ export const computeShieldVisuals = (
       const ringCoords = getPerimeterCoords(perimCenter);
       for (let i = 0; i < ringCoords.length; i++) {
         upsertHex(
-          ringCoords[i]!,
+          ringCoords[i],
           player.id,
           player.color,
           i === 0,
