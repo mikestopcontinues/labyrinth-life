@@ -101,6 +101,41 @@ fn build_dual_gate_slices() -> Vec<SliceSpec> {
         stealth: StealthMode::LocalTeleport,
         ..base
     };
+    let blind_canon5_5p = RulesetSpec {
+        goal_swap: GoalSwapMode::BlindTop,
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfOrPerimeter,
+            luck: LuckMode::ReplaceHand,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        command: CommandMode::Canon5,
+        chapters: ChaptersMode::ThreeAct3366,
+        side_hustle: SideHustleMode::KnowHowOnly,
+        greed_reinvention: false,
+        ..base
+    };
+    let canon3_blind_6p = RulesetSpec {
+        goal_swap: GoalSwapMode::BlindTop,
+        fresh_hex: FreshHexMode::OncePerTurn,
+        defense: DefenseSlot::KnowHow {
+            sanctuary: SanctuaryScope::SelfAndPerimeter,
+            luck: LuckMode::Draw3Keep3,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        command: CommandMode::Canon3,
+        stealth: StealthMode::SameCardOnly,
+        ..base
+    };
+    let canon5_no_greed_4p = RulesetSpec {
+        defense: DefenseSlot::None {
+            luck: LuckMode::ReplaceHand,
+            philosophy: PhilosophyMode::DiscardBlindTop,
+        },
+        command: CommandMode::Canon5,
+        stealth: StealthMode::WhiteOrSameCard,
+        greed_reinvention: false,
+        ..base
+    };
 
     vec![
         SliceSpec {
@@ -145,6 +180,24 @@ fn build_dual_gate_slices() -> Vec<SliceSpec> {
             target_points: 24,
             ruleset: pm18_combo,
         },
+        SliceSpec {
+            id: "BlindTop-C5-Repl-5P",
+            player_count: 5,
+            target_points: 16,
+            ruleset: blind_canon5_5p,
+        },
+        SliceSpec {
+            id: "Canon3-BlindTop-6P",
+            player_count: 6,
+            target_points: 16,
+            ruleset: canon3_blind_6p,
+        },
+        SliceSpec {
+            id: "Canon5-NoGreed-4P",
+            player_count: 4,
+            target_points: 18,
+            ruleset: canon5_no_greed_4p,
+        },
     ]
 }
 
@@ -160,13 +213,21 @@ pub struct DualGateSliceReport {
     pub rank_32: f32,
     pub rank_0: f32,
     pub brier: f32,
+    pub baseline_brier: f32,
+    pub brier_skill_score: f32,
     pub failed_gates: Vec<&'static str>,
     pub passed: bool,
 }
 
-/// Runs the strict `v13` Dual Calibration Gate across every active `v13` mechanic slice:
+fn brier_skill_score(brier: f32, players: usize) -> (f64, f32) {
+    let baseline_brier = ((players - 1) as f64) / ((players * players) as f64);
+    let bss = (1.0 - f64::from(brier) / baseline_brier) as f32;
+    (baseline_brier, bss)
+}
+
+/// Runs the strict `v13` Dual Calibration Gate across every active `v13` mechanic slice (2P..=6P):
 /// 1. `v13` (32 sims) vs. `Heuristic(Hard)` rank score >= 0.65
-/// 2. Within-`v13` MCTS scaling strictly monotonic (`112 > 32 > 0`) + midgame Brier < 0.18.
+/// 2. Within-`v13` MCTS scaling strictly monotonic (`112 > 32 > 0`) + Brier Skill Score >= 0.25.
 pub fn run_dual_calibration_gate(
     net: &FastNet,
     games_per_slice: usize,
@@ -312,18 +373,19 @@ pub fn run_dual_calibration_gate(
             (r32, r0)
         };
 
+        let (baseline_brier, brier_skill_score) = brier_skill_score(brier, p);
         let pass_vs_hard = vs_hard_rank >= 0.65;
         let pass_monotonic = if p >= 3 {
             rank_112 > rank_32 && rank_32 > rank_0
         } else {
             rank_112 > rank_32 && rank_0 < 0.50
         };
-        let pass_brier = brier < 0.18;
-        let passed = pass_vs_hard && pass_monotonic && pass_brier;
+        let pass_bss = brier_skill_score >= 0.25;
+        let passed = pass_vs_hard && pass_monotonic && pass_bss;
         all_ok &= passed;
 
         println!(
-            "  [{:4}] {:28} | vsHard WR={:5.1}% Rank={:.3} | r112={:.3} r32={:.3} r0={:.3} | Brier={:.4}",
+            "  [{:4}] {:28} | vsHard WR={:5.1}% Rank={:.3} | r112={:.3} r32={:.3} r0={:.3} | Brier={:.4} (base={:.4}, BSS={:+.3})",
             if passed { "PASS" } else { "FAIL" },
             sl.id,
             vs_hard_wr * 100.0,
@@ -331,7 +393,9 @@ pub fn run_dual_calibration_gate(
             rank_112,
             rank_32,
             rank_0,
-            brier
+            brier,
+            baseline_brier,
+            brier_skill_score,
         );
         let mut failed_gates = Vec::new();
         if !pass_vs_hard {
@@ -340,8 +404,8 @@ pub fn run_dual_calibration_gate(
         if !pass_monotonic {
             failed_gates.push("non_monotonic_mcts");
         }
-        if !pass_brier {
-            failed_gates.push("brier>=0.18");
+        if !pass_bss {
+            failed_gates.push("bss<0.25");
         }
         reports.push(DualGateSliceReport {
             id: sl.id.to_string(),
@@ -353,6 +417,8 @@ pub fn run_dual_calibration_gate(
             rank_32,
             rank_0,
             brier,
+            baseline_brier: baseline_brier as f32,
+            brier_skill_score,
             failed_gates,
             passed,
         });
@@ -361,5 +427,53 @@ pub fn run_dual_calibration_gate(
     if strict && !all_ok {
         eprintln!("[dual-gate] FAILED strict calibration gate.");
     }
+    println!("{}", serde_json::to_string_pretty(&reports)?);
     Ok(all_ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brier_skill_score_rejects_uniform_4p_predictor_and_covers_all_player_counts() {
+        let (base4, bss_uniform4) = brier_skill_score(0.1875, 4);
+        assert!((base4 - 0.1875).abs() < 1e-12);
+        assert!(bss_uniform4.abs() < 1e-6);
+        let (_, bss_weak4) = brier_skill_score(0.16, 4);
+        assert!(
+            bss_weak4 < 0.25,
+            "4P raw 0.16 must fail BSS>=0.25: {bss_weak4}"
+        );
+        let (_, bss_good4) = brier_skill_score(0.12, 4);
+        assert!(
+            bss_good4 >= 0.25,
+            "4P raw 0.12 should pass BSS>=0.25: {bss_good4}"
+        );
+
+        let slices = build_dual_gate_slices();
+        assert!(slices.iter().any(|s| s.player_count == 5));
+        assert!(slices.iter().any(|s| s.player_count == 6));
+        assert!(
+            slices
+                .iter()
+                .any(|s| s.ruleset.goal_swap == GoalSwapMode::BlindTop)
+        );
+        assert!(slices.iter().any(|s| !s.ruleset.greed_reinvention));
+        assert!(
+            slices
+                .iter()
+                .any(|s| s.ruleset.command == CommandMode::Canon5)
+        );
+        assert!(
+            slices
+                .iter()
+                .any(|s| s.ruleset.command == CommandMode::Canon3)
+        );
+        assert!(
+            slices
+                .iter()
+                .any(|s| s.ruleset.defense.luck_mode() == Some(LuckMode::ReplaceHand))
+        );
+    }
 }

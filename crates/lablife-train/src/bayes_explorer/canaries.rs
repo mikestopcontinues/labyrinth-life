@@ -1,4 +1,7 @@
 use crate::bayes_worker::CellOutput;
+use crate::eval::ArenaMatchAccumulator;
+use crate::rules_lab::RulesLabAxes;
+use lablife_rules::types::Power;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,6 +23,78 @@ pub struct MechanicActivationTotals {
     pub local_teleport_stealth_uses: u64,
     pub void_swap_games: usize,
     pub void_swaps: u64,
+    pub void_pick_hand_games: usize,
+    pub pick_goal_from_hand_actions: u64,
+    pub chapters_active_games: usize,
+    pub chapter_pivots: u64,
+    pub side_hustle_active_games: usize,
+    pub side_hustle_triggers: u64,
+    pub greed_reinv_active_games: usize,
+    pub greed_reinventions: u64,
+}
+
+/// Accumulates `v13` mechanic activation counters for one measured symmetric cell.
+pub fn accumulate_mechanic_totals(
+    t: &mut MechanicActivationTotals,
+    ax: &RulesLabAxes,
+    sym: &ArenaMatchAccumulator,
+) {
+    let g = sym.games;
+    if g == 0 {
+        return;
+    }
+    if ax.sanctuary_slot != "none" {
+        if matches!(
+            ax.sanctuary_mode.as_str(),
+            "card-only" | "self-or-card" | "self-and-card"
+        ) {
+            t.card_sanctuary_games += g;
+            t.card_sanctuary_uses += sym.sanc_card_sum.round() as u64;
+        }
+        if matches!(
+            ax.sanctuary_mode.as_str(),
+            "self-or-perim" | "self-and-perim" | "self-or-card" | "self-and-card"
+        ) {
+            t.perim_self_sanctuary_games += g;
+            t.perim_self_sanctuary_uses += (sym.sanc_self_sum + sym.sanc_perim_sum).round() as u64;
+        }
+    }
+    if ax.charm_mode == "peek-and-swap" {
+        t.charm_peek_swap_games += g;
+        t.charm_swaps += sym.charm_swaps_sum.round() as u64;
+    }
+    if matches!(ax.charm_mode.as_str(), "flip-and-peek" | "peek-and-swap") {
+        t.charm_flip_peek_games += g;
+        t.charm_peeks += sym.charm_peeks_sum.round() as u64;
+    }
+    if ax.sanctuary_slot != "philosophy" {
+        t.philosophy_active_games += g;
+        t.philosophy_uses += sym.pwr_totals[Power::Philosophy.index()];
+    }
+    if ax.stealth_mode == "local-teleport" {
+        t.local_teleport_games += g;
+        t.local_teleport_stealth_uses += sym.pwr_totals[Power::Stealth.index()];
+    }
+    if matches!(ax.goal_swap.as_str(), "draw2-pick1" | "draw1-pick-hand") {
+        t.void_swap_games += g;
+        t.void_swaps += sym.void_swap_sum.round() as u64;
+    }
+    if ax.goal_swap == "draw1-pick-hand" {
+        t.void_pick_hand_games += g;
+        t.pick_goal_from_hand_actions += sym.pick_goal_from_hand_sum.round() as u64;
+    }
+    if ax.chapters_mode != "off" && !ax.chapters_mode.is_empty() {
+        t.chapters_active_games += g;
+        t.chapter_pivots += sym.chapter_pivots_sum.round() as u64;
+    }
+    if ax.side_hustle_mode != "off" && !ax.side_hustle_mode.is_empty() {
+        t.side_hustle_active_games += g;
+        t.side_hustle_triggers += sym.side_hustle_triggers_sum.round() as u64;
+    }
+    if ax.greed_reinvention == "on" {
+        t.greed_reinv_active_games += g;
+        t.greed_reinventions += sym.greed_reinventions_sum.round() as u64;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,7 +242,7 @@ pub fn evaluate_canaries(
     }
 
     if let Some(t) = totals {
-        let checks: [(&'static str, usize, u64); 7] = [
+        let checks: [(&'static str, usize, u64); 11] = [
             (
                 "card_sanctuary",
                 t.card_sanctuary_games,
@@ -183,11 +258,7 @@ pub fn evaluate_canaries(
                 t.charm_peek_swap_games,
                 t.charm_swaps,
             ),
-            (
-                "charm_flip_and_peek",
-                t.charm_flip_peek_games,
-                t.charm_peeks,
-            ),
+            ("charm_peeks", t.charm_flip_peek_games, t.charm_peeks),
             (
                 "philosophy_power",
                 t.philosophy_active_games,
@@ -199,6 +270,22 @@ pub fn evaluate_canaries(
                 t.local_teleport_stealth_uses,
             ),
             ("void_goal_swap", t.void_swap_games, t.void_swaps),
+            (
+                "pick_goal_from_hand",
+                t.void_pick_hand_games,
+                t.pick_goal_from_hand_actions,
+            ),
+            ("chapter_pivots", t.chapters_active_games, t.chapter_pivots),
+            (
+                "side_hustle_triggers",
+                t.side_hustle_active_games,
+                t.side_hustle_triggers,
+            ),
+            (
+                "greed_reinventions",
+                t.greed_reinv_active_games,
+                t.greed_reinventions,
+            ),
         ];
         for (name, games, uses) in checks {
             if games >= DEAD_MECHANIC_MIN_GAMES && uses == 0 {
@@ -335,14 +422,52 @@ mod tests {
         let dead_totals = MechanicActivationTotals {
             card_sanctuary_games: 24,
             card_sanctuary_uses: 0,
+            void_pick_hand_games: 24,
+            pick_goal_from_hand_actions: 0,
+            chapters_active_games: 24,
+            chapter_pivots: 0,
             ..MechanicActivationTotals::default()
         };
         let bad = evaluate_canaries(&bad_map, Some(&dead_totals));
         assert!(!bad.healthy);
         assert_eq!(bad.non_finite_count, 1);
         assert_eq!(bad.high_fizzle_count, 1);
-        assert_eq!(bad.dead_mechanic_count, 1);
+        assert_eq!(bad.dead_mechanic_count, 3);
         assert_eq!(bad.high_seat_skew_count, 1);
         assert_eq!(bad.high_stall_count, 1);
+    }
+
+    #[test]
+    fn accumulate_mechanic_totals_tracks_granular_v13_sub_modes() {
+        let mut t = MechanicActivationTotals::default();
+        let ax = RulesLabAxes {
+            goal_swap: "draw1-pick-hand".into(),
+            charm_mode: "peek-and-swap".into(),
+            chapters_mode: "midlife-50".into(),
+            side_hustle_mode: "luck-only".into(),
+            greed_reinvention: "on".into(),
+            ..RulesLabAxes::canonical_baseline()
+        };
+        let mut acc = ArenaMatchAccumulator::new(4);
+        acc.games = 20;
+        acc.charm_peeks_sum = 7.0;
+        acc.charm_swaps_sum = 3.0;
+        acc.pick_goal_from_hand_sum = 5.0;
+        acc.chapter_pivots_sum = 11.0;
+        acc.side_hustle_triggers_sum = 4.0;
+        acc.greed_reinventions_sum = 9.0;
+        accumulate_mechanic_totals(&mut t, &ax, &acc);
+        assert_eq!(t.charm_flip_peek_games, 20);
+        assert_eq!(t.charm_peeks, 7);
+        assert_eq!(t.charm_peek_swap_games, 20);
+        assert_eq!(t.charm_swaps, 3);
+        assert_eq!(t.void_pick_hand_games, 20);
+        assert_eq!(t.pick_goal_from_hand_actions, 5);
+        assert_eq!(t.chapters_active_games, 20);
+        assert_eq!(t.chapter_pivots, 11);
+        assert_eq!(t.side_hustle_active_games, 20);
+        assert_eq!(t.side_hustle_triggers, 4);
+        assert_eq!(t.greed_reinv_active_games, 20);
+        assert_eq!(t.greed_reinventions, 9);
     }
 }

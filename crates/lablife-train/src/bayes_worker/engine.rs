@@ -18,7 +18,7 @@ use crate::rules_lab::{
 use anyhow::{Context, Result, anyhow, bail};
 use lablife_ai::fast_net::FastNet;
 use lablife_core::DeckGenerationConfig;
-use lablife_rules::types::{CardDef, Power, RulesetSpec, default_canonical_deck};
+use lablife_rules::types::{CardDef, RulesetSpec, default_canonical_deck};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -216,48 +216,11 @@ impl BayesWorkerEngine {
     pub fn mechanic_totals(&self) -> crate::bayes_explorer::MechanicActivationTotals {
         let mut t = crate::bayes_explorer::MechanicActivationTotals::default();
         for cell in self.state.cells.values() {
-            let g = cell.acc.sym.games;
-            if g == 0 {
-                continue;
-            }
-            let ax = &cell.axes;
-            if ax.sanctuary_slot != "none" {
-                if matches!(
-                    ax.sanctuary_mode.as_str(),
-                    "card-only" | "self-or-card" | "self-and-card"
-                ) {
-                    t.card_sanctuary_games += g;
-                    t.card_sanctuary_uses += cell.acc.sym.sanc_card_sum.round() as u64;
-                }
-                if matches!(
-                    ax.sanctuary_mode.as_str(),
-                    "self-or-perim" | "self-and-perim" | "self-or-card" | "self-and-card"
-                ) {
-                    t.perim_self_sanctuary_games += g;
-                    t.perim_self_sanctuary_uses +=
-                        (cell.acc.sym.sanc_self_sum + cell.acc.sym.sanc_perim_sum).round() as u64;
-                }
-            }
-            if ax.charm_mode == "peek-and-swap" {
-                t.charm_peek_swap_games += g;
-                t.charm_swaps += cell.acc.sym.charm_swaps_sum.round() as u64;
-            }
-            if ax.charm_mode == "flip-and-peek" {
-                t.charm_flip_peek_games += g;
-                t.charm_peeks += cell.acc.sym.charm_peeks_sum.round() as u64;
-            }
-            if ax.sanctuary_slot != "philosophy" {
-                t.philosophy_active_games += g;
-                t.philosophy_uses += cell.acc.sym.pwr_totals[Power::Philosophy.index()];
-            }
-            if ax.stealth_mode == "local-teleport" {
-                t.local_teleport_games += g;
-                t.local_teleport_stealth_uses += cell.acc.sym.pwr_totals[Power::Stealth.index()];
-            }
-            if matches!(ax.goal_swap.as_str(), "draw2-pick1" | "draw1-pick-hand") {
-                t.void_swap_games += g;
-                t.void_swaps += cell.acc.sym.void_swap_sum.round() as u64;
-            }
+            crate::bayes_explorer::canaries::accumulate_mechanic_totals(
+                &mut t,
+                &cell.axes,
+                &cell.acc.sym,
+            );
         }
         t
     }

@@ -83,6 +83,7 @@ pub(super) struct ArenaGameTracker {
     last_brier_turn: u32,
     power_pair_wins: [[u32; 16]; 16],
     forced_power_fizzles: [u32; 16],
+    pick_goal_from_hand_actions: u32,
     last_choose_other_was_live: bool,
 }
 
@@ -117,6 +118,7 @@ impl ArenaGameTracker {
             last_brier_turn: 0,
             power_pair_wins: [[0u32; 16]; 16],
             forced_power_fizzles: [0u32; 16],
+            pick_goal_from_hand_actions: 0,
             last_choose_other_was_live: false,
         }
     }
@@ -177,6 +179,9 @@ impl ArenaGameTracker {
         action: GameAction,
     ) -> Result<()> {
         if self.collect_full_telemetry {
+            if matches!(action, GameAction::PickGoalFromHand { .. }) {
+                self.pick_goal_from_hand_actions += 1;
+            }
             if let GamePhase::ChoosePower {
                 played_card_id,
                 ref side_hustle_chain,
@@ -402,6 +407,10 @@ impl ArenaGameTracker {
             sanc_card: state.telemetry.sanctuary_card_uses,
             charm_peeks: state.telemetry.charm_peeks,
             charm_swaps: state.telemetry.charm_swaps,
+            pick_goal_from_hand_actions: self.pick_goal_from_hand_actions,
+            chapter_pivots: state.telemetry.chapter_pivots,
+            side_hustle_triggers: state.telemetry.side_hustle_triggers,
+            greed_reinventions: state.telemetry.greed_reinventions,
             void_swaps: state.telemetry.void_goal_swaps,
             void_keeps: state.telemetry.void_goal_keeps,
             voluntary_voids_live: state.telemetry.voluntary_voids_live_goal,

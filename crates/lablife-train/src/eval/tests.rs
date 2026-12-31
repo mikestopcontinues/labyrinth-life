@@ -66,6 +66,10 @@ fn make_game_stats(
         sanc_card: tag % 2,
         charm_peeks: tag,
         charm_swaps: tag / 2,
+        pick_goal_from_hand_actions: tag % 3,
+        chapter_pivots: tag,
+        side_hustle_triggers: tag / 2,
+        greed_reinventions: tag + 1,
         void_swaps: tag,
         void_keeps: tag + 2,
         voluntary_voids_live: tag,
@@ -166,6 +170,26 @@ fn assert_results_close(a: &ArenaMatchResult, b: &ArenaMatchResult, tol: f32) {
         ),
         ("avg_charm_peeks", a.avg_charm_peeks, b.avg_charm_peeks),
         ("avg_charm_swaps", a.avg_charm_swaps, b.avg_charm_swaps),
+        (
+            "avg_pick_goal_from_hand",
+            a.avg_pick_goal_from_hand,
+            b.avg_pick_goal_from_hand,
+        ),
+        (
+            "avg_chapter_pivots",
+            a.avg_chapter_pivots,
+            b.avg_chapter_pivots,
+        ),
+        (
+            "avg_side_hustle_triggers",
+            a.avg_side_hustle_triggers,
+            b.avg_side_hustle_triggers,
+        ),
+        (
+            "avg_greed_reinventions",
+            a.avg_greed_reinventions,
+            b.avg_greed_reinventions,
+        ),
         ("avg_void_swaps", a.avg_void_swaps, b.avg_void_swaps),
         ("avg_void_keeps", a.avg_void_keeps, b.avg_void_keeps),
         (

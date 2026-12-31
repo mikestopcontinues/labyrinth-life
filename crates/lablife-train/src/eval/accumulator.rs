@@ -40,6 +40,14 @@ pub struct ArenaMatchAccumulator {
     pub charm_peeks_sum: f32,
     #[serde(default)]
     pub charm_swaps_sum: f32,
+    #[serde(default)]
+    pub pick_goal_from_hand_sum: f32,
+    #[serde(default)]
+    pub chapter_pivots_sum: f32,
+    #[serde(default)]
+    pub side_hustle_triggers_sum: f32,
+    #[serde(default)]
+    pub greed_reinventions_sum: f32,
     pub void_swap_sum: f32,
     pub void_keep_sum: f32,
     pub vvl_tot: u64,
@@ -95,6 +103,10 @@ impl ArenaMatchAccumulator {
             sanc_card_sum: 0.0,
             charm_peeks_sum: 0.0,
             charm_swaps_sum: 0.0,
+            pick_goal_from_hand_sum: 0.0,
+            chapter_pivots_sum: 0.0,
+            side_hustle_triggers_sum: 0.0,
+            greed_reinventions_sum: 0.0,
             void_swap_sum: 0.0,
             void_keep_sum: 0.0,
             vvl_tot: 0,
@@ -160,6 +172,10 @@ impl ArenaMatchAccumulator {
         self.sanc_card_sum += r.sanc_card as f32;
         self.charm_peeks_sum += r.charm_peeks as f32;
         self.charm_swaps_sum += r.charm_swaps as f32;
+        self.pick_goal_from_hand_sum += r.pick_goal_from_hand_actions as f32;
+        self.chapter_pivots_sum += r.chapter_pivots as f32;
+        self.side_hustle_triggers_sum += r.side_hustle_triggers as f32;
+        self.greed_reinventions_sum += r.greed_reinventions as f32;
         self.void_swap_sum += r.void_swaps as f32;
         self.void_keep_sum += r.void_keeps as f32;
         self.vvl_tot += r.voluntary_voids_live as u64;
@@ -219,6 +235,10 @@ impl ArenaMatchAccumulator {
         self.sanc_card_sum += other.sanc_card_sum;
         self.charm_peeks_sum += other.charm_peeks_sum;
         self.charm_swaps_sum += other.charm_swaps_sum;
+        self.pick_goal_from_hand_sum += other.pick_goal_from_hand_sum;
+        self.chapter_pivots_sum += other.chapter_pivots_sum;
+        self.side_hustle_triggers_sum += other.side_hustle_triggers_sum;
+        self.greed_reinventions_sum += other.greed_reinventions_sum;
         self.void_swap_sum += other.void_swap_sum;
         self.void_keep_sum += other.void_keep_sum;
         self.vvl_tot += other.vvl_tot;
@@ -316,6 +336,10 @@ impl ArenaMatchAccumulator {
             avg_sanctuary_card: self.sanc_card_sum / denom,
             avg_charm_peeks: self.charm_peeks_sum / denom,
             avg_charm_swaps: self.charm_swaps_sum / denom,
+            avg_pick_goal_from_hand: self.pick_goal_from_hand_sum / denom,
+            avg_chapter_pivots: self.chapter_pivots_sum / denom,
+            avg_side_hustle_triggers: self.side_hustle_triggers_sum / denom,
+            avg_greed_reinventions: self.greed_reinventions_sum / denom,
             avg_void_swaps: self.void_swap_sum / denom,
             avg_void_keeps: self.void_keep_sum / denom,
             void_rate_when_goal_live: (self.vvl_tot as f32) / (self.mv_tot.max(1) as f32) * 100.0,

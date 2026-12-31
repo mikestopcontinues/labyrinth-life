@@ -109,6 +109,7 @@ pub fn evaluate_round_suite(
         },
         command: CommandMode::Canon3,
         stealth: StealthMode::SameCardOnly,
+        greed_reinvention: false,
         ..canon
     };
     let v13_phil_3p = RulesetSpec {
@@ -143,6 +144,7 @@ pub fn evaluate_round_suite(
         ..canon
     };
     let v13_tp_5p = RulesetSpec {
+        goal_swap: GoalSwapMode::BlindTop,
         stealth: StealthMode::LocalTeleport,
         chapters: ChaptersMode::ThreeAct3366,
         side_hustle: SideHustleMode::KnowHowOnly,

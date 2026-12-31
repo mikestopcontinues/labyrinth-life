@@ -33,10 +33,48 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
         .with_context(|| format!("create checkpoint dir {}", cfg.checkpoint_dir.display()))?;
 
     let state_path = cfg.checkpoint_dir.join("state.json");
+    let run_meta_path = cfg.checkpoint_dir.join("run-metadata.json");
     let replay_path = cfg.checkpoint_dir.join("replay.bin");
     let metrics_path = cfg.checkpoint_dir.join("metrics.jsonl");
     let best_bpk = cfg.checkpoint_dir.join("best.bpk");
     let best_laz = cfg.checkpoint_dir.join("best.laz");
+
+    let resumed = cfg.resume && state_path.exists();
+    if !resumed || !run_meta_path.exists() {
+        let seed_base = 42u64;
+        let run_cfg_payload = serde_json::json!({
+            "rounds": cfg.rounds,
+            "maxRounds": cfg.max_rounds,
+            "stopOnPlateau": cfg.stop_on_plateau,
+            "plateauMinGainElo": cfg.plateau_min_gain_elo,
+            "plateauPatience": cfg.plateau_patience,
+            "resume": resumed,
+            "gamesPerRound": cfg.games_per_round,
+            "fastSims": cfg.fast_sims,
+            "fullSims": cfg.full_sims,
+            "fullProb": cfg.full_prob,
+            "batchSize": cfg.batch_size,
+            "trainStepsPerRound": cfg.train_steps_per_round,
+            "replayCapacity": cfg.replay_capacity,
+            "learningRate": cfg.learning_rate,
+            "weightDecay": cfg.weight_decay,
+            "evalSims": cfg.eval_sims,
+            "evalGames": cfg.eval_games,
+            "warmstartGames": cfg.warmstart_games,
+            "warmstartSteps": cfg.warmstart_steps,
+            "initCheckpoint": cfg.init_checkpoint.as_ref().map(|p| p.display().to_string()),
+            "encoderHash": lablife_ai::encoder::MP_ENCODER_HASH.to_string(),
+            "seed": seed_base,
+        });
+        let run_meta = lablife_store::io::RunMetadata::capture(
+            "lablife-az train",
+            &run_cfg_payload.to_string(),
+            None,
+            Some(seed_base.to_string()),
+        );
+        atomic_write_json(&run_meta_path, &run_meta, true)
+            .with_context(|| format!("write {}", run_meta_path.display()))?;
+    }
 
     let device = Device::default().autodiff();
     let net_cfg = LabyrinthNetConfig::new();
@@ -56,7 +94,6 @@ pub fn run_training(cfg: &TrainConfig) -> Result<()> {
         total_samples_seen: 0,
     };
 
-    let resumed = cfg.resume && state_path.exists();
     let start_round = if resumed {
         let raw = std::fs::read_to_string(&state_path)
             .with_context(|| format!("read {}", state_path.display()))?;
