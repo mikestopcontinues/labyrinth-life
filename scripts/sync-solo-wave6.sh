@@ -48,7 +48,7 @@ LOCAL_TMP_DB="$(mktemp "$LOCAL_DATA_DIR/.${DB_NAME}.XXXXXX")"
 printf 'Backing up %s from %s (WAL-safe online snapshot)...\n' "$DB_NAME" "$COSMO_HOST" >&2
 
 # Stream a verified non-WAL SQLite backup over stdout so the remote trap always removes its temp dir.
-ssh "$COSMO_HOST" sh -s -- "$DB_NAME" "$REMOTE_DATA_DIR_OVERRIDE" > "$LOCAL_TMP_DB" <<'REMOTE_DB_EOF'
+ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$COSMO_HOST" sh -s -- "$DB_NAME" "$REMOTE_DATA_DIR_OVERRIDE" > "$LOCAL_TMP_DB" <<'REMOTE_DB_EOF'
 set -eu
 DB_NAME="$1"
 DATA_DIR="${2:-${XDG_DATA_HOME:-$HOME/.local/share}/lablife}"
@@ -114,7 +114,7 @@ printf 'Synced %s -> %s/%s\n' "$DB_NAME" "$LOCAL_DATA_DIR" "$DB_NAME" >&2
 
 LOCAL_TMP_STATUS="$(mktemp "$LOCAL_DATA_DIR/.${STATUS_NAME}.XXXXXX")"
 STATUS_RC=0
-ssh "$COSMO_HOST" sh -s -- "$STATUS_NAME" "$REMOTE_DATA_DIR_OVERRIDE" > "$LOCAL_TMP_STATUS" <<'REMOTE_STATUS_EOF' || STATUS_RC=$?
+ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$COSMO_HOST" sh -s -- "$STATUS_NAME" "$REMOTE_DATA_DIR_OVERRIDE" > "$LOCAL_TMP_STATUS" <<'REMOTE_STATUS_EOF' || STATUS_RC=$?
 set -eu
 STATUS_NAME="$1"
 DATA_DIR="${2:-${XDG_DATA_HOME:-$HOME/.local/share}/lablife}"
