@@ -3,6 +3,10 @@ use crate::error::{AudienceError, AudienceResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Projection schema version folded into [`BggCqrModelV3::fingerprint`] so persisted CQR
+/// caches invalidate cleanly whenever feature projection math changes.
+pub const PROJECTION_VERSION: &str = "proj-v4-board-neutral";
+
 const PROBIT_05: f64 = -1.644_853_6;
 const PROBIT_10: f64 = -1.281_551_6;
 const PROBIT_50: f64 = 0.0;
@@ -108,12 +112,17 @@ pub struct BggCqrModelV3 {
 }
 
 impl BggCqrModelV3 {
-    /// Canonical model fingerprint matching `computeCqrModelFingerprint`.
+    /// Canonical model fingerprint matching `computeCqrModelFingerprint`, stamped with
+    /// [`PROJECTION_VERSION`] so persisted CQR outputs automatically re-score on projection changes.
     #[must_use]
     pub fn fingerprint(&self) -> String {
         format!(
-            "{}@{}:{}:{}",
-            self.feature_spec_hash, self.generated_at, self.cqr_pad_lo10_pts, self.cqr_pad_hi90_pts
+            "{}@{}:{}:{}:{}",
+            self.feature_spec_hash,
+            PROJECTION_VERSION,
+            self.generated_at,
+            self.cqr_pad_lo10_pts,
+            self.cqr_pad_hi90_pts
         )
     }
 

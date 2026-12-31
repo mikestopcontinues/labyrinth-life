@@ -197,9 +197,7 @@ pub(super) struct AxisProjections<'a> {
     pub luck_teach: f64,
     pub deck_chaos: f64,
     pub deck_teach: f64,
-    pub infinite_playmat: bool,
     pub board_spatial: f64,
-    pub board_table_bonus: f64,
     pub board_teach: f64,
     pub neg_mismatch: u8,
     pub neg_dead_end: u8,
@@ -271,13 +269,12 @@ impl<'a> AxisProjections<'a> {
             "no-reshuffle-draw" => (0.018, 0.12),
             other => return Err(invalid_axis("deck_exhaustion", other)),
         };
-        let (infinite_playmat, board_spatial, board_table_bonus, board_teach) =
-            match axes.board.as_str() {
-                "open" => (false, 0.94, 0.0, 0.0),
-                "pm18" => (true, 0.91, 0.03, 0.1),
-                "pm9" => (true, 0.93, 0.03, 0.12),
-                other => return Err(invalid_axis("board", other)),
-            };
+        let (board_spatial, board_teach) = match axes.board.as_str() {
+            "open" => (0.94, 0.0),
+            "pm18" => (0.91, 0.1),
+            "pm9" => (0.93, 0.12),
+            other => return Err(invalid_axis("board", other)),
+        };
 
         let (neg_mismatch, neg_dead_end, neg_void) = resolve_hazard_channels(&axes.hazards)?;
         let wave = compute_wave_cqr_deltas(axes)?;
@@ -336,9 +333,7 @@ impl<'a> AxisProjections<'a> {
             luck_teach,
             deck_chaos,
             deck_teach,
-            infinite_playmat,
             board_spatial,
-            board_table_bonus,
             board_teach,
             neg_mismatch,
             neg_dead_end,

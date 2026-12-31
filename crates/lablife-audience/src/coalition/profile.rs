@@ -262,8 +262,7 @@ pub fn translate_telemetry_to_design_profile(
     let dead_turn_excess = (0.55 - mean_scoring_rate).clamp(0.0, 0.35);
 
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 }
-        + if ruleset.infinite_playmat { -2.0 } else { 0.0 };
+    let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 };
     let mut w_turns_sum = 0.0;
     let mut w_sum = 0.0;
     for s in slice_ref {
@@ -298,8 +297,7 @@ pub fn translate_telemetry_to_design_profile(
         + 0.025 * active_power_count
         + if is_choice_turn { 0.14 } else { 0.0 }
         + 0.045 * (diag.negative_deduction_channels as f64)
-        + 0.03 * (diag.estimated_teach_minutes - 5.4).max(0.0)
-        + if ruleset.infinite_playmat { 0.03 } else { 0.0 })
+        + 0.03 * (diag.estimated_teach_minutes - 5.4).max(0.0))
     .clamp(1.2, 3.2);
 
     let mut skill_sum = 0.0;
@@ -336,7 +334,6 @@ pub fn translate_telemetry_to_design_profile(
         - 0.34 * diag.exploit_gameyness_penalty
         - 0.42 * diag.low_stakes_flatness_penalty)
         .clamp(0.45, 0.96);
-    let playmat_table_bonus = if ruleset.infinite_playmat { 0.03 } else { 0.0 };
 
     let full_ricochet_blind_void_penalty = if ruleset.hazard_move_mode == HazardMoveMode::Ricochet
         && (ruleset.void_points < 0 || ruleset.void_behavior != VoidBehavior::KeepGoal)
@@ -550,10 +547,8 @@ pub fn translate_telemetry_to_design_profile(
         agency_control: round4(agency_control),
         arbitrary_chaos_risk: round4(arbitrary_chaos_risk),
         stall_ap_lockout_risk: round4(stall_ap_lockout_risk),
-        craft_visual_presence: round4((0.9f64 + playmat_table_bonus).clamp(0.0, 0.98)),
-        ergonomic_legibility: round4(
-            (0.91f64 + playmat_table_bonus * 0.5 - unprinted_legibility_tax).clamp(0.0, 0.98),
-        ),
+        craft_visual_presence: 0.9,
+        ergonomic_legibility: round4((0.91f64 - unprinted_legibility_tax).clamp(0.0, 0.98)),
         flimsy_micro_filler_signal: 0.0,
         sterile_nameless_abstract: 0.0,
         character_satire_warmth: 0.84,

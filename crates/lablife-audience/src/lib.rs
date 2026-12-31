@@ -30,6 +30,8 @@ mod release_convergence_gaps;
 mod release_convergence_types;
 pub mod solo;
 mod solo_portfolio;
+pub mod solo_space;
+mod solo_space_parse;
 
 pub use axes::{
     BoardKind, EffectiveKnowHow, INFINITE_PLAYMAT_RADIUS, RulesetAxes, SanctuarySlotKind,
@@ -47,11 +49,11 @@ pub use coalition::{
 pub use cqr::{
     BggCqrModelV3, CqrAudienceSummaryInput, CqrEvaluationOutput, CqrIntermediateDebug,
     CqrTelemetryInput, CqrUncertaintyOptions, DENSE_FEATURE_SPECS, FlatGbdtEnsemble,
-    MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR, SerializedResidualQuantileHead,
-    SerializedRidgeWeights, WithinGameReviewModel, compute_feature_spec_hash,
-    compute_feature_spec_hash_id, evaluate_cqr_mean_bgg, evaluate_cqr_ruleset,
-    evaluate_cqr_ruleset_with_debug, exceedance_from_calibrated_quantiles, load_cqr_model_v3,
-    parse_and_validate_cqr_model_v3,
+    MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR, PROJECTION_VERSION,
+    SerializedResidualQuantileHead, SerializedRidgeWeights, WithinGameReviewModel,
+    compute_feature_spec_hash, compute_feature_spec_hash_id, evaluate_cqr_mean_bgg,
+    evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug, exceedance_from_calibrated_quantiles,
+    load_cqr_model_v3, parse_and_validate_cqr_model_v3,
 };
 pub use error::{AudienceError, AudienceResult};
 pub use judge_calibration::{

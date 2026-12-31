@@ -10,10 +10,10 @@ mod wave_features;
 
 pub use features::project_ruleset_internal;
 pub use model::{
-    BggCqrModelV3, FlatGbdtEnsemble, SerializedResidualQuantileHead, SerializedRidgeWeights,
-    WithinGameReviewModel, exceedance_from_calibrated_quantiles, load_cqr_model_v3,
-    parse_and_validate_cqr_model_v3, predict_flat_gbdt_mean, predict_residual_quantile_head,
-    predict_ridge_checked, predict_voter_arrival_shares6,
+    BggCqrModelV3, FlatGbdtEnsemble, PROJECTION_VERSION, SerializedResidualQuantileHead,
+    SerializedRidgeWeights, WithinGameReviewModel, exceedance_from_calibrated_quantiles,
+    load_cqr_model_v3, parse_and_validate_cqr_model_v3, predict_flat_gbdt_mean,
+    predict_residual_quantile_head, predict_ridge_checked, predict_voter_arrival_shares6,
 };
 pub use specs::{
     DENSE_FEATURE_SPECS, ExecutionDiagnostics, MATURE_STANDALONE_MIN_AGE, MATURE_STANDALONE_YEAR,
@@ -152,12 +152,11 @@ impl CqrEvaluationOutput {
 
 use features::{DynamicTagFlags, STATIC_ACTIVE_TAGS, project_ruleset_fast};
 
-/// Precomputed static base-tag ridge contribution and column indices/terms for the 3 dynamic tags,
+/// Precomputed static base-tag ridge contribution and column indices/terms for the 2 dynamic tags,
 /// enabling zero-allocation `evaluate_cqr_ruleset` inference over `[f64; 76]`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CqrTagRidgeCache {
     static_tag_contrib: f64,
-    modular_board: Option<(usize, f64, f64)>,
     map_reduction: Option<(usize, f64, f64)>,
     open_drafting: Option<(usize, f64, f64)>,
 }
@@ -167,7 +166,6 @@ impl CqrTagRidgeCache {
         let ridge = &model.full_mult_ridge;
         let dense_len = DENSE_FEATURE_SPECS.len();
         let mut static_tag_contrib = 0.0;
-        let mut modular_board = None;
         let mut map_reduction = None;
         let mut open_drafting = None;
 
@@ -183,7 +181,6 @@ impl CqrTagRidgeCache {
             let on_contrib = beta * ((1.0 - mean) / sd);
 
             match tag.as_str() {
-                "m:Modular Board" => modular_board = Some((col, off_contrib, on_contrib)),
                 "m:Map Reduction" => map_reduction = Some((col, off_contrib, on_contrib)),
                 "m:Open Drafting" => open_drafting = Some((col, off_contrib, on_contrib)),
                 other => {
@@ -198,7 +195,6 @@ impl CqrTagRidgeCache {
 
         Self {
             static_tag_contrib,
-            modular_board,
             map_reduction,
             open_drafting,
         }
@@ -217,9 +213,6 @@ impl CqrTagRidgeCache {
             out += ridge.beta_std[j] * ((dense76[j] - ridge.means[j]) / ridge.sds[j]);
         }
         out += self.static_tag_contrib;
-        if let Some((_, off, on)) = self.modular_board {
-            out += if flags.modular_board { on } else { off };
-        }
         if let Some((_, off, on)) = self.map_reduction {
             out += if flags.map_reduction { on } else { off };
         }

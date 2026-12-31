@@ -3,6 +3,7 @@
 
 use super::multi_mode_bayes::{CellPosterior, MultiModeSurrogate};
 use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
+use super::multi_mode_sweep::MultiModeActiveMask;
 use super::scoring::compute_hypervolume;
 use crate::error::{LabError, LabResult};
 use serde::{Deserialize, Serialize};
@@ -238,17 +239,17 @@ fn select_with_mode_floor(
     out
 }
 
-/// Selects both Stage A (`Screen`) and Stage B (`High`) promotion batches across all modes.
+/// Selects both Stage A (`Screen`) and Stage B (`High`) promotion batches across all enabled
+/// modes inside `active_mask` (or across the full coherent space when `active_mask` is `None`).
 ///
-/// - Stage A enforces `min_per_mode_screen` per mode before filling globally by Pareto/UCB +
-///   uncertainty acquisition.
-/// - Stage B enforces `min_pairs_per_mode` `(Screen, High)` calibration pairs per mode so the
-///   multi-fidelity discrepancy model stays identifiable, then promotes by discrepancy-corrected
-///   High-fidelity Pareto/UCB acquisition.
-pub fn select_multi_mode_batch(
+/// - Stage A enforces `min_per_mode_screen` only on enabled modes with eligible active cells.
+/// - Stage B enforces `min_pairs_per_mode` `(Screen, High)` calibration pairs only on enabled
+///   modes with eligible active cells, leaving historical observations intact for surrogate training.
+pub fn select_multi_mode_batch_masked(
     space: &MultiModeFactorSpace,
     surrogate: &MultiModeSurrogate,
     cfg: &MultiModeBatchConfig,
+    active_mask: Option<&MultiModeActiveMask>,
 ) -> LabResult<MultiModeBatchSelection> {
     if !cfg.frontier_alpha.is_finite() || !(0.0..=1.0).contains(&cfg.frontier_alpha) {
         return Err(LabError::InvalidFactorSpace(format!(
@@ -266,6 +267,9 @@ pub fn select_multi_mode_batch(
     let mut screen_posts = Vec::new();
     let mut promote_posts = Vec::new();
     for cell in space.enumerate_coherent_cells() {
+        if active_mask.is_some_and(|m| !m.is_cell_active(cell)) {
+            continue;
+        }
         let post = surrogate.predict_cell(space, cell)?;
         if !post.has_screen && !post.has_high {
             screen_posts.push(post);
@@ -309,4 +313,14 @@ pub fn select_multi_mode_batch(
         screen_cells,
         promote_cells,
     })
+}
+
+/// Selects both Stage A (`Screen`) and Stage B (`High`) promotion batches across all modes.
+/// Delegates directly to [`select_multi_mode_batch_masked`] with `active_mask = None`.
+pub fn select_multi_mode_batch(
+    space: &MultiModeFactorSpace,
+    surrogate: &MultiModeSurrogate,
+    cfg: &MultiModeBatchConfig,
+) -> LabResult<MultiModeBatchSelection> {
+    select_multi_mode_batch_masked(space, surrogate, cfg, None)
 }

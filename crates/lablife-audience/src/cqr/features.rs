@@ -25,8 +25,7 @@ fn compute_pacing(p: &AxisProjections<'_>, ai: &CqrTelemetryInput) -> PacingSumm
         Some(sr) => (0.55 - sr).clamp(0.0, 0.35),
         None => ((90.0 - ai.pacing.clamp(30.0, 100.0)) / 180.0).clamp(0.0, 0.25),
     };
-    let sec_per_turn_4p =
-        p.base_sec_4p + p.steps_sec + p.wave.sec_4p + if p.infinite_playmat { -2.0 } else { 0.0 };
+    let sec_per_turn_4p = p.base_sec_4p + p.steps_sec + p.wave.sec_4p;
     let est_turns_4p = (ai.turns * 0.93).clamp(10.0, 160.0);
     let play_time_minutes = js_round(((est_turns_4p * sec_per_turn_4p) / 60.0).clamp(10.0, 120.0));
     let brisk_pacing = round4(
@@ -256,7 +255,6 @@ fn compute_latent_and_exec(
             + if p.is_choice { 0.11 } else { 0.0 }
             + if p.has_sanctuary { 0.03 } else { 0.0 }
             + 0.025 * neg_channels.min(2.0)
-            + if p.infinite_playmat { 0.02 } else { 0.0 }
             + 0.08 * teach_extra
             + 0.35 * unprinted_legib_tax)
             .clamp(1.2, 3.2),
@@ -345,7 +343,7 @@ fn compute_latent_and_exec(
     let craft_loop_coupling_alpha = 0.5;
     let coupling_multiplier = 1.0
         - craft_loop_coupling_alpha * (1.0 - (0.35 + 0.72 * core_loop_health).clamp(0.35, 1.05));
-    let effective_craft = ((0.9 + p.board_table_bonus) * coupling_multiplier).clamp(0.15, 0.98);
+    let effective_craft = (0.9 * coupling_multiplier).clamp(0.15, 0.98);
     let aligned_craft = round4((0.12 + 0.84 * effective_craft).clamp(0.12, 0.92));
     let character_satire_warmth =
         round4((0.84 * (0.5 + 0.5 * coupling_multiplier)).clamp(0.15, 0.96));
@@ -358,8 +356,7 @@ fn compute_latent_and_exec(
                 + 0.16 * character_satire_warmth))
             .clamp(0.0, 1.0),
     );
-    let ergonomic_legibility =
-        round4((0.91 + p.board_table_bonus * 0.5 - unprinted_legib_tax).clamp(0.2, 0.98));
+    let ergonomic_legibility = round4((0.91 - unprinted_legib_tax).clamp(0.2, 0.98));
 
     let rule_clutter_incidence = round4(
         (0.03
@@ -504,12 +501,13 @@ fn assemble_dense76(l: &LatentMetrics, seats: &SeatCurveSummary) -> [f64; 76] {
     dense76
 }
 
-pub(super) const STATIC_ACTIVE_TAGS: [&str; 20] = [
+pub(super) const STATIC_ACTIVE_TAGS: [&str; 21] = [
     "m:Hexagon Grid",
     "m:Tile Placement",
     "m:Connections",
     "m:Map Addition",
     "m:Map Deformation",
+    "m:Modular Board",
     "m:Multi-Use Cards",
     "m:Hand Management",
     "m:Variable Player Powers",
@@ -529,14 +527,12 @@ pub(super) const STATIC_ACTIVE_TAGS: [&str; 20] = [
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct DynamicTagFlags {
-    pub modular_board: bool,
     pub map_reduction: bool,
     pub open_drafting: bool,
 }
 
-fn dynamic_tag_flags(axes: &RulesetAxes, p: &AxisProjections<'_>) -> DynamicTagFlags {
+fn dynamic_tag_flags(p: &AxisProjections<'_>) -> DynamicTagFlags {
     DynamicTagFlags {
-        modular_board: axes.board == "open",
         map_reduction: !p.know_how_mode.is_empty(),
         open_drafting: p.wave.has_open_drafting,
     }
@@ -552,7 +548,7 @@ pub(super) fn project_ruleset_fast(
     let seats = compute_seat_curves(&proj, &pacing);
     let (latent, exec) = compute_latent_and_exec(axes, &proj, ai, audience, &pacing, &seats);
     let dense76 = assemble_dense76(&latent, &seats);
-    let flags = dynamic_tag_flags(axes, &proj);
+    let flags = dynamic_tag_flags(&proj);
     Ok((dense76, flags, exec))
 }
 
@@ -563,9 +559,6 @@ pub fn project_ruleset_internal(
 ) -> AudienceResult<([f64; 76], HashSet<&'static str>, ExecutionDiagnostics)> {
     let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
     let mut active_tags: HashSet<&'static str> = HashSet::from(STATIC_ACTIVE_TAGS);
-    if flags.modular_board {
-        active_tags.insert("m:Modular Board");
-    }
     if flags.map_reduction {
         active_tags.insert("m:Map Reduction");
     }

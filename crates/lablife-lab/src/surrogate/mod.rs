@@ -12,6 +12,7 @@ mod multi_mode_acq;
 mod multi_mode_bayes;
 mod multi_mode_keys;
 mod multi_mode_space;
+mod multi_mode_sweep;
 mod ridge;
 mod scoring;
 mod solo_space;
@@ -53,7 +54,7 @@ pub use metrics::{
 };
 pub use multi_mode_acq::{
     MultiModeBatchConfig, MultiModeBatchSelection, ParetoFrontierSummary, ParetoPoint,
-    compute_multi_mode_pareto, select_multi_mode_batch,
+    compute_multi_mode_pareto, select_multi_mode_batch, select_multi_mode_batch_masked,
 };
 pub use multi_mode_bayes::{
     CellPosterior, EvalFidelity, MultiModeObservation, MultiModeSurrogate,
@@ -63,6 +64,7 @@ pub use multi_mode_keys::{SingleKnobDiff, find_single_knob_neighbors};
 pub use multi_mode_space::{
     ModeSliceSpec, MultiModeCellId, MultiModeFactorSpace, MultiModeSpaceSpec, SingleKnobNeighbor,
 };
+pub use multi_mode_sweep::{MultiModeActiveMask, MultiModeSamplerConfig, MultiModeSweepConfig};
 pub use ridge::{
     cholesky_invert, fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
     predict_ridge_sparse, quad_form_sparse, unpack_beta_f32, unpack_cov_upper_f32,

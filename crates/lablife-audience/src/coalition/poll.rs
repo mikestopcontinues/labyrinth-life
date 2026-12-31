@@ -8,8 +8,7 @@ pub fn predict_bgg_player_count_poll(
     slices: &[PlayerCountTelemetrySlice],
 ) -> Vec<BggPlayerCountPollRow> {
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 }
-        + if ruleset.infinite_playmat { -1.5 } else { 0.0 };
+    let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 };
 
     (2usize..=5usize)
         .map(|p_count| {
