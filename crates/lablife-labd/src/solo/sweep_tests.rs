@@ -4,7 +4,7 @@
 use super::build_remote_push_cmd;
 use crate::solo::sweep_proc::run_script_supervised;
 #[cfg(unix)]
-use crate::solo::sweep_proc::{PgidProbe, parse_pgid_probe};
+use crate::solo::sweep_proc::{PgidProbe, parse_pgid_output};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -203,8 +203,35 @@ async fn supervised_sync_timeout_kills_term_resistant_descendant_before_releasin
 
 #[cfg(unix)]
 #[test]
-fn parse_pgid_probe_fails_closed_on_spawn_error() {
+fn parse_pgid_output_requires_confirmed_esrch() {
     use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let out = |raw_status: i32, stderr: &[u8]| Output {
+        status: ExitStatus::from_raw(raw_status),
+        stdout: Vec::new(),
+        stderr: stderr.to_vec(),
+    };
+
+    assert_eq!(parse_pgid_output(Ok(out(0, b""))), PgidProbe::Alive);
+    assert_eq!(
+        parse_pgid_output(Ok(out(1 << 8, b"kill: -99999: No such process\n"))),
+        PgidProbe::Gone
+    );
+    assert_eq!(
+        parse_pgid_output(Ok(out(1 << 8, b"kill: 1: Operation not permitted\n"))),
+        PgidProbe::ProbeError
+    );
+    assert_eq!(
+        parse_pgid_output(Ok(out(2 << 8, b"kill: usage error\n"))),
+        PgidProbe::ProbeError
+    );
+    assert_eq!(
+        parse_pgid_output(Ok(out(1 << 8, b""))),
+        PgidProbe::ProbeError
+    );
+    assert_eq!(parse_pgid_output(Ok(out(9, b""))), PgidProbe::ProbeError);
     let err = io::Error::new(io::ErrorKind::NotFound, "kill missing");
-    assert_eq!(parse_pgid_probe(Err(err)), PgidProbe::ProbeError);
+    assert_eq!(parse_pgid_output(Err(err)), PgidProbe::ProbeError);
 }

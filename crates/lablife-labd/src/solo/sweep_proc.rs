@@ -28,10 +28,25 @@ fn kill_binary() -> &'static str {
 }
 
 #[cfg(unix)]
-pub(super) fn parse_pgid_probe(res: std::io::Result<std::process::ExitStatus>) -> PgidProbe {
+pub(super) fn parse_pgid_output(res: std::io::Result<std::process::Output>) -> PgidProbe {
     match res {
-        Ok(status) if !status.success() => PgidProbe::Gone,
-        Ok(_) => PgidProbe::Alive,
+        Ok(out) if out.status.success() => PgidProbe::Alive,
+        Ok(out)
+            if out.status.code() == Some(1)
+                && String::from_utf8_lossy(&out.stderr)
+                    .to_ascii_lowercase()
+                    .contains("no such process") =>
+        {
+            PgidProbe::Gone
+        }
+        Ok(out) => {
+            tracing::warn!(
+                "ambiguous kill -0 pgid probe (status={}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            PgidProbe::ProbeError
+        }
         Err(err) => {
             tracing::warn!("failed probing process group via kill -0: {err}");
             PgidProbe::ProbeError
@@ -58,13 +73,14 @@ async fn send_pgid_signal(pgid: u32, sig: &str) {
 async fn probe_pgid(pgid: u32) -> PgidProbe {
     let neg_pgid = format!("-{pgid}");
     let res = Command::new(kill_binary())
+        .env("LC_ALL", "C")
         .args(["-0", "--", &neg_pgid])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::piped())
+        .output()
         .await;
-    parse_pgid_probe(res)
+    parse_pgid_output(res)
 }
 
 #[cfg(unix)]
