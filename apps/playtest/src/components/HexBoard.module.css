@@ -124,6 +124,28 @@
     opacity: 1;
   }
 
+  /* Pure neutral veil strictly on non-eligible cards (eligible cards stay 100% color-pure!) */
+  .nonEligibleVeil {
+    fill: var(--bg-table);
+    fill-opacity: 0.62;
+    transition: fill-opacity 180ms ease;
+  }
+
+  .eligibleRimHalo {
+    stroke: oklch(1 0 0 / 88%);
+    stroke-width: 4.8px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .eligibleRimStroke {
+    stroke: var(--active-seat-color, #154d66);
+    stroke-width: 2.15px;
+    stroke-opacity: 0.88;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
   /* Pure inset solid hex well — zero dashed strokes bleeding across neighboring cards */
   .snapSlot {
     cursor: pointer;
@@ -174,7 +196,33 @@
     }
   }
 
-  /* Tile-native illuminated corridor highlights */
+  /* Pure un-muddied edge lighting for stepping stones & directional route filaments */
+  .routeFilamentHalo {
+    fill: none;
+    stroke: oklch(1 0 0 / 86%);
+    stroke-width: 3.8;
+    stroke-linecap: round;
+  }
+
+  .routeFilament {
+    fill: none;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-dasharray: 4.5 3.5;
+  }
+
+  .routeFilamentNext {
+    stroke: var(--active-seat-color, #154d66);
+  }
+
+  .routeFilamentBranchA {
+    stroke: #154d66;
+  }
+
+  .routeFilamentBranchB {
+    stroke: #b45309;
+  }
+
   .tileTarget {
     cursor: pointer;
 
@@ -184,9 +232,9 @@
     }
 
     & .tileStonePath {
-      fill: oklch(0.856 0.175 91 / 28%);
-      stroke: oklch(0.11 0.005 180 / 70%);
-      stroke-width: 1.4;
+      fill: transparent;
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 1.7;
       stroke-linejoin: round;
       transition:
         fill 140ms var(--ease-out),
@@ -196,72 +244,81 @@
     }
 
     &.targetExplorerStart .tileStonePath {
-      fill: oklch(0.856 0.175 91 / 22%);
-      stroke: oklch(0.24 0.005 180 / 52%);
-      stroke-width: 1.3;
+      fill: oklch(1 0 0 / 12%);
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 1.5;
+      stroke-opacity: 0.72;
     }
 
     &.targetStealth .tileStonePath {
-      fill: oklch(0.54 0.095 257 / 34%);
-      stroke: oklch(0.32 0.08 257 / 92%);
-      stroke-width: 1.9;
+      fill: oklch(1 0 0 / 24%);
+      stroke: #4338ca;
+      stroke-width: 2.1;
     }
 
     &.targetNextStep .tileStonePath {
-      fill: oklch(0.56 0.11 215 / 44%);
-      stroke: #1b5e7a;
-      stroke-width: 2.2;
+      fill: oklch(1 0 0 / 32%);
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 2.25;
       animation: ll-stone-pulse 1.5s ease-in-out infinite;
     }
 
     &.targetBranchA .tileStonePath {
-      fill: oklch(0.54 0.115 220 / 50%);
+      fill: oklch(1 0 0 / 34%);
       stroke: #154d66;
       stroke-width: 2.3;
       animation: ll-stone-pulse 1.5s ease-in-out infinite;
     }
 
     &.targetBranchB .tileStonePath {
-      fill: oklch(0.68 0.145 55 / 50%);
-      stroke: #7a3e10;
+      fill: oklch(1 0 0 / 34%);
+      stroke: #b45309;
       stroke-width: 2.3;
       animation: ll-stone-pulse 1.5s ease-in-out infinite;
     }
 
     &.targetDeadEnd .tileStonePath {
-      fill: oklch(0.45 0.04 180 / 48%);
+      fill: oklch(1 0 0 / 28%);
       stroke: var(--ink-primary);
-      stroke-width: 2;
+      stroke-width: 2.1;
     }
 
     &.targetVoid .tileStonePath {
-      fill: oklch(0.98 0.004 180 / 88%);
+      fill: oklch(0.98 0.004 180 / 62%);
       stroke: var(--ink-primary);
-      stroke-width: 2.4;
+      stroke-width: 2.3;
     }
 
     &.isSelected .tileStonePath,
     &:focus-visible .tileStonePath {
-      fill: oklch(0.856 0.175 91 / 58%);
-      stroke: var(--ink-primary);
-      stroke-width: 2.5;
+      fill: oklch(1 0 0 / 42%);
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 2.6;
+      stroke-opacity: 1;
       animation: none;
     }
 
+    & .tileStartBead {
+      fill: var(--active-seat-color, #154d66);
+      stroke: #ffffff;
+      stroke-width: 1.1;
+      opacity: 0.9;
+    }
+
     & .tileStepBeacon {
-      fill: oklch(1 0 0 / 88%);
-      stroke: #154d66;
-      stroke-width: 1.6;
+      fill: oklch(1 0 0 / 92%);
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 1.75;
     }
 
     & .tileStepCore {
-      fill: #154d66;
+      fill: var(--active-seat-color, #154d66);
     }
 
     & .tileBadgePill {
       fill: #0e0e11;
       stroke: #ffffff;
-      stroke-width: 1.8;
+      stroke-width: 1.5;
     }
 
     &.targetBranchA .tileBadgePill {
@@ -269,7 +326,7 @@
     }
 
     &.targetBranchB .tileBadgePill {
-      fill: #7a3e10;
+      fill: #b45309;
     }
 
     &.targetVoid .tileBadgePill {
@@ -421,20 +478,21 @@
     }
 
     .tileTarget:hover .tileStonePath {
-      fill: oklch(0.856 0.175 91 / 52%);
-      stroke: var(--ink-primary);
-      stroke-width: 2.4;
+      fill: oklch(1 0 0 / 44%);
+      stroke: var(--active-seat-color, #154d66);
+      stroke-width: 2.5;
+      stroke-opacity: 1;
       animation: none;
     }
 
     .tileTarget.targetBranchA:hover .tileStonePath {
-      fill: oklch(0.54 0.115 220 / 68%);
-      stroke: #0e0e11;
+      fill: oklch(1 0 0 / 50%);
+      stroke: #154d66;
     }
 
     .tileTarget.targetBranchB:hover .tileStonePath {
-      fill: oklch(0.68 0.145 55 / 68%);
-      stroke: #0e0e11;
+      fill: oklch(1 0 0 / 50%);
+      stroke: #b45309;
     }
 
     .onBoardIconBtn:hover,

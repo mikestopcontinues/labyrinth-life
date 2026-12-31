@@ -3,11 +3,8 @@ import { coordKey, hexToPixel, type CoordKey, type HexCoord } from '@lablife/eng
 import { For, Show } from 'solid-js';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import { toEdgeIdx } from '../search';
-import {
-  EXPLORER_DART_POINTS,
-  HEX_GRID_R,
-  resolveSteppingStoneWorld,
-} from './tileCorridorGeometry';
+import { ExplorerPiece25D } from './ExplorerPiece25D';
+import { HEX_GRID_R, resolveSteppingStoneWorld } from './tileCorridorGeometry';
 
 export type SoloEntityToken =
   | {
@@ -63,10 +60,10 @@ const edgeRay = (coord: HexCoord, edge: number) => {
   return {
     x1: cx + Math.cos(rad) * 44,
     y1: cy + Math.sin(rad) * 44,
-    x2: cx + Math.cos(rad) * 148,
-    y2: cy + Math.sin(rad) * 148,
-    ax: cx + Math.cos(rad) * 112,
-    ay: cy + Math.sin(rad) * 112,
+    x2: cx + Math.cos(rad) * 144,
+    y2: cy + Math.sin(rad) * 144,
+    ax: cx + Math.cos(rad) * 108,
+    ay: cy + Math.sin(rad) * 108,
     angleDeg: -90 + toEdgeIdx(edge) * 60,
   };
 };
@@ -91,6 +88,23 @@ const resolveTokenPos = (
   return st ? { x: st.cx, y: st.cy, angleDeg: st.angleDeg } : null;
 };
 
+const tokenColor = (token: SoloEntityToken): string => {
+  switch (token.kind) {
+    case 'hunter':
+      return '#1f2328';
+    case 'rival':
+      return '#d98b1e';
+    case 'patron':
+      return '#7c3aed';
+    case 'partner':
+      return '#2d7dd2';
+    default: {
+      const exhaustive: never = token;
+      return String(exhaustive);
+    }
+  }
+};
+
 const isTokenStunned = (token: SoloEntityToken): boolean =>
   (token.kind === 'hunter' || token.kind === 'rival') && token.stunned;
 
@@ -98,9 +112,15 @@ export interface HexBoardSoloEntitiesProps {
   readonly board: TableBoardViewState['board'];
   readonly cardsById: TableBoardViewState['cardsById'];
   readonly entities: SoloBoardEntities | null | undefined;
+  readonly worldToScreen?: (wx: number, wy: number) => { readonly x: number; readonly y: number };
+  readonly viewport?: { readonly w: number; readonly h: number };
 }
 
 export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
+  const vp = () => props.viewport ?? { w: 1200, h: 800 };
+  const toScreen = (x: number, y: number) =>
+    props.worldToScreen ? props.worldToScreen(x, y) : { x: vp().w / 2, y: vp().h / 2 };
+
   return (
     <Show when={props.entities}>
       {(ents) => (
@@ -117,7 +137,7 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                     x2={ray().x2.toFixed(1)}
                     y2={ray().y2.toFixed(1)}
                     stroke="#ffffff"
-                    stroke-width="6.5"
+                    stroke-width="6"
                     stroke-linecap="round"
                   />
                   <line
@@ -126,7 +146,7 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                     x2={ray().x2.toFixed(1)}
                     y2={ray().y2.toFixed(1)}
                     stroke={beam.color}
-                    stroke-width="3.2"
+                    stroke-width="2.8"
                     stroke-linecap="round"
                     stroke-dasharray="7 5"
                   />
@@ -134,10 +154,10 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                     transform={`translate(${ray().ax.toFixed(1)} ${ray().ay.toFixed(1)}) rotate(${ray().angleDeg})`}
                   >
                     <polygon
-                      points="7.5,0 -5.5,-5.5 -2.5,0 -5.5,5.5"
+                      points="7.2,0 -5.2,-5.0 -2.3,0 -5.2,5.0"
                       fill={beam.color}
-                      stroke="#ffffff"
-                      stroke-width="1.6"
+                      stroke="#0e0e11"
+                      stroke-width="0.75"
                       stroke-linejoin="round"
                     />
                   </g>
@@ -146,102 +166,35 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
             }}
           </For>
 
-          {/* Mode-specific pawns: Hunter, Rival/Auditor, Patron, or Twin Partner */}
+          {/* Sculpted 2.5D mode-specific pawns: Hunter, Rival/Auditor, Patron, or Twin Partner */}
           <For each={ents().tokens}>
             {(token) => {
               const pt = () => resolveTokenPos(props.board, props.cardsById, token.pos);
               return (
                 <Show when={pt()}>
-                  {(p) => (
-                    <g
-                      transform={`translate(${p().x.toFixed(2)} ${p().y.toFixed(2)})`}
-                      data-solo-token={token.kind}
-                    >
-                      <Show when={token.kind === 'hunter'}>
-                        <circle
-                          r="12"
-                          fill="oklch(0.18 0.04 20 / 28%)"
-                          stroke="#7f1d1d"
-                          stroke-width="2.2"
-                          stroke-dasharray={isTokenStunned(token) ? '3 2' : undefined}
+                  {(p) => {
+                    const scr = () => toScreen(p().x, p().y);
+                    const isActivePartner = () => token.kind === 'partner' && Boolean(token.active);
+                    return (
+                      <g
+                        data-solo-token={token.kind}
+                        data-solo-partner-active={isActivePartner() ? 'true' : undefined}
+                        opacity={isTokenStunned(token) ? '0.62' : '1'}
+                      >
+                        <ExplorerPiece25D
+                          x={p().x}
+                          y={p().y}
+                          angleDeg={p().angleDeg}
+                          color={tokenColor(token)}
+                          isActive={isActivePartner()}
+                          screenX={scr().x}
+                          screenY={scr().y}
+                          vpW={vp().w}
+                          vpH={vp().h}
                         />
-                        <g transform={`rotate(${p().angleDeg})`}>
-                          <polygon
-                            points={EXPLORER_DART_POINTS}
-                            fill="#0e0e11"
-                            stroke="#fca5a5"
-                            stroke-width="1.9"
-                            stroke-linejoin="round"
-                          />
-                        </g>
-                      </Show>
-
-                      <Show when={token.kind === 'rival'}>
-                        <circle
-                          r="12"
-                          fill="oklch(0.75 0.14 75 / 26%)"
-                          stroke="#b45309"
-                          stroke-width="2.2"
-                          stroke-dasharray={isTokenStunned(token) ? '3 2' : undefined}
-                        />
-                        <g transform={`rotate(${p().angleDeg})`}>
-                          <polygon
-                            points={EXPLORER_DART_POINTS}
-                            fill="#d98b1e"
-                            stroke="#ffffff"
-                            stroke-width="1.9"
-                            stroke-linejoin="round"
-                          />
-                        </g>
-                      </Show>
-
-                      <Show when={token.kind === 'patron'}>
-                        <circle
-                          r="12"
-                          fill="oklch(0.6 0.16 300 / 24%)"
-                          stroke="#6d28d9"
-                          stroke-width="2"
-                        />
-                        <g transform={`rotate(${p().angleDeg})`}>
-                          <polygon
-                            points={EXPLORER_DART_POINTS}
-                            fill="#8c4dd6"
-                            stroke="#ffffff"
-                            stroke-width="1.9"
-                            stroke-linejoin="round"
-                          />
-                        </g>
-                      </Show>
-
-                      <Show when={token.kind === 'partner'}>
-                        <Show when={token.kind === 'partner' && token.active}>
-                          <circle
-                            r="15.5"
-                            fill="none"
-                            stroke="#2d7dd2"
-                            stroke-width="1.9"
-                            stroke-dasharray="4 3"
-                            data-solo-partner-active="true"
-                          />
-                        </Show>
-                        <circle
-                          r="11.2"
-                          fill="oklch(1 0 0 / 50%)"
-                          stroke="#2d7dd2"
-                          stroke-width={token.kind === 'partner' && token.active ? '2.6' : '1.9'}
-                        />
-                        <g transform={`rotate(${p().angleDeg})`}>
-                          <polygon
-                            points={EXPLORER_DART_POINTS}
-                            fill="#2d7dd2"
-                            stroke="#ffffff"
-                            stroke-width="1.9"
-                            stroke-linejoin="round"
-                          />
-                        </g>
-                      </Show>
-                    </g>
-                  )}
+                      </g>
+                    );
+                  }}
                 </Show>
               );
             }}

@@ -28,16 +28,17 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    gap: 28px;
     inline-size: 100%;
     max-inline-size: 460px;
     pointer-events: none;
   }
 
   .liftedHexWrap {
-    pointer-events: auto;
+    pointer-events: none;
     position: relative;
-    inline-size: min(calc(100vw - 24px), 420px, calc(100dvh - 280px));
+    z-index: 1;
+    inline-size: min(calc(100vw - 24px), 400px, calc(100dvh - 300px));
     filter: drop-shadow(0 22px 44px oklch(0.11 0.005 180 / 28%));
     animation: ll-lifted-enter 220ms var(--ease-out) both;
   }
@@ -91,6 +92,8 @@
 
   .liftedToolbar {
     pointer-events: auto;
+    position: relative;
+    z-index: 2;
     display: inline-flex;
     align-items: center;
     gap: 8px;

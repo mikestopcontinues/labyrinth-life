@@ -8,10 +8,9 @@ import {
   type TilePos,
   type TileType,
 } from '@lablife/engine';
-import { CARD_OUTER_R } from '@lablife/ui';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 
-export const HEX_GRID_R = CARD_OUTER_R;
+export const HEX_GRID_R = STATIC_CARD_GEOMETRY.standard.frontStrokeCenterRadius;
 
 /**
  * Optically centered directional dart polygon (tip right at +X).

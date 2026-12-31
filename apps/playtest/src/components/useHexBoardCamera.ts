@@ -1,9 +1,7 @@
 import { getCoordsWithinRadius, hexToPixel, type HexCoord, type PlacedCard } from '@lablife/engine';
-import { CARD_OUTER_R } from '@lablife/ui';
 import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
 import type { StagedHexOverlay } from './StagedActionToolbar';
-
-const HEX_GRID_R = CARD_OUTER_R;
+import { HEX_GRID_R } from './tileCorridorGeometry';
 
 export interface UseHexBoardCameraOptions {
   readonly placedCards: Accessor<readonly PlacedCard[]>;

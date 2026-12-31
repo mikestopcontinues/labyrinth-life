@@ -12,11 +12,16 @@ import {
   type PowerName,
   type TilePos,
 } from '@lablife/engine';
-import { CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT, svgButtonProps } from '@lablife/ui';
+import { CardSvgGroup, STANDARD_CARD_LAYOUT, svgButtonProps } from '@lablife/ui';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
+import {
+  computeBoardInteractionHighlights,
+  SANCTUARY_COBALT,
+  SHARED_HEX_BORDER_PATH,
+} from './boardCraftGeometry';
 import styles from './HexBoard.module.css';
 import { HexBoardExplorers } from './HexBoardExplorers';
 import { HexBoardSoloEntities, type SoloBoardEntities } from './HexBoardSoloEntities';
@@ -30,6 +35,7 @@ import {
   PLAYMAT_BOLD_COLORS,
 } from './hexBoardGeometry';
 import { HexBoardTileHighlights, type TileHighlight } from './HexBoardTileHighlights';
+import { SanctuaryCrest } from './SanctuaryCrest';
 import { StagedActionToolbar, type StagedHexOverlay } from './StagedActionToolbar';
 import { useHexBoardCamera } from './useHexBoardCamera';
 
@@ -136,13 +142,22 @@ export function HexBoard(props: HexBoardProps) {
     stagedOverlay: () => props.stagedOverlay,
   });
 
-  const explorerPreviewPlayer = createMemo(
+  const activeActorPlayer = createMemo(
     () =>
       props.state.players[
         'playerIndex' in props.state.phase && typeof props.state.phase.playerIndex === 'number'
           ? props.state.phase.playerIndex
           : props.state.activePlayerIndex
       ],
+  );
+  const activeSeatColor = createMemo(() => activeActorPlayer()?.color ?? '#154d66');
+
+  const interaction = createMemo(() =>
+    computeBoardInteractionHighlights(
+      props.state,
+      props.tileHighlights,
+      props.placementSlots.length > 0,
+    ),
   );
 
   const bgGridKeys = createMemo<CoordKey[]>(() =>
@@ -174,7 +189,6 @@ export function HexBoard(props: HexBoardProps) {
     if (overlay.kind === 'tile') {
       const placed = props.state.board[overlay.pos.cardKey];
       if (placed) {
-        // Place the toolbar clear of the card's corridors & role text
         const [wx, wy] = hexToPixel(placed.coord, HEX_GRID_R);
         const upperHalf =
           overlay.pos.worldEdge === 5 || overlay.pos.worldEdge === 0 || overlay.pos.worldEdge === 1;
@@ -221,6 +235,8 @@ export function HexBoard(props: HexBoardProps) {
     return null;
   };
 
+  const isTileLightingActive = () => interaction().isPlacementMode || interaction().isMovementMode;
+
   return (
     <div class={styles.boardShell}>
       <svg
@@ -261,7 +277,7 @@ export function HexBoard(props: HexBoardProps) {
             </g>
           </Show>
 
-          {/* Subtle table hex grid */}
+          {/* Subtle table hex grid aligned strictly to the shared 1× border centerline */}
           <g pointer-events="none">
             <For each={bgGridKeys()}>
               {(key) => {
@@ -269,7 +285,7 @@ export function HexBoard(props: HexBoardProps) {
                 return (
                   <g transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}>
                     <path
-                      d={OUTER_HEX_PATH}
+                      d={SHARED_HEX_BORDER_PATH}
                       class={playmatRadius() !== null ? styles.playmatHexCell : styles.bgHexCell}
                     />
                     <Show when={playmatRadius() !== null}>
@@ -281,7 +297,7 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Inset pure-hex placement slot wells (zero dash bleed onto neighboring cards) */}
+          {/* Inset pure-hex placement slot wells aligned to shared centerline */}
           <g data-layer="placement-slots">
             <For each={placementSlotKeys()}>
               {(key) => {
@@ -299,7 +315,11 @@ export function HexBoard(props: HexBoardProps) {
                       shouldIgnoreClick: camera.didDrag,
                     })}
                   >
-                    <path d={OUTER_HEX_PATH} transform="scale(0.95)" class={styles.snapSlotHex} />
+                    <path
+                      d={SHARED_HEX_BORDER_PATH}
+                      transform="scale(0.955)"
+                      class={styles.snapSlotHex}
+                    />
                     <Show when={!isPreviewHere()}>
                       <text
                         x="0"
@@ -317,8 +337,24 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Placed cards with flat vector tabletop elevation & inset pure-hex rings */}
-          <g data-layer="placed-cards">
+          {/* Unified mosaic drop-shadow layer beneath all placed cards (zero shadow bleed onto neighbors) */}
+          <g pointer-events="none" data-layer="placed-card-shadows">
+            <For each={boardKeys()}>
+              {(key) => {
+                const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
+                return (
+                  <path
+                    d={SHARED_HEX_BORDER_PATH}
+                    transform={`translate(${px.toFixed(2)} ${(py + 4).toFixed(2)})`}
+                    class={styles.cardFlatShadow}
+                  />
+                );
+              }}
+            </For>
+          </g>
+
+          {/* Placed cards sharing exact 1× black border centerlines with pure tile states */}
+          <g data-layer="placed-cards" style={{ '--active-seat-color': activeSeatColor() }}>
             <For each={boardKeys()}>
               {(key) => {
                 const [px, py] = hexToPixel(parseCoordKey(key), HEX_GRID_R);
@@ -331,20 +367,18 @@ export function HexBoard(props: HexBoardProps) {
                       const canInspect = () => !isTargetable() && Boolean(props.onInspectBoardCard);
                       const roleText = () => def().roleName.replace(/\s+/g, ' ').trim();
                       const highlightKind = () => cardHighlightFor(p());
+                      const isEligibleCard = () =>
+                        isTileLightingActive() && interaction().eligibleCardKeys.has(key);
+                      const isRecededCard = () =>
+                        isTileLightingActive() && !interaction().eligibleCardKeys.has(key);
                       return (
                         <g
                           transform={`translate(${px.toFixed(2)} ${py.toFixed(2)})`}
                           class={`${styles.boardCardWrap}${canInspect() ? ` ${styles.inspectableCard}` : ''}`}
                         >
-                          <path
-                            d={OUTER_HEX_PATH}
-                            transform="translate(0 3.5)"
-                            class={styles.cardFlatShadow}
-                            pointer-events="none"
-                          />
                           <Show when={recentPlacedKey() === key}>
                             <path
-                              d={OUTER_HEX_PATH}
+                              d={SHARED_HEX_BORDER_PATH}
                               class={styles.cardSnapPulse}
                               pointer-events="none"
                             />
@@ -376,21 +410,46 @@ export function HexBoard(props: HexBoardProps) {
                             }
                             shouldIgnoreClick={camera.didDrag}
                           />
+                          {/* Quiet neutral veil strictly on NON-eligible cards during piece placement / movement */}
+                          <Show when={isRecededCard()}>
+                            <path
+                              d={STANDARD_CARD_LAYOUT.innerMaskPath}
+                              class={styles.nonEligibleVeil}
+                              pointer-events="none"
+                            />
+                          </Show>
+                          {/* Crisp luminous hexagonal rim lighting on eligible/destination cards (100% pure card art!) */}
+                          <Show when={isEligibleCard()}>
+                            <path
+                              d={SHARED_HEX_BORDER_PATH}
+                              transform="scale(0.946)"
+                              fill="none"
+                              pointer-events="none"
+                              class={styles.eligibleRimHalo}
+                            />
+                            <path
+                              d={SHARED_HEX_BORDER_PATH}
+                              transform="scale(0.946)"
+                              fill="none"
+                              pointer-events="none"
+                              class={styles.eligibleRimStroke}
+                            />
+                          </Show>
                           <Show when={highlightKind()}>
                             {(hk) => (
                               <>
                                 <Show when={hk() === 'selected'}>
                                   <path
-                                    d={OUTER_HEX_PATH}
-                                    transform="scale(0.955)"
+                                    d={SHARED_HEX_BORDER_PATH}
+                                    transform="scale(0.946)"
                                     fill="none"
                                     pointer-events="none"
                                     class={styles.boardCardRingHalo}
                                   />
                                 </Show>
                                 <path
-                                  d={OUTER_HEX_PATH}
-                                  transform="scale(0.955)"
+                                  d={SHARED_HEX_BORDER_PATH}
+                                  transform="scale(0.946)"
                                   fill="none"
                                   pointer-events="none"
                                   class={`${styles.boardCardRing} ${cardHighlightClass(hk())}`}
@@ -399,8 +458,8 @@ export function HexBoard(props: HexBoardProps) {
                             )}
                           </Show>
                           <path
-                            d={OUTER_HEX_PATH}
-                            transform="scale(0.955)"
+                            d={SHARED_HEX_BORDER_PATH}
+                            transform="scale(0.946)"
                             fill="none"
                             pointer-events="none"
                             class={styles.boardCardFocusRing}
@@ -414,11 +473,12 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Active Sanctuary 7-card perimeter shields, strictly inset inside each hex */}
+          {/* Integrated Sanctuary crest & Role-Hex rim (zero hovering circular badge) */}
           <g pointer-events="none" data-layer="sanctuary-shields">
             <For each={shieldedHexKeys()}>
               {(key) => {
                 const shield = () => shieldVisuals().shieldedHexes.get(key);
+                const hasPlacedCard = () => Boolean(props.state.board[key]);
                 return (
                   <Show when={shield()}>
                     {(sh) => {
@@ -429,39 +489,22 @@ export function HexBoard(props: HexBoardProps) {
                           data-sanctuary-hex={key}
                           data-sanctuary-anchor={sh().isAnchor ? 'true' : undefined}
                         >
-                          <path
-                            d={OUTER_HEX_PATH}
-                            transform="scale(0.925)"
-                            fill="none"
-                            stroke="rgb(255 255 255 / 78%)"
-                            stroke-width={sh().isAnchor ? '6.4' : '4.8'}
-                            stroke-dasharray={sh().isAnchor ? undefined : '9 5'}
-                            stroke-linejoin="round"
-                          />
-                          <path
-                            d={OUTER_HEX_PATH}
-                            transform="scale(0.925)"
-                            fill={sh().primaryColor}
-                            fill-opacity={sh().isAnchor ? '0.13' : '0.07'}
-                            stroke={sh().primaryColor}
-                            stroke-width={sh().isAnchor ? '4.0' : '2.8'}
-                            stroke-dasharray={sh().isAnchor ? undefined : '9 5'}
-                            stroke-linejoin="round"
-                          />
-                          <Show when={sh().isAnchor}>
-                            <g transform="translate(-58, -58)">
-                              <circle cy="1.5" r="13.6" fill="rgb(14 14 17 / 24%)" />
-                              <circle
-                                r="13"
-                                fill={sh().primaryColor}
-                                stroke="#ffffff"
-                                stroke-width="2.4"
-                              />
+                          <Show
+                            when={hasPlacedCard()}
+                            fallback={
                               <path
-                                d="M 0 -7 L 6 -4.2 L 6 1.2 C 6 5.2 3.2 7.4 0 8.5 C -3.2 7.4 -6 5.2 -6 1.2 L -6 -4.2 Z"
-                                fill="#ffffff"
+                                d={SHARED_HEX_BORDER_PATH}
+                                transform="scale(0.94)"
+                                fill="none"
+                                stroke={SANCTUARY_COBALT}
+                                stroke-width="1.8"
+                                stroke-opacity="0.42"
+                                stroke-dasharray="7 5"
+                                stroke-linejoin="round"
                               />
-                            </g>
+                            }
+                          >
+                            <SanctuaryCrest isAnchor={sh().isAnchor} />
                           </Show>
                         </g>
                       );
@@ -485,7 +528,7 @@ export function HexBoard(props: HexBoardProps) {
                       return (
                         <g transform={`translate(${pos()[0].toFixed(2)} ${pos()[1].toFixed(2)})`}>
                           <path
-                            d={OUTER_HEX_PATH}
+                            d={SHARED_HEX_BORDER_PATH}
                             transform="translate(0 7)"
                             class={styles.previewFlatShadow}
                           />
@@ -503,14 +546,14 @@ export function HexBoard(props: HexBoardProps) {
                             highlight={null}
                           />
                           <path
-                            d={OUTER_HEX_PATH}
-                            transform="scale(0.955)"
+                            d={SHARED_HEX_BORDER_PATH}
+                            transform="scale(0.946)"
                             fill="none"
                             class={styles.boardCardRingHalo}
                           />
                           <path
-                            d={OUTER_HEX_PATH}
-                            transform="scale(0.955)"
+                            d={SHARED_HEX_BORDER_PATH}
+                            transform="scale(0.946)"
                             fill="none"
                             class={`${styles.boardCardRing} ${styles.boardCardRingSelected}`}
                           />
@@ -523,30 +566,37 @@ export function HexBoard(props: HexBoardProps) {
             </For>
           </g>
 
-          {/* Tile-native illuminated corridor highlights */}
+          {/* Pure corridor edge-lighting & directional route filaments */}
           <HexBoardTileHighlights
             board={props.state.board}
             cardsById={props.state.cardsById}
             tileHighlights={props.tileHighlights}
+            routeFilaments={interaction().routeFilaments}
+            activeColor={activeSeatColor()}
             selectedExplorerStart={props.selectedExplorerStart}
             shouldIgnoreClick={camera.didDrag}
           />
 
-          {/* Mode-specific Solo tokens & sightline rays (when active) */}
+          {/* Mode-specific Solo sculpted 2.5D tokens & sightline rays */}
           <HexBoardSoloEntities
             board={props.state.board}
             cardsById={props.state.cardsById}
             entities={props.soloEntities}
+            worldToScreen={camera.worldToScreen}
+            viewport={camera.viewport()}
           />
 
-          {/* Optically centered directional Explorer tokens & placement preview */}
+          {/* Sculpted 2.5D Explorer pawns with pan-aware perspective parallax */}
           <HexBoardExplorers
             board={props.state.board}
             cardsById={props.state.cardsById}
             orderedExplorerIds={orderedExplorerIds()}
             explorerGeometryById={explorerGeometryById()}
+            hiddenExplorerIds={interaction().hiddenExplorerIds}
             selectedExplorerStart={props.selectedExplorerStart}
-            previewColor={explorerPreviewPlayer()?.color ?? '#18181b'}
+            previewColor={activeSeatColor()}
+            worldToScreen={camera.worldToScreen}
+            viewport={camera.viewport()}
           />
         </g>
       </svg>
