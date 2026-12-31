@@ -42,7 +42,7 @@ pub struct LabdState {
     pub cfg: LabdConfig,
     pub jobs: Arc<RoleJobManager>,
     pub file_locks: FileLockMap,
-    pub solo_sync_lock: tokio::sync::Mutex<()>,
+    pub solo_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub cache: Arc<LabdCache>,
 }
 
@@ -53,7 +53,7 @@ impl LabdState {
             cfg,
             jobs,
             file_locks: FileLockMap::new(),
-            solo_sync_lock: tokio::sync::Mutex::new(()),
+            solo_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             cache: Arc::new(LabdCache::new()),
         }))
     }
@@ -376,8 +376,8 @@ async fn post_solo_sweep_config(
 }
 
 async fn post_solo_sync_cosmo(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
-    let _guard = st.solo_sync_lock.lock().await;
-    Ok(Json(sync_solo_from_cosmo(&st.cfg).await?))
+    let guard = Arc::clone(&st.solo_sync_lock).lock_owned().await;
+    Ok(Json(sync_solo_from_cosmo(&st.cfg, guard).await?))
 }
 
 async fn api_not_found() -> LabdError {

@@ -412,7 +412,9 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
     assert!(fp1.contains("sweep-cfg:"));
 
     // Sync endpoint stays hermetically blocked when solo_cosmo_host is None.
-    assert!(sync_solo_from_cosmo(&cfg).await.is_err());
+    let sync_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let guard = std::sync::Arc::clone(&sync_lock).lock_owned().await;
+    assert!(sync_solo_from_cosmo(&cfg, guard).await.is_err());
 
     // Smoke-test HTTP router endpoints end-to-end.
     let state = LabdState::init(cfg).await?;
@@ -474,7 +476,7 @@ fn cosmo_host_validation_and_ssh_push_command_are_hardened() -> TestResult {
         );
     }
 
-    let cmd = build_cosmo_push_ssh_command("cosmo")?;
+    let cmd = build_cosmo_push_ssh_command("cosmo", 123)?;
     let args: Vec<String> = cmd
         .as_std()
         .get_args()
@@ -497,8 +499,8 @@ fn cosmo_host_validation_and_ssh_push_command_are_hardened() -> TestResult {
         remote.starts_with("sh -c '"),
         "remote cmd not POSIX-quoted: {remote}"
     );
-    assert!(remote.contains("mktemp") && remote.contains("[ -s "));
-    assert!(build_cosmo_push_ssh_command("-oProxyCommand=id").is_err());
+    assert!(remote.contains("mktemp") && remote.contains("-eq 123") && !remote.contains("&&"));
+    assert!(build_cosmo_push_ssh_command("-oProxyCommand=id", 123).is_err());
     Ok(())
 }
 

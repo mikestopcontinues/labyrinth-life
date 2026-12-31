@@ -17,14 +17,21 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
+use tokio::sync::{OwnedMutexGuard, oneshot};
 
 pub const SOLO_SWEEP_CONFIG_FILENAME: &str = "solo-sweep-config.json";
 const COSMO_PUSH_TIMEOUT: Duration = Duration::from_secs(15);
 const COSMO_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Single POSIX-quoted remote shell command passed as one argv token so OpenSSH's space-joining
-/// never strips `set -eu` or splits `-c`. Guards against empty stdin overwriting the live file.
-const REMOTE_PUSH_CMD: &str = "sh -c 'set -eu; D=\"${COSMO_SOLO_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lablife}\"; mkdir -p \"$D\"; T=\"$(mktemp \"$D/.solo-sweep-config.json.XXXXXX\")\"; trap \"rm -f \\\"$T\\\"\" EXIT INT TERM; cat > \"$T\" && [ -s \"$T\" ] && mv -f \"$T\" \"$D/solo-sweep-config.json\"; trap - EXIT INT TERM'";
+/// never strips `set -eu` or splits `-c`. Uses `;` (never `&&`, which suppresses `set -e`),
+/// verifies exact byte count before atomic `mv -f`, and cleans up temp files on any failure.
+#[must_use]
+pub fn build_remote_push_cmd(expected_len: usize) -> String {
+    format!(
+        "sh -c 'set -eu; D=\"${{COSMO_SOLO_DATA_DIR:-${{XDG_DATA_HOME:-$HOME/.local/share}}/lablife}}\"; mkdir -p \"$D\"; T=$(mktemp \"$D/.solo-sweep-config.json.tmp.XXXXXX\"); trap \"rm -f \\\"$T\\\"\" EXIT INT TERM; cat > \"$T\"; [ \"$(wc -c < \"$T\" | tr -d \"[:space:]\")\" -eq {expected_len} ]; mv -f \"$T\" \"$D/solo-sweep-config.json\"; trap - EXIT INT TERM'"
+    )
+}
 
 fn default_sampler() -> MultiModeSamplerConfig {
     let d = solo_wave6_default_sampler_config();
@@ -184,8 +191,9 @@ pub async fn load_solo_sweep_config_response(
     }))
 }
 
-/// Builds the hardened SSH command pushing `solo-sweep-config.json` over stdin.
-pub fn build_cosmo_push_ssh_command(host: &str) -> LabdResult<Command> {
+/// Builds the hardened SSH command pushing `solo-sweep-config.json` over stdin with exact byte
+/// verification before atomic rename.
+pub fn build_cosmo_push_ssh_command(host: &str, expected_len: usize) -> LabdResult<Command> {
     let safe_host = validate_cosmo_host(host).ok_or_else(|| {
         LabdError::BadRequest(format!(
             "invalid Cosmo host `{host}` (allowed: [A-Za-z0-9._@-], no leading '-')"
@@ -194,7 +202,7 @@ pub fn build_cosmo_push_ssh_command(host: &str) -> LabdResult<Command> {
     let mut cmd = Command::new("ssh");
     cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
         .arg(safe_host)
-        .arg(REMOTE_PUSH_CMD)
+        .arg(build_remote_push_cmd(expected_len))
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -238,7 +246,11 @@ async fn kill_process_group_and_wait(child: &mut Child, pid: Option<u32>, grace:
 }
 
 async fn push_config_json_to_cosmo(host: &str, json_bytes: &[u8]) -> Result<(), String> {
-    let mut cmd = build_cosmo_push_ssh_command(host).map_err(|e| e.to_string())?;
+    if json_bytes.is_empty() {
+        return Err("refusing to push empty solo-sweep-config.json payload".to_owned());
+    }
+    let mut cmd =
+        build_cosmo_push_ssh_command(host, json_bytes.len()).map_err(|e| e.to_string())?;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn ssh to `{host}`: {e}"))?;
@@ -356,9 +368,137 @@ pub async fn save_solo_sweep_config(cfg: &LabdConfig, input: Value) -> LabdResul
     }))
 }
 
-/// `POST /api/solo/sync-cosmo` executing `scripts/sync-solo-wave6.sh` inside its own process group
-/// with bounded timeout and full group teardown before returning.
-pub async fn sync_solo_from_cosmo(cfg: &LabdConfig) -> LabdResult<Value> {
+struct CancelOnDrop {
+    tx: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+enum SupervisorOutcome {
+    Exited {
+        status: std::process::ExitStatus,
+        out_buf: Vec<u8>,
+        err_buf: Vec<u8>,
+    },
+    TimedOut,
+    WaitError(String),
+}
+
+enum SelectOutcome {
+    Cancelled,
+    TimedOut,
+    Finished(Vec<u8>, Vec<u8>, std::io::Result<std::process::ExitStatus>),
+}
+
+/// Runs `cmd` inside its own Unix process group under a detached supervisor that retains `guard`
+/// until the entire process group is terminated and reaped on completion, timeout, or caller drop.
+pub(super) async fn run_script_supervised(
+    mut cmd: Command,
+    timeout: Duration,
+    guard: OwnedMutexGuard<()>,
+) -> LabdResult<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| LabdError::Internal(anyhow::anyhow!("failed spawning sync script: {e}")))?;
+    let pid = child.id();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+
+    let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+    let (done_tx, done_rx) = oneshot::channel::<SupervisorOutcome>();
+    let mut cancel_guard = CancelOnDrop {
+        tx: Some(cancel_tx),
+    };
+
+    tokio::spawn(async move {
+        let _lock = guard;
+        let sel = {
+            let mut out_buf = Vec::new();
+            let mut err_buf = Vec::new();
+            let work = async {
+                let out_fut = async {
+                    if let Some(mut r) = stdout.take() {
+                        let _ = r.read_to_end(&mut out_buf).await;
+                    }
+                };
+                let err_fut = async {
+                    if let Some(mut r) = stderr.take() {
+                        let _ = r.read_to_end(&mut err_buf).await;
+                    }
+                };
+                tokio::join!(out_fut, err_fut);
+                let status = child.wait().await;
+                (out_buf, err_buf, status)
+            };
+            let sleep = tokio::time::sleep(timeout);
+            tokio::pin!(work, sleep);
+            tokio::select! {
+                biased;
+                _ = &mut cancel_rx => SelectOutcome::Cancelled,
+                () = &mut sleep => SelectOutcome::TimedOut,
+                (o, e, s) = &mut work => SelectOutcome::Finished(o, e, s),
+            }
+        };
+        match sel {
+            SelectOutcome::Cancelled => {
+                kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
+            }
+            SelectOutcome::TimedOut => {
+                kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
+                let _ = done_tx.send(SupervisorOutcome::TimedOut);
+            }
+            SelectOutcome::Finished(out_buf, err_buf, Ok(status)) => {
+                let _ = done_tx.send(SupervisorOutcome::Exited {
+                    status,
+                    out_buf,
+                    err_buf,
+                });
+            }
+            SelectOutcome::Finished(_, _, Err(e)) => {
+                let _ = done_tx.send(SupervisorOutcome::WaitError(e.to_string()));
+            }
+        }
+    });
+
+    let outcome = done_rx
+        .await
+        .map_err(|_| LabdError::Internal(anyhow::anyhow!("Cosmo sync supervisor dropped")))?;
+    let _ = cancel_guard.tx.take();
+    match outcome {
+        SupervisorOutcome::Exited {
+            status,
+            out_buf,
+            err_buf,
+        } => Ok((status, out_buf, err_buf)),
+        SupervisorOutcome::TimedOut => Err(LabdError::Internal(anyhow::anyhow!(
+            "Cosmo sync timed out after {}s",
+            timeout.as_secs()
+        ))),
+        SupervisorOutcome::WaitError(msg) => Err(LabdError::Internal(anyhow::anyhow!(
+            "Cosmo sync failed: {msg}"
+        ))),
+    }
+}
+
+/// `POST /api/solo/sync-cosmo` executing `scripts/sync-solo-wave6.sh` inside a detached
+/// process-group supervisor holding `guard` until full teardown on exit, timeout, or disconnect.
+pub async fn sync_solo_from_cosmo(
+    cfg: &LabdConfig,
+    guard: OwnedMutexGuard<()>,
+) -> LabdResult<Value> {
     let Some(host) = cfg.solo_cosmo_host.as_deref() else {
         return Err(LabdError::BadRequest(
             "Cosmo sync is disabled in this environment (isolated data dir or LABLIFE_SOLO_COSMO_HOST=off)."
@@ -378,51 +518,9 @@ pub async fn sync_solo_from_cosmo(cfg: &LabdConfig) -> LabdResult<Value> {
     cmd.arg(&script_path)
         .current_dir(&cfg.repo_root)
         .env("COSMO_HOST", safe_host)
-        .env("LLLAB_SOLO_DATA_DIR", &cfg.data_dir)
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    cmd.process_group(0);
+        .env("LLLAB_SOLO_DATA_DIR", &cfg.data_dir);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| LabdError::Internal(anyhow::anyhow!("failed spawning sync script: {e}")))?;
-    let pid = child.id();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-
-    let run_res = tokio::time::timeout(COSMO_SYNC_TIMEOUT, async {
-        let out_fut = async {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stdout.take() {
-                let _ = r.read_to_end(&mut buf).await;
-            }
-            buf
-        };
-        let err_fut = async {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stderr.take() {
-                let _ = r.read_to_end(&mut buf).await;
-            }
-            buf
-        };
-        let (out_buf, err_buf) = tokio::join!(out_fut, err_fut);
-        let status = child.wait().await;
-        (out_buf, err_buf, status)
-    })
-    .await;
-
-    let Ok((out_buf, err_buf, status_res)) = run_res else {
-        kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
-        return Err(LabdError::Internal(anyhow::anyhow!(
-            "Cosmo sync timed out after {}s",
-            COSMO_SYNC_TIMEOUT.as_secs()
-        )));
-    };
-    let status =
-        status_res.map_err(|e| LabdError::Internal(anyhow::anyhow!("Cosmo sync failed: {e}")))?;
+    let (status, out_buf, err_buf) = run_script_supervised(cmd, COSMO_SYNC_TIMEOUT, guard).await?;
     let stderr_txt = String::from_utf8_lossy(&err_buf).trim().to_owned();
     let stdout_txt = String::from_utf8_lossy(&out_buf).trim().to_owned();
     let combined = [stderr_txt.as_str(), stdout_txt.as_str()]
@@ -441,3 +539,7 @@ pub async fn sync_solo_from_cosmo(cfg: &LabdConfig) -> LabdResult<Value> {
         "syncedAt": Timestamp::now().to_string(),
     }))
 }
+
+#[cfg(test)]
+#[path = "sweep_tests.rs"]
+mod tests;
