@@ -732,27 +732,75 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         "expected positive net OpenMarket BGG lift on fixed telemetry, got {mkt_delta:+.4}"
     );
 
-    // 3. Twin Explorers receives no unearned 2P CQR gift on identical telemetry.
+    // 3. Twin Explorers receives no unearned 2P CQR gift and leaves 3P–5P seats bit-identical.
+    let feat_idx = |name: &str| {
+        DENSE_FEATURE_SPECS
+            .iter()
+            .position(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("missing feature {name}"))
+    };
+    let best_2p_idx = feat_idx("in_box_best_2p");
+    let isolated_3to5p_indices = [
+        feat_idx("in_box_best_3p"),
+        feat_idx("in_box_best_4p"),
+        feat_idx("in_box_best_5p"),
+        feat_idx("in_box_not_rec_excess_3p"),
+        feat_idx("in_box_not_rec_excess_4p"),
+        feat_idx("in_box_not_rec_excess_5p"),
+        feat_idx("community_5to6_approval"),
+        feat_idx("scale_overclaim"),
+    ];
     let mut twin_axes = base_axes.clone();
     twin_axes.two_player_mode = "twin-explorers-sum".into();
-    let (twin_out, twin_dbg) =
-        evaluate_cqr_ruleset_with_debug(&model, &twin_axes, &ai, &aud, None).expect("twin eval");
-    let best_2p_idx = DENSE_FEATURE_SPECS
-        .iter()
-        .position(|(name, _)| *name == "in_box_best_2p")
-        .expect("in_box_best_2p feature");
-    assert!(
-        twin_dbg.dense76[best_2p_idx] <= base_dbg.dense76[best_2p_idx] + 0.001,
-        "Twin Explorers must not receive an unearned in_box_best_2p gift ({} vs {})",
-        twin_dbg.dense76[best_2p_idx],
-        base_dbg.dense76[best_2p_idx]
-    );
-    assert!(
-        twin_out.cqr_bgg <= base_out.cqr_bgg,
-        "Twin Explorers ({}) must not beat Standard 2P ({}) on identical telemetry",
-        twin_out.cqr_bgg,
-        base_out.cqr_bgg
-    );
+    let mut twin_min_axes = base_axes.clone();
+    twin_min_axes.two_player_mode = "twin-explorers-min".into();
+
+    for mode_axes in [&twin_axes, &twin_min_axes] {
+        for &(sd_pct, turns) in &[
+            (ai.sd_pct, ai.turns),
+            (10.5, 10.0),
+            (10.5, 38.0),
+            (10.5, 80.0),
+            (10.5, 120.0),
+            (0.4, 12.0),
+            (0.4, 120.0),
+        ] {
+            let mut probe_ai = ai;
+            probe_ai.sd_pct = sd_pct;
+            probe_ai.turns = turns;
+            let (b_out, b_dbg) =
+                evaluate_cqr_ruleset_with_debug(&model, &base_axes, &probe_ai, &aud, None)
+                    .expect("base eval");
+            let (t_out, t_dbg) =
+                evaluate_cqr_ruleset_with_debug(&model, mode_axes, &probe_ai, &aud, None)
+                    .expect("twin eval");
+            assert!(
+                t_dbg.dense76[best_2p_idx] <= b_dbg.dense76[best_2p_idx],
+                "Twin ({}) must not beat Standard on in_box_best_2p at sd={sd_pct} turns={turns} ({} vs {})",
+                mode_axes.two_player_mode,
+                t_dbg.dense76[best_2p_idx],
+                b_dbg.dense76[best_2p_idx]
+            );
+            assert!(
+                t_out.raw_mean_bgg <= b_out.raw_mean_bgg,
+                "Twin ({}) raw_mean_bgg ({}) must not beat Standard ({}) at sd={sd_pct} turns={turns}",
+                mode_axes.two_player_mode,
+                t_out.raw_mean_bgg,
+                b_out.raw_mean_bgg
+            );
+            for &idx in &isolated_3to5p_indices {
+                assert_eq!(
+                    t_dbg.dense76[idx],
+                    b_dbg.dense76[idx],
+                    "Twin ({}) leaked into {} at sd={sd_pct} turns={turns}: {} vs {}",
+                    mode_axes.two_player_mode,
+                    DENSE_FEATURE_SPECS[idx].0,
+                    t_dbg.dense76[idx],
+                    b_dbg.dense76[idx]
+                );
+            }
+        }
+    }
 
     // 4. Coherence guards: dual-sanctuary, OpenMarket+Crossroads3, Creativity=BoardOrMarket+BlindDeck
     let mut luck_sanc = base_axes.clone();
@@ -819,15 +867,43 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         Err(AudienceError::InvalidAxisCombination(_))
     ));
 
-    // Standard and Twin Explorers produce identical 2P poll results on identical telemetry.
+    // Standard and both Twin Explorers modes produce identical 2P–5P poll rows on populated telemetry.
+    let populated_slices: Vec<PlayerCountTelemetrySlice> = (2..=5)
+        .map(|p| PlayerCountTelemetrySlice {
+            player_count: p,
+            avg_turns: 34.0 + (p as f64) * 2.0,
+            dead_ends_per_game: 1.0,
+            voids_per_game: 1.2,
+            sudden_death_rate: 0.015,
+            deadlock_or_timeout_rate: 0.0,
+            mean_power_fizzle_rate: 0.02,
+            skill_win_rate: Some(1.0 / (p as f64) + (1.0 - 1.0 / (p as f64)) * 0.68),
+            negative_sting_turn_rate: Some(0.07),
+            dead_end_dodge_rate_per_100_turns: Some(0.0),
+            void_rate_when_goal_live_per_100_turns: Some(0.2),
+            scoring_turn_rate: Some(0.55),
+        })
+        .collect();
     let base_rs = try_build_ruleset_from_axes(&base_axes).expect("base ruleset");
-    let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin ruleset");
-    let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, &[]);
-    let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, &[]);
+    let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin sum ruleset");
+    let twin_min_rs = try_build_ruleset_from_axes(&twin_min_axes).expect("twin min ruleset");
+    let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, &populated_slices);
+    let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, &populated_slices);
+    let twin_min_poll =
+        lablife_audience::predict_bgg_player_count_poll(&twin_min_rs, &populated_slices);
     assert_eq!(base_poll.len(), 4);
-    assert_eq!(twin_poll[0].best, base_poll[0].best);
-    assert_eq!(twin_poll[0].rec, base_poll[0].rec);
-    assert_eq!(twin_poll[0].not_rec, base_poll[0].not_rec);
+    for poll in [&twin_poll, &twin_min_poll] {
+        assert_eq!(poll.len(), 4);
+        for (got, want) in poll.iter().zip(base_poll.iter()) {
+            assert_eq!(got.p, want.p);
+            assert_eq!(got.min, want.min);
+            assert_eq!(got.wait_sec, want.wait_sec);
+            assert_eq!(got.best, want.best);
+            assert_eq!(got.rec, want.rec);
+            assert_eq!(got.not_rec, want.not_rec);
+            assert_eq!(got.verdict, want.verdict);
+        }
+    }
 }
 
 #[test]

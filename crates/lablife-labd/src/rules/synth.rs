@@ -62,12 +62,17 @@ pub(crate) fn enrich_summary_record_with_cqr(
         let cqr90 = [round3(cqr.cqr90[0]), round3(cqr.cqr90[1])];
         let joint5 = round2(0.55 * ai_eb5 + 0.45 * cqr.bgg_norm_100);
         rec.audience.cqr_bgg = Some(round3(cqr.cqr_bgg));
+        rec.audience.cqr_catalog_bgg = Some(round3(cqr.cqr_catalog_bgg));
+        rec.audience.cqr_exec_delta = Some(round4(cqr.cqr_exec_delta));
         rec.audience.cqr80 = Some([round3(cqr.cqr80[0]), round3(cqr.cqr80[1])]);
         rec.audience.cqr90 = Some(cqr90);
         rec.audience.prob_bgg750 = Some(round4(cqr.prob_bgg750));
         rec.audience.prob_bgg785 = Some(round4(cqr.prob_bgg785));
         rec.audience.bgg_norm100 = Some(round2(cqr.bgg_norm_100));
         rec.joint_score_5p = joint5;
+        if let Some(eb246) = rec.ai.eb246.filter(|v| v.is_finite()) {
+            rec.joint_score = round2(0.55 * eb246 + 0.45 * cqr.bgg_norm_100);
+        }
 
         if let Some(bayes) = rec.bayes.as_mut() {
             let ai_eb5_sd = rec
@@ -375,6 +380,8 @@ fn build_synthesized_audience(
         best_at: Some("3–4P".to_owned()),
         pareto_audience: Some(false),
         cqr_bgg: Some(bgg3),
+        cqr_catalog_bgg: None,
+        cqr_exec_delta: None,
         cqr80: eval.cqr80.map(|c| [round3(c[0]), round3(c[1])]),
         cqr90: eval.cqr90.map(|c| [round3(c[0]), round3(c[1])]),
         prob_bgg750: eval.prob_bgg750.map(round4),

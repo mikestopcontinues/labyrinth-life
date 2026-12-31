@@ -588,3 +588,59 @@ async fn missing_base_roles_abstains_from_zero_clip_readiness_credit() -> TestRe
     );
     Ok(())
 }
+
+#[test]
+fn enrich_record_with_cqr_refreshes_catalog_exec_and_joint_score() -> TestResult {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let model = lablife_audience::load_cqr_model_v3(
+        &repo_root.join("data/audience/bgg-cqr-runtime-model.json"),
+    )?;
+    let axes = RulesetAxes {
+        board: "open".into(),
+        turn_order: "choice".into(),
+        hazards: "physical-only".into(),
+        void_rule: "optional-swap".into(),
+        hazard_move: "stop".into(),
+        luck: "draw2-keep3".into(),
+        sanctuary_slot: "know-how".into(),
+        sanctuary_mode: "self-or-perim".into(),
+        command: "hijack3".into(),
+        move_steps: "5".into(),
+        power_use: "optional".into(),
+        fresh_hex: "once-per-turn".into(),
+        goal_swap: "draw2-pick1".into(),
+        ..Default::default()
+    };
+    let mut rec = json!({
+        "key": format_opt_config_key(&axes), "id": "cfg-stale-cqr", "label": "stale",
+        "tags": [], "axes": axes, "coherent": true, "okAll": true, "cellCount": 4,
+        "ai": { "eb246": 80.0, "eb5": 84.0, "avgN": 24.0, "skill": 85.0, "pacing": 98.0,
+                "arc": 86.0, "fairness": 86.0, "turns": 38.0, "p95": 62.0, "sdPct": 0.4,
+                "lossPct": 7.5, "ded": 0.0, "vl": 0.2, "scoringRate": 0.62 },
+        "audience": { "coalition": 7.0, "cqrBgg": 6.1, "cqrCatalogBgg": 5.9, "cqrExecDelta": -0.99,
+                      "cqr80": [5.8, 6.4], "cqr90": [5.5, 6.7], "probBgg750": 0.01,
+                      "probBgg785": 0.0, "bggNorm100": 62.0, "lossAversion": 0.03 },
+        "jointScore": 12.34, "jointScore5p": 56.78, "jointParetoStd": false
+    });
+    lablife_labd::rules::synth::enrich_record_with_cqr(&mut rec, Some(&model), false);
+    let bgg_norm = rec["audience"]["bggNorm100"].as_f64().ok_or("bggNorm100")?;
+    let (cat, exec, bgg) = (
+        rec["audience"]["cqrCatalogBgg"].as_f64().ok_or("cat")?,
+        rec["audience"]["cqrExecDelta"].as_f64().ok_or("exec")?,
+        rec["audience"]["cqrBgg"].as_f64().ok_or("cqrBgg")?,
+    );
+    assert!(
+        (cat - 5.9).abs() > 0.5 && (exec - -0.99).abs() > 0.2 && (cat + exec - bgg).abs() <= 0.002
+    );
+    assert_eq!(
+        rec["jointScore"].as_f64(),
+        Some(((0.55 * 80.0 + 0.45 * bgg_norm) * 100.0).round() / 100.0)
+    );
+    assert_eq!(
+        rec["jointScore5p"].as_f64(),
+        Some(((0.55 * 84.0 + 0.45 * bgg_norm) * 100.0).round() / 100.0)
+    );
+    Ok(())
+}

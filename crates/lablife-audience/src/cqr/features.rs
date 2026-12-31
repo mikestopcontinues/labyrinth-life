@@ -94,13 +94,18 @@ fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatC
         } else {
             0.0
         };
+        let seat_two_p_ap_tax = if p_count == 2 {
+            p.wave.two_p_ap_tax
+        } else {
+            0.0
+        };
         let quality = (0.78 + 0.22 * pacing.empirical_skill
             - 0.34 * downtime_pen
             - 0.24 * duration_pen
             - 0.48 * sd_pen
             - two_p_solitaire
             - crowd_chaos
-            - 0.35 * (p.swap_ap_tax + p.wave.ap_tax))
+            - 0.35 * (p.swap_ap_tax + p.wave.ap_tax + seat_two_p_ap_tax))
             .clamp(0.04, 0.96);
         let not_rec_pct = ((1.0 - quality) * 100.0 * 0.92).clamp(2.0, 92.0);
         let remaining = 100.0 - not_rec_pct;
@@ -292,6 +297,7 @@ fn compute_latent_and_exec(
             + 0.14 * excess_live_void_ratio
             + p.swap_ap_tax
             + p.wave.ap_tax
+            + 0.25 * p.wave.two_p_ap_tax
             + unprinted_hesit_tax)
             .clamp(0.02, 0.95),
     );

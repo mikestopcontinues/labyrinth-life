@@ -19,6 +19,7 @@ pub(super) struct WaveCqrDeltas {
     pub agency: f64,
     pub chaos: f64,
     pub ap_tax: f64,
+    pub two_p_ap_tax: f64,
     pub legib_tax: f64,
     pub crisp: f64,
     pub has_open_drafting: bool,
@@ -158,7 +159,7 @@ fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<WaveCqrDeltas> 
         "twin-explorers-min" | "twin-explorers-sum" => {
             d.is_twin_2p = true;
             d.teach_min += 0.18;
-            d.ap_tax += 0.012;
+            d.two_p_ap_tax += 0.012;
             d.legib_tax += 0.012;
         }
         other => return Err(invalid_axis("two_player_mode", other)),

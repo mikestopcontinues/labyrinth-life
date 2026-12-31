@@ -247,6 +247,10 @@ pub struct AudienceSummaryWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cqr_bgg: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cqr_catalog_bgg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cqr_exec_delta: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cqr80: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cqr90: Option<[f64; 2]>,
