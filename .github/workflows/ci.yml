@@ -141,8 +141,8 @@ jobs:
 
       # Architectural guardrails (`pnpm lint:arch`) run in `rust-check` with a warm Cargo registry
       # so `cargo tree --offline --locked` is strictly enforced under CI=true.
-      - name: Run web check (fmt, lint, typecheck, knip, unit tests & V8 coverage)
-        run: pnpm exec vp check && pnpm knip && pnpm test
+      - name: Run web check (fmt, lint, typecheck, svelte-check, knip, unit tests & V8 coverage)
+        run: pnpm exec vp check --deny-warnings && pnpm svelte:check && pnpm knip && pnpm test
 
       - name: Build Playtest SPA
         run: pnpm playtest:build

@@ -12,23 +12,43 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./svelte": "./src/svelte/index.ts",
+    "./svelte/*": "./src/svelte/*",
     "./tokens.css": "./src/tokens.css"
   },
   "scripts": {
-    "type": "tsc --noEmit"
+    "type": "tsc --noEmit",
+    "type:svelte": "svelte-check --tsconfig ./tsconfig.svelte.json --fail-on-warnings"
   },
   "dependencies": {
     "@kobalte/core": "^2.1.1",
-    "@lablife/contract": "workspace:*"
+    "@lablife/contract": "workspace:*",
+    "bits-ui": "2.24.5"
   },
   "devDependencies": {
     "@solidjs/web": "2.0.6",
+    "@sveltejs/ts-content-mapper": "0.2.2",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
     "solid-js": "2.0.6",
+    "svelte": "5.64.0",
+    "svelte-check": "4.8.2",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
   },
   "peerDependencies": {
     "@solidjs/web": "^2.0.0",
-    "solid-js": "^2.0.0"
+    "solid-js": "^2.0.0",
+    "svelte": "^5.64.0"
+  },
+  "peerDependenciesMeta": {
+    "@solidjs/web": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    }
   }
 }

@@ -534,6 +534,41 @@ describe('lint-arch TS stack policy guardrails', () => {
 
     expect(isDisallowedTsPackage('valibot')).toBe(false);
     expect(isDisallowedTsPackage('vite-plus')).toBe(false);
+    expect(isDisallowedTsPackage('svelte')).toBe(false);
+    expect(isDisallowedTsPackage('@sveltejs/kit')).toBe(false);
+    expect(isDisallowedTsPackage('bits-ui')).toBe(false);
+    expect(isDisallowedTsPackage('runed')).toBe(false);
+    expect(isDisallowedTsPackage('svelte-sonner')).toBe(false);
+    expect(isDisallowedTsPackage('@lucide/svelte')).toBe(false);
+  });
+
+  test('collectSizedFiles and checkHardcodedPaths cover .svelte and .svelte.ts while excluding test/d.ts files', () => {
+    withTempDir((tmpRoot) => {
+      const oversize = 'let x = 1;\n'.repeat(MAX_NEW_FILE_LINES + 1);
+      writeTmpFile(tmpRoot, 'packages/ui/src/svelte/Big.svelte', oversize);
+      writeTmpFile(tmpRoot, 'apps/playtest/src/state.svelte.ts', oversize);
+      writeTmpFile(tmpRoot, 'packages/ui/src/svelte/env.d.ts', oversize);
+      writeTmpFile(tmpRoot, 'packages/ui/src/svelte/Big.svelte.test.ts', oversize);
+
+      const sized = collectSizedFiles(tmpRoot);
+      expect(sized).toContain('packages/ui/src/svelte/Big.svelte');
+      expect(sized).toContain('apps/playtest/src/state.svelte.ts');
+      expect(sized).not.toContain('packages/ui/src/svelte/env.d.ts');
+      expect(sized).not.toContain('packages/ui/src/svelte/Big.svelte.test.ts');
+
+      const sizeResult = checkFileSizeCeilings(tmpRoot);
+      expect(sizeResult.violations).toHaveLength(2);
+
+      const userHomePath = ['', 'Users', 'alice', 'repo'].join('/');
+      writeTmpFile(
+        tmpRoot,
+        'packages/ui/src/svelte/BadPath.svelte',
+        `<script lang="ts">\nconst p = '${userHomePath}';\n</script>\n<p>{p}</p>\n`,
+      );
+      const pathViolations = checkHardcodedPaths(tmpRoot, []);
+      expect(pathViolations).toHaveLength(1);
+      expect(pathViolations[0]).toContain('packages/ui/src/svelte/BadPath.svelte');
+    });
   });
 
   test('checkDisallowedTsStack catches disallowed packages and .scss/.sass/.less files', () => {

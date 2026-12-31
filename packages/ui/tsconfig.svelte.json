@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["svelte"]
+  },
+  "contentMappers": [
+    {
+      "package": "@sveltejs/ts-content-mapper",
+      "include": ["src/svelte/**/*"]
+    }
+  ],
+  "include": ["src/svelte/**/*.ts", "src/svelte/**/*.d.ts", "src/svelte/**/*.svelte"]
+}

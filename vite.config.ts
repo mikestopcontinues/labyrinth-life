@@ -1,4 +1,5 @@
 import solid from '@solidjs/vite-plugin';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, loadEnv } from 'vite-plus';
 
 const coveredAt = 85;
@@ -10,7 +11,10 @@ export default defineConfig({
   },
 
   staged: {
-    '*.{ts,tsx,js,jsx,mjs,cjs,css,json,jsonc}': 'vp check --fix',
+    '*.{ts,tsx,js,jsx,mjs,cjs,css,json,jsonc,svelte}':
+      'vp check --fix --no-error-on-unmatched-pattern',
+    'packages/{ui,contract}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'packages/ui/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
   },
 
   fmt: {
@@ -45,7 +49,12 @@ export default defineConfig({
 
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'import', 'vitest'],
-    jsPlugins: ['./lint/labyrinth-plugin.js', './lint/boundaries.js', './lint/solid2-plugin.js'],
+    jsPlugins: [
+      './lint/labyrinth-plugin.js',
+      './lint/boundaries.js',
+      './lint/solid2-plugin.js',
+      './lint/svelte5-plugin.js',
+    ],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -115,6 +124,48 @@ export default defineConfig({
           'solid2/no-lowercase-jsx-events': 'error',
           'solid2/no-props-destructure': 'error',
           'solid2/no-oncleanup-in-effect-apply': 'error',
+        },
+      },
+      {
+        files: ['**/*.svelte', 'packages/ui/src/svelte/**/*'],
+        rules: {
+          'solid2/no-module-scope-signal': 'off',
+          'solid2/no-removed-v1-api': 'off',
+          'solid2/split-create-effect': 'off',
+          'solid2/no-undefined-server-arg': 'off',
+          'solid2/no-lowercase-jsx-events': 'off',
+          'solid2/no-props-destructure': 'off',
+          'solid2/no-oncleanup-in-effect-apply': 'off',
+        },
+      },
+      {
+        files: ['apps/playtest/src/**/*', 'packages/ui/src/svelte/**/*'],
+        rules: {
+          'svelte5/no-svelte4-legacy': 'error',
+          'svelte5/no-pushstate-in-effect': 'error',
+          'svelte5/no-lucide-barrel-import': 'error',
+          'svelte5/no-uncleaned-timer-in-effect': 'error',
+          'svelte5/no-derived-before-state-field': 'error',
+          'svelte5/no-legacy-app-stores': 'error',
+          'svelte5/no-goto-in-effect': 'error',
+          'svelte5/no-deprecated-goto-options': 'error',
+          'svelte5/no-module-scope-runed-effect': 'error',
+          'svelte5/no-named-import-from-svelte': 'error',
+          'svelte5/no-object-entries-on-snippet-props': 'error',
+          'svelte5/no-rune-shadowing': 'error',
+          'svelte5/no-state-effect-guard': 'error',
+        },
+      },
+      {
+        files: ['**/*.d.ts'],
+        rules: {
+          'typescript/consistent-type-imports': [
+            'error',
+            {
+              prefer: 'type-imports',
+              disallowTypeAnnotations: false,
+            },
+          ],
         },
       },
       {
@@ -259,6 +310,7 @@ export default defineConfig({
             '**/*.{config,spec,mock}.*',
             'apps/lllab/**',
             'apps/playtest/**',
+            'packages/ui/src/svelte/**',
           ],
         },
       },
@@ -277,17 +329,26 @@ export default defineConfig({
           include: ['src/**/*.test.tsx'],
         },
       },
+      {
+        plugins: [svelte()],
+        root: 'packages/ui',
+        resolve: {
+          tsconfigPaths: true,
+          conditions: ['browser'],
+        },
+        test: {
+          name: 'ui-svelte',
+          environment: 'happy-dom',
+          clearMocks: true,
+          mockReset: true,
+          include: ['src/svelte/**/*.test.ts'],
+        },
+      },
     ],
   },
 
   run: {
     tasks: {
-      check: {
-        command: 'vp check',
-      },
-      test: {
-        command: 'vp test run',
-      },
       'playtest:dev': {
         command: 'vp -C apps/playtest dev',
         cache: false,

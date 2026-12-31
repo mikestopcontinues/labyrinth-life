@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 set -eu
 
-# 1. Format & lint staged web/TS/CSS/JSON files via Vite+
-pnpm exec vp staged
+# 1. Format & lint staged web/TS/CSS/JSON/Svelte files via Vite+
+pnpm exec vp staged --hide-unstaged --no-concurrent
 
 # 2. Scan staged diff for accidentally committed secrets
 if command -v gitleaks >/dev/null 2>&1; then

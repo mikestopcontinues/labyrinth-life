@@ -2,10 +2,15 @@ packages:
   - 'packages/*'
   - 'apps/*'
 
+minimumReleaseAge: 1440
+
 allowBuilds:
   esbuild: true
   sqlite3: false
   workerd: true
+
+overrides:
+  'runed@*': '^0.38.0'
 
 minimumReleaseAgeExclude:
   - hono@5.0.4

@@ -16,8 +16,9 @@ else
   changed_files="$(git diff-tree --no-commit-id --name-only -r HEAD)"
 fi
 
-# 1. Always run full web check and architectural guardrails (~1.2s)
+# 1. Always run full web check, Svelte type-check, and architectural guardrails
 pnpm exec vp check
+pnpm svelte:check
 pnpm lint:arch
 
 # 2. Workflow and formal spec checks when touched

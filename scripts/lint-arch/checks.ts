@@ -82,16 +82,16 @@ export function collectSizedFiles(repoRoot: string): string[] {
       return false;
     }),
     ...walkFiles(repoRoot, path.join(repoRoot, 'packages'), (rel) => {
-      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
+      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx') && !rel.endsWith('.svelte')) return false;
       if (rel.includes('/scripts/') || rel.endsWith('.test.ts') || rel.endsWith('.test.tsx')) {
         return false;
       }
-      if (rel.endsWith('.mock.ts')) return false;
+      if (rel.endsWith('.d.ts') || rel.endsWith('.mock.ts')) return false;
       return true;
     }),
     ...walkFiles(repoRoot, path.join(repoRoot, 'apps'), (rel) => {
       if (!rel.includes('/src/') && !rel.includes('/e2e/')) return false;
-      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
+      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx') && !rel.endsWith('.svelte')) return false;
       if (
         rel.endsWith('.d.ts') ||
         rel.endsWith('.test.ts') ||
@@ -155,13 +155,13 @@ export function checkHardcodedPaths(repoRoot: string, rustFiles: readonly string
       return rel.endsWith('.ts') && !rel.endsWith('/worker-configuration.d.ts');
     }),
     ...walkFiles(repoRoot, path.join(repoRoot, 'packages'), (rel) => {
-      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) return false;
+      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx') && !rel.endsWith('.svelte')) return false;
       return !rel.includes('/scripts/');
     }),
     ...walkFiles(
       repoRoot,
       path.join(repoRoot, 'apps'),
-      (rel) => rel.endsWith('.ts') || rel.endsWith('.tsx'),
+      (rel) => rel.endsWith('.ts') || rel.endsWith('.tsx') || rel.endsWith('.svelte'),
     ),
     ...walkFiles(repoRoot, path.join(repoRoot, 'scripts'), (rel) => rel.endsWith('.ts')),
   ];
