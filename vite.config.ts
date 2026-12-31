@@ -14,8 +14,10 @@ export default defineConfig({
     '*.{ts,tsx,js,jsx,mjs,cjs,css,json,jsonc,svelte}':
       'vp check --fix --no-error-on-unmatched-pattern',
     'packages/{ui,contract}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'packages/ui/tsconfig.json': "sh -c 'pnpm svelte:check' --",
     'packages/ui/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
     'apps/playtest/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'apps/playtest/tsconfig.json': "sh -c 'pnpm svelte:check' --",
     'apps/playtest/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
   },
 
@@ -353,15 +355,9 @@ export default defineConfig({
         command: 'vp -C apps/playtest dev',
         cache: false,
       },
-      'playtest:build': {
-        command: 'vp -C apps/playtest build',
-      },
       'lllab:dev': {
         command: 'pnpm --filter @lablife/lllab dev',
         cache: false,
-      },
-      'lllab:build': {
-        command: 'pnpm --filter @lablife/lllab build',
       },
     },
   },

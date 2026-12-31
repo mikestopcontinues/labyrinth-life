@@ -125,6 +125,12 @@
   function onKeyDown(e: KeyboardEvent): void {
     if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"], [role="menu"]')
+      ) {
+        return;
+      }
       if (liftedCardId !== null) {
         e.preventDefault();
         e.stopImmediatePropagation();

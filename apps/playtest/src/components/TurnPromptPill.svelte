@@ -128,6 +128,37 @@
   const showCharmSwapDialog = $derived(isLiveHuman && phase.kind === 'charm-swap');
 </script>
 
+{#if showSelectSwappedGoalDialog}
+  <div class={styles.cardChoicePanel} role="dialog" aria-label="Choose replacement Goal">
+    <div class={styles.cardChoiceHeader}>
+      <strong>Choose your new Goal card</strong>
+      <span>Click one of the revealed cards to become your Goal (the other is discarded).</span>
+    </div>
+    <div class={styles.cardChoiceGrid}>
+      {#each selectSwappedGoalItems as item (item.act.cardId)}
+        <CardChoiceOption
+          card={item.card}
+          clipId={`swap-goal-${String(item.act.cardId)}`}
+          {titleOverrides}
+          {blurbOverrides}
+          onSelect={() => onDispatch(item.act)}
+        />
+      {/each}
+    </div>
+  </div>
+{/if}
+
+{#if showCharmSwapDialog && phase.kind === 'charm-swap'}
+  <CharmSwapPanel
+    state={gameState}
+    targetPlayerId={phase.targetPlayerId}
+    {legalActions}
+    {titleOverrides}
+    {blurbOverrides}
+    {onDispatch}
+  />
+{/if}
+
 <div
   class={[styles.promptStack, { [styles.isHandElevated ?? '']: handElevated }]}
   aria-live="polite"
@@ -140,37 +171,6 @@
     <div class={styles.pill} role="status">
       <span>Loading game configuration…</span>
     </div>
-  {/if}
-
-  {#if showSelectSwappedGoalDialog}
-    <div class={styles.cardChoicePanel} role="dialog" aria-label="Choose replacement Goal">
-      <div class={styles.cardChoiceHeader}>
-        <strong>Choose your new Goal card</strong>
-        <span>Click one of the revealed cards to become your Goal (the other is discarded).</span>
-      </div>
-      <div class={styles.cardChoiceGrid}>
-        {#each selectSwappedGoalItems as item (item.act.cardId)}
-          <CardChoiceOption
-            card={item.card}
-            clipId={`swap-goal-${String(item.act.cardId)}`}
-            {titleOverrides}
-            {blurbOverrides}
-            onSelect={() => onDispatch(item.act)}
-          />
-        {/each}
-      </div>
-    </div>
-  {/if}
-
-  {#if showCharmSwapDialog && phase.kind === 'charm-swap'}
-    <CharmSwapPanel
-      state={gameState}
-      targetPlayerId={phase.targetPlayerId}
-      {legalActions}
-      {titleOverrides}
-      {blurbOverrides}
-      {onDispatch}
-    />
   {/if}
 
   {#if activeReplayIndex !== null}

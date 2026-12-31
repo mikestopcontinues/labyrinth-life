@@ -1,3 +1,4 @@
+import path from 'node:path';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig, type Plugin } from 'vite-plus';
@@ -8,6 +9,10 @@ function sourceToBuffer(source: string | Uint8Array): Buffer {
   return typeof source === 'string'
     ? Buffer.from(source, 'utf8')
     : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -28,15 +33,19 @@ function dedupeWorkerWasm(): Plugin {
           fileName.endsWith('.wasm')
         ) {
           const base = fileName.slice('_app/immutable/assets/'.length);
-          const dotIdx = base.indexOf('.');
-          if (dotIdx > 0) {
-            mainWasms.set(base.slice(0, dotIdx), base);
+          const match = /^(.+)\.([A-Za-z0-9_-]+)\.wasm$/.exec(base);
+          if (match?.[1]) {
+            mainWasms.set(match[1], fileName);
           }
         }
       }
       if (mainWasms.size === 0) return;
 
-      const replacements: Array<[string, string]> = [];
+      const duplicates: Array<{
+        readonly fileName: string;
+        readonly workerBase: string;
+        readonly mainFileName: string;
+      }> = [];
       for (const [fileName, item] of Object.entries(bundle)) {
         if (
           item.type !== 'asset' ||
@@ -47,32 +56,51 @@ function dedupeWorkerWasm(): Plugin {
         }
         const workerBase = fileName.slice('_app/immutable/workers/assets/'.length);
         const match = /^(.+)-([A-Za-z0-9_-]+)\.wasm$/.exec(workerBase);
-        if (!match) continue;
-        const mainBase = mainWasms.get(match[1] ?? '');
-        if (!mainBase) continue;
-        const mainItem = bundle[`_app/immutable/assets/${mainBase}`];
+        if (!match?.[1]) continue;
+        const mainFileName = mainWasms.get(match[1]);
+        if (!mainFileName) continue;
+        const mainItem = bundle[mainFileName];
         if (!mainItem || mainItem.type !== 'asset') continue;
         if (!sourceToBuffer(mainItem.source).equals(sourceToBuffer(item.source))) continue;
-        replacements.push([`assets/${workerBase}`, `../assets/${mainBase}`]);
-        delete bundle[fileName];
+        duplicates.push({ fileName, workerBase, mainFileName });
       }
-      if (replacements.length === 0) return;
+      if (duplicates.length === 0) return;
 
-      for (const [fileName, item] of Object.entries(bundle)) {
-        if (!fileName.startsWith('_app/immutable/workers/') || !fileName.endsWith('.js')) continue;
-        if (item.type === 'chunk') {
-          let next = item.code;
-          for (const [from, to] of replacements) {
-            next = next.replaceAll(from, to);
+      for (const dup of duplicates) {
+        const refPattern = new RegExp(`(?:\\./)?assets/${escapeRegExp(dup.workerBase)}`, 'g');
+        let replacedCount = 0;
+
+        for (const [fileName, item] of Object.entries(bundle)) {
+          if (!fileName.startsWith('_app/immutable/workers/') || !fileName.endsWith('.js')) {
+            continue;
           }
-          item.code = next;
-        } else if (item.type === 'asset') {
-          let next = sourceToBuffer(item.source).toString('utf8');
-          for (const [from, to] of replacements) {
-            next = next.replaceAll(from, to);
+          const relativeTarget = path.posix.relative(
+            path.posix.dirname(fileName),
+            dup.mainFileName,
+          );
+          if (item.type === 'chunk') {
+            item.code = item.code.replace(refPattern, () => {
+              replacedCount += 1;
+              return relativeTarget;
+            });
+          } else if (item.type === 'asset') {
+            const prev = sourceToBuffer(item.source).toString('utf8');
+            const next = prev.replace(refPattern, () => {
+              replacedCount += 1;
+              return relativeTarget;
+            });
+            if (next !== prev) {
+              item.source = next;
+            }
           }
-          item.source = next;
         }
+
+        if (replacedCount === 0) {
+          throw new Error(
+            `lablife:dedupe-worker-wasm found duplicate ${dup.fileName} matching ${dup.mainFileName} but rewrote 0 references in _app/immutable/workers/*.js`,
+          );
+        }
+        delete bundle[dup.fileName];
       }
     },
   };
@@ -84,7 +112,7 @@ export default defineConfig({
       adapter: adapter({
         pages: 'dist',
         assets: 'dist',
-        fallback: '200.html',
+        fallback: '404.html',
         strict: true,
       }),
     }),

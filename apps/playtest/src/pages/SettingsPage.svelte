@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import {
     CANONICAL_RULESET_SPEC,
     CANONICAL_SEAT_COLORS,
@@ -57,16 +58,17 @@
   let seed = $state('game-100001');
   let copied = $state(false);
   let slots = $state<PlayerConfig[]>(defaultSlots([]));
-  let initializedFromUrl = false;
+  let lastSyncedSearch: string | null = null;
   let copiedTimer: number | null = null;
   let disposed = false;
 
   $effect(() => {
-    if (initializedFromUrl || typeof window === 'undefined') return;
-    initializedFromUrl = true;
+    const searchStr = page.url.search;
+    if (typeof window === 'undefined' || searchStr === lastSyncedSearch) return;
+    lastSyncedSearch = searchStr;
     untrack(() => {
       const raw: Record<string, string> = {};
-      const params = new URLSearchParams(window.location.search);
+      const params = new URLSearchParams(searchStr);
       for (const [k, val] of params.entries()) {
         raw[k] = val;
       }

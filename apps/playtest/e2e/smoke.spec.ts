@@ -538,3 +538,50 @@ test('saves completed match replay via POST /api/replays (201) and falls back to
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('serves prerendered 200 routes and renders 404.html error boundary cleanly at depth 1 and depth 2 without MIME errors', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    const locUrl = msg.location().url;
+    const isIntentionalDoc404 =
+      msg.text() ===
+        'Failed to load resource: the server responded with a status of 404 (Not Found)' &&
+      (locUrl.endsWith('/unknown') || locUrl.endsWith('/room/abc'));
+    if (!isIntentionalDoc404) {
+      consoleErrors.push(`${msg.text()} (${locUrl})`);
+    }
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message);
+  });
+
+  const okResponses = await Promise.all(
+    (['/', '/settings', '/play'] as const).map(async (route) => ({
+      route,
+      status: (await page.request.get(route)).status(),
+    })),
+  );
+  for (const { route, status } of okResponses) {
+    expect(status, route).toBe(200);
+  }
+
+  const checkFallback = async (unmatched: string) => {
+    const navRes = await page.goto(unmatched);
+    expect(navRes?.status(), unmatched).toBe(404);
+    await page.locator('html[data-hydrated="true"]').waitFor();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Could not load this view' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  };
+
+  await checkFallback('/unknown');
+  await checkFallback('/room/abc');
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

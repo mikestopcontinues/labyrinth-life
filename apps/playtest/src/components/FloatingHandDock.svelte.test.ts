@@ -286,6 +286,27 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(keyEsc.defaultPrevented).toBe(true);
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(siblingListener).not.toHaveBeenCalled();
+
+    // When a dialog or menu is open, Escape must bubble through instead of being trapped by the hand dock
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flushSync();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+    for (const role of ['dialog', 'menu'] as const) {
+      const overlay = document.createElement('div');
+      overlay.setAttribute('role', role);
+      document.body.appendChild(overlay);
+      try {
+        siblingListener.mockClear();
+        const modalEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+        window.dispatchEvent(modalEsc);
+        flushSync();
+        expect(modalEsc.defaultPrevented).toBe(false);
+        expect(siblingListener).toHaveBeenCalledTimes(1);
+        expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+      } finally {
+        overlay.remove();
+      }
+    }
   });
 
   it('keeps lifted card open when tapping its hex body at 60deg rotation, docks on backdrop click, and allows Place on Maze', () => {
