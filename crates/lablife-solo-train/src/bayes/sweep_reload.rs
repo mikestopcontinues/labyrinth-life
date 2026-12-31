@@ -202,6 +202,13 @@ fn load_and_compile(
     let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let cfg: MultiModeSweepConfig =
         serde_json::from_str(&raw).with_context(|| format!("parse JSON in {}", path.display()))?;
+    if cfg.schema_version != 1 {
+        anyhow::bail!(
+            "unsupported solo sweep config schemaVersion {} in {} (expected 1)",
+            cfg.schema_version,
+            path.display()
+        );
+    }
     let mask = space
         .compile_active_mask(&cfg)
         .with_context(|| format!("compile active mask from {}", path.display()))?;

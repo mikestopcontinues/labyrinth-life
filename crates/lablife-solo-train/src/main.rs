@@ -172,9 +172,15 @@ enum Command {
         /// Also seed confirmed Wave-2 per-seed champions (`shadow-4`, `tour-3`, `auditor-4`, `twin-4`) in Batch 0.
         #[arg(long, default_value_t = false)]
         seed_champions: bool,
-        #[arg(long, default_value_t = 12)]
+        #[arg(
+            long,
+            default_value_t = lablife_audience::solo_space::solo_wave6_default_sampler_config().screen_budget
+        )]
         screen_budget: usize,
-        #[arg(long, default_value_t = 4)]
+        #[arg(
+            long,
+            default_value_t = lablife_audience::solo_space::solo_wave6_default_sampler_config().promote_budget
+        )]
         promote_budget: usize,
         #[arg(long, default_value_t = 32)]
         screen_games: u32,
@@ -184,9 +190,15 @@ enum Command {
         az_sims: usize,
         #[arg(long, default_value_t = 64)]
         oracle_games: u32,
-        #[arg(long, default_value_t = 0.65)]
+        #[arg(
+            long,
+            default_value_t = lablife_audience::solo_space::solo_wave6_default_sampler_config().frontier_alpha
+        )]
         frontier_alpha: f64,
-        #[arg(long, default_value_t = 1)]
+        #[arg(
+            long,
+            default_value_t = lablife_audience::solo_space::solo_wave6_default_sampler_config().min_per_mode_screen
+        )]
         min_per_mode_screen: usize,
         #[arg(long, default_value_t = 3)]
         min_pairs_per_mode: usize,

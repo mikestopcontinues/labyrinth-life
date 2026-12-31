@@ -33,6 +33,7 @@ use crate::deck_mode::{SoloDeckMode, build_canonical_cards};
 use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
 use anyhow::{Context, Result};
 use eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
+use lablife_audience::solo_space::solo_wave6_default_sampler_config;
 use lablife_lab::surrogate::{
     MultiModeBatchConfig, MultiModeCellId, MultiModeSamplerConfig, MultiModeSurrogateConfig,
     fit_multi_mode_surrogate, select_multi_mode_batch_masked,
@@ -74,19 +75,20 @@ pub struct BayesExploreArgs {
 impl BayesExploreArgs {
     #[must_use]
     pub fn with_defaults(db: PathBuf, model: Option<PathBuf>) -> Self {
+        let d = solo_wave6_default_sampler_config();
         Self {
             db,
             model,
             threads: 6,
             batches: 0,
-            screen_budget: 12,
-            promote_budget: 4,
+            screen_budget: d.screen_budget,
+            promote_budget: d.promote_budget,
             screen_games: 32,
             promote_games: 96,
             az_sims: 128,
             oracle_games: 64,
-            frontier_alpha: 0.65,
-            min_per_mode_screen: 1,
+            frontier_alpha: d.frontier_alpha,
+            min_per_mode_screen: d.min_per_mode_screen,
             min_pairs_per_mode: 3,
             base_mp_bgg: 7.40,
             solo_voter_share: DEFAULT_SOLO_VOTER_SHARE,
@@ -251,108 +253,119 @@ pub async fn run_bayes_explore(
             seed_cfgs.extend(wave6_champion_seed_configs());
         }
         let mut seen_cells = std::collections::HashSet::new();
-        let anchor_cells: Vec<MultiModeCellId> = seed_cfgs
+        let mut anchor_cells: Vec<MultiModeCellId> = seed_cfgs
             .into_iter()
             .filter_map(|c| solo_config_to_cell(&space, &c))
             .filter(|cell| seen_cells.insert(*cell))
             .collect();
-        iter += 1;
-        let bt0 = Instant::now();
-        for cell in anchor_cells {
-            if stop_flag.load(Ordering::SeqCst) {
-                stopped_by_signal = true;
-                break;
-            }
-            let screen_params = EvalStageParams {
-                run_id: &run_id,
-                games: args.screen_games,
-                az_sims: args.az_sims,
-                oracle_games: args.oracle_games,
-                base_mp_bgg: args.base_mp_bgg,
-                solo_voter_share: args.solo_voter_share,
-            };
-            let scr = evaluate_cell_screen(&space, cell, canonical_cards.as_ref(), &screen_params)?;
-            let arch = archive_screen_rows(&scr.eval_rows);
-            writer
-                .upsert_cell_atomic(&scr.config_row, &scr.eval_rows, &scr.score_row, &[])
-                .await?;
-            screen_archives.insert(scr.config_row.config_id.clone(), arch.clone());
-            println!(
-                "  [ANCH-SCR b{iter}] {:<52} | S={:5.1} | BGG={:.3}",
-                scr.record.label, scr.record.score, scr.record.audience.solo_bgg
-            );
-            observations.push(scr.observation);
-            records.insert(scr.record.cell, scr.record);
-
-            if stop_flag.load(Ordering::SeqCst) {
-                stopped_by_signal = true;
-                break;
-            }
-            let high_params = EvalStageParams {
-                run_id: &run_id,
-                games: args.promote_games,
-                az_sims: args.az_sims,
-                oracle_games: args.oracle_games,
-                base_mp_bgg: args.base_mp_bgg,
-                solo_voter_share: args.solo_voter_share,
-            };
-            let hi = evaluate_cell_high(
-                &space,
-                cell,
-                canonical_cards.as_ref(),
-                net.as_ref(),
-                &arch,
-                &high_params,
-            )?;
-            writer
-                .upsert_cell_atomic(
-                    &hi.config_row,
-                    &hi.eval_rows,
-                    &hi.score_row,
-                    &hi.ablation_rows,
-                )
-                .await?;
-            println!(
-                "  [ANCH-HI  b{iter}] {:<52} | S={:5.1} | BGG={:.3} | abls={}",
-                hi.record.label,
-                hi.record.score,
-                hi.record.audience.solo_bgg,
-                hi.ablation_rows.len()
-            );
-            observations.push(hi.observation);
-            records.insert(hi.record.cell, hi.record);
+        if let Some(ref mask) = sweep_state.active_mask {
+            anchor_cells.retain(|c| mask.is_cell_active(*c));
         }
-
-        let updated_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
-            .context("fit multi-mode solo surrogate after Batch-0 anchors")?;
-        let state_label = if stopped_by_signal {
-            "stopped"
+        if anchor_cells.is_empty() {
+            tracing::info!(
+                "Skipping Batch-0 anchors: active sweep mask excludes all seed anchor cells"
+            );
         } else {
-            "running"
-        };
-        let status_ctx = status::StatusWriteCtx {
-            db_path: &args.db,
-            run_id: &run_id,
-            state: state_label,
-            engine_mode,
-            deck_mode: deck_mode_str,
-            host: &run_meta.host,
-            iteration: iter,
-            base_mp_bgg: args.base_mp_bgg,
-            solo_voter_share: args.solo_voter_share,
-            active_mask: sweep_state.active_mask.as_ref(),
-            config_updated_at: sweep_state.config_updated_at.as_deref(),
-            warning: sweep_state.warning.as_deref(),
-        };
-        let st = status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
-        println!(
-            "=== Batch-0 Anchors (iter {iter}) done in {:.1}s | records={} | pareto={} (HV={:.3}) ===",
-            bt0.elapsed().as_secs_f32(),
-            records.len(),
-            st.pareto_frontier.len(),
-            st.pareto_hypervolume
-        );
-        last_status = Some(st);
+            iter += 1;
+            let bt0 = Instant::now();
+            for cell in anchor_cells {
+                if stop_flag.load(Ordering::SeqCst) {
+                    stopped_by_signal = true;
+                    break;
+                }
+                let screen_params = EvalStageParams {
+                    run_id: &run_id,
+                    games: args.screen_games,
+                    az_sims: args.az_sims,
+                    oracle_games: args.oracle_games,
+                    base_mp_bgg: args.base_mp_bgg,
+                    solo_voter_share: args.solo_voter_share,
+                };
+                let scr =
+                    evaluate_cell_screen(&space, cell, canonical_cards.as_ref(), &screen_params)?;
+                let arch = archive_screen_rows(&scr.eval_rows);
+                writer
+                    .upsert_cell_atomic(&scr.config_row, &scr.eval_rows, &scr.score_row, &[])
+                    .await?;
+                screen_archives.insert(scr.config_row.config_id.clone(), arch.clone());
+                println!(
+                    "  [ANCH-SCR b{iter}] {:<52} | S={:5.1} | BGG={:.3}",
+                    scr.record.label, scr.record.score, scr.record.audience.solo_bgg
+                );
+                observations.push(scr.observation);
+                records.insert(scr.record.cell, scr.record);
+
+                if stop_flag.load(Ordering::SeqCst) {
+                    stopped_by_signal = true;
+                    break;
+                }
+                let high_params = EvalStageParams {
+                    run_id: &run_id,
+                    games: args.promote_games,
+                    az_sims: args.az_sims,
+                    oracle_games: args.oracle_games,
+                    base_mp_bgg: args.base_mp_bgg,
+                    solo_voter_share: args.solo_voter_share,
+                };
+                let hi = evaluate_cell_high(
+                    &space,
+                    cell,
+                    canonical_cards.as_ref(),
+                    net.as_ref(),
+                    &arch,
+                    &high_params,
+                )?;
+                writer
+                    .upsert_cell_atomic(
+                        &hi.config_row,
+                        &hi.eval_rows,
+                        &hi.score_row,
+                        &hi.ablation_rows,
+                    )
+                    .await?;
+                println!(
+                    "  [ANCH-HI  b{iter}] {:<52} | S={:5.1} | BGG={:.3} | abls={}",
+                    hi.record.label,
+                    hi.record.score,
+                    hi.record.audience.solo_bgg,
+                    hi.ablation_rows.len()
+                );
+                observations.push(hi.observation);
+                records.insert(hi.record.cell, hi.record);
+            }
+
+            let updated_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
+                .context("fit multi-mode solo surrogate after Batch-0 anchors")?;
+            let state_label = if stopped_by_signal {
+                "stopped"
+            } else {
+                "running"
+            };
+            let status_ctx = status::StatusWriteCtx {
+                db_path: &args.db,
+                run_id: &run_id,
+                state: state_label,
+                engine_mode,
+                deck_mode: deck_mode_str,
+                host: &run_meta.host,
+                iteration: iter,
+                base_mp_bgg: args.base_mp_bgg,
+                solo_voter_share: args.solo_voter_share,
+                active_mask: sweep_state.active_mask.as_ref(),
+                config_updated_at: sweep_state.config_updated_at.as_deref(),
+                warning: sweep_state.warning.as_deref(),
+            };
+            let st =
+                status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
+            println!(
+                "=== Batch-0 Anchors (iter {iter}) done in {:.1}s | records={} | pareto={} (HV={:.3}) ===",
+                bt0.elapsed().as_secs_f32(),
+                records.len(),
+                st.pareto_frontier.len(),
+                st.pareto_hypervolume
+            );
+            last_status = Some(st);
+        }
     }
 
     let mut adaptive_batches_done = 0usize;
@@ -386,6 +399,7 @@ pub async fn run_bayes_explore(
         )
         .context("select multi-mode solo screen batch")?;
         let mut did_work = false;
+        let had_screen_cells = !screen_batch.screen_cells.is_empty();
         let next_iter = iter + 1;
 
         for cell in screen_batch.screen_cells {
@@ -447,8 +461,12 @@ pub async fn run_bayes_explore(
             break;
         }
 
-        let post_screen_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
-            .context("refit multi-mode solo surrogate after screen stage")?;
+        let post_screen_surrogate = if had_screen_cells {
+            fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
+                .context("refit multi-mode solo surrogate after screen stage")?
+        } else {
+            surrogate
+        };
         let promo_batch = select_multi_mode_batch_masked(
             &space,
             &post_screen_surrogate,
@@ -500,6 +518,9 @@ pub async fn run_bayes_explore(
             records.insert(out.record.cell, out.record);
         }
 
+        if stopped_by_signal {
+            break;
+        }
         if !did_work {
             if args.batches == 0 && sweep_state.active_mask.is_some() {
                 let idle_ctx = status::StatusWriteCtx {

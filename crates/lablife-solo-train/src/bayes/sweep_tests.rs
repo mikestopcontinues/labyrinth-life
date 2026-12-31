@@ -259,8 +259,14 @@ fn corrupt_sweep_config_retains_last_good_mask_and_sets_warning() {
     let space = build_solo_multi_mode_space().expect("space");
     let mut state = SweepReloadState::new(cfg_path.clone(), test_sampler());
 
-    // Valid initial narrowed config.
-    let mut valid = space.default_sweep_config(test_sampler());
+    // Valid initial narrowed config with distinct custom sampler values.
+    let custom_sampler = MultiModeSamplerConfig {
+        screen_budget: 7,
+        promote_budget: 3,
+        min_per_mode_screen: 2,
+        frontier_alpha: 0.42,
+    };
+    let mut valid = space.default_sweep_config(custom_sampler);
     valid.updated_at = "2026-12-31T04:10:00Z".to_owned();
     valid.enabled_modes = vec!["shadow-hunt".to_owned()];
     valid
@@ -273,16 +279,33 @@ fn corrupt_sweep_config_retains_last_good_mask_and_sets_warning() {
     assert!(state.warning.is_none());
     let good_mask = state.active_mask.clone().expect("good mask");
     assert_eq!(good_mask.active_cell_count(), 720);
+    assert_eq!(state.sampler, custom_sampler);
 
-    // Corrupt JSON retains last known good mask and sets warning.
+    // Corrupt JSON retains last known good mask AND sampler and sets warning.
     std::fs::write(&cfg_path, "{ not valid json").expect("write corrupt");
     state.reload(&space);
     assert!(state.warning.is_some());
     assert_eq!(state.active_mask.as_ref(), Some(&good_mask));
+    assert_eq!(state.sampler, custom_sampler);
     assert_eq!(
         state.config_updated_at.as_deref(),
         Some("2026-12-31T04:10:00Z")
     );
+
+    // Unsupported schemaVersion also warns & retains last known good mask and sampler.
+    let mut bad_schema = space.default_sweep_config(test_sampler());
+    bad_schema.schema_version = 2;
+    std::fs::write(&cfg_path, serde_json::to_string(&bad_schema).expect("json"))
+        .expect("write bad schema");
+    state.reload(&space);
+    assert!(
+        state
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("schemaVersion 2"))
+    );
+    assert_eq!(state.active_mask.as_ref(), Some(&good_mask));
+    assert_eq!(state.sampler, custom_sampler);
 
     // Forbidden-pair wipeout (`rotate-60` + `diva_selfie=true` only in patron-tour) also warns & retains.
     let mut wipeout = space.default_sweep_config(test_sampler());
@@ -295,13 +318,64 @@ fn corrupt_sweep_config_retains_last_good_mask_and_sets_warning() {
     state.reload(&space);
     assert!(state.warning.is_some());
     assert_eq!(state.active_mask.as_ref(), Some(&good_mask));
+    assert_eq!(state.sampler, custom_sampler);
 
-    // Removing the file cleanly resets to unmasked full space and clears warning.
+    // Removing the file cleanly resets to unmasked full space, CLI sampler, and clears warning.
     std::fs::remove_file(&cfg_path).expect("remove cfg");
     state.reload(&space);
     assert!(state.warning.is_none());
     assert!(state.active_mask.is_none());
+    assert_eq!(state.sampler, test_sampler());
     assert!(state.config_updated_at.is_none());
+}
+
+#[tokio::test]
+async fn batch0_anchors_honor_active_sweep_mask() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-batch0-masked-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave6.sqlite");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+
+    let mut only_shadow = space.default_sweep_config(MultiModeSamplerConfig {
+        screen_budget: 1,
+        promote_budget: 0,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.65,
+    });
+    only_shadow.updated_at = "2026-12-31T04:15:00Z".to_owned();
+    only_shadow.enabled_modes = vec!["shadow-hunt".to_owned()];
+    std::fs::write(
+        &cfg_path,
+        serde_json::to_string(&only_shadow).expect("json"),
+    )
+    .expect("write only_shadow");
+
+    let stop = AtomicBool::new(false);
+    let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+    args.threads = 4;
+    args.batches = 1;
+    args.screen_budget = 0;
+    args.promote_budget = 0;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.oracle_games = 2;
+    args.seed_anchors = true;
+    args.sweep_config = Some(cfg_path);
+
+    let st = run_bayes_explore(args, &stop)
+        .await
+        .expect("masked batch0")
+        .expect("status");
+    assert_eq!(st.enabled_modes, vec!["shadow-hunt".to_owned()]);
+    assert_eq!(st.active_grid_size, 3_600);
+    let by_mode: BTreeMap<&str, _> = st.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
+    assert!(by_mode["shadow-hunt"].screened >= 2);
+    assert_eq!(by_mode["usurpers-wake"].screened, 0);
+    assert_eq!(by_mode["the-other-you"].screened, 0);
+    assert_eq!(by_mode["patron-tour"].screened, 0);
 }
 
 #[tokio::test]
