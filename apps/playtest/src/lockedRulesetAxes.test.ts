@@ -2,9 +2,11 @@ import { createRuleset, RULESET_PRESETS } from '@lablife/engine';
 import { describe, expect, it } from 'vitest';
 import {
   applyLockedRulesetAxes,
+  applySanctuarySlot,
   EXPOSED_TUNABLE_RULESET_KEYS,
   isLockedRulesetKey,
   PLAYTEST_CANONICAL_RULESET,
+  resolveSanctuarySlot,
 } from './lockedRulesetAxes';
 
 describe('lockedRulesetAxes', () => {
@@ -64,5 +66,32 @@ describe('lockedRulesetAxes', () => {
     expect(lockedKit3.optionalPower).toBe(true);
     expect(lockedKit3.turnOrderMode).toBe('choice-per-turn');
     expect(lockedKit3.deckExhaustionMode).toBe('reshuffle-then-sudden-death');
+  });
+
+  it('switches sanctuary slot between deviance, know-how, luck, and none while keeping non-Sanctuary Know-How remove-only', () => {
+    expect(resolveSanctuarySlot(PLAYTEST_CANONICAL_RULESET)).toBe('deviance');
+
+    const withKnowHow = applySanctuarySlot(PLAYTEST_CANONICAL_RULESET, 'know-how');
+    expect(resolveSanctuarySlot(withKnowHow)).toBe('know-how');
+    expect(withKnowHow.devianceMode).toBe('swap-cards');
+    expect(withKnowHow.knowHowMode).toBe('sanctuary');
+    expect(withKnowHow.luckMode).toBe('draw3-keep3');
+
+    const withLuck = applySanctuarySlot(withKnowHow, 'luck');
+    expect(resolveSanctuarySlot(withLuck)).toBe('luck');
+    expect(withLuck.devianceMode).toBe('swap-cards');
+    expect(withLuck.knowHowMode).toBe('remove-only');
+    expect(withLuck.luckMode).toBe('sanctuary');
+
+    const withNone = applySanctuarySlot(withLuck, 'none');
+    expect(resolveSanctuarySlot(withNone)).toBe('none');
+    expect(withNone.devianceMode).toBe('swap-cards');
+    expect(withNone.knowHowMode).toBe('remove-only');
+    expect(withNone.luckMode).toBe('draw3-keep3');
+
+    const backToDeviance = applySanctuarySlot(withKnowHow, 'deviance');
+    expect(resolveSanctuarySlot(backToDeviance)).toBe('deviance');
+    expect(backToDeviance.devianceMode).toBe('sanctuary');
+    expect(backToDeviance.knowHowMode).toBe('remove-only');
   });
 });

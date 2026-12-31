@@ -161,6 +161,38 @@ describe('playtest URL search schemas & helpers', () => {
       optionalPower: true,
       turnOrderMode: 'choice-per-turn',
     });
+
+    // Clamped basePreset prevents phantom diffs and leaked locked params across kit round-trips
+    for (const kit of [undefined, 'kit1', 'kit2', 'kit3'] as const) {
+      const resolved = resolveRulesetFromSearch(v.parse(playSearchSchema, { kit }));
+      expect(resolved.ruleset).toEqual(resolved.basePreset);
+      const reserialized = serializePlaySearch({
+        seed: 'rt-seed',
+        ruleset: resolved.ruleset,
+        basePreset: resolved.basePreset,
+        players,
+        targetPoints: 20,
+      });
+      expect(reserialized.pu).toBeUndefined();
+      expect(reserialized.to).toBeUndefined();
+      expect(reserialized.hz).toBeUndefined();
+      expect(reserialized.de).toBeUndefined();
+      expect(reserialized.kh).toBeUndefined();
+      expect(reserialized.rx).toBeUndefined();
+    }
+
+    // `ss=know-how&kh=remove-and-draw` keeps Know-How as Sanctuary while clamping rx=optionalPower:false
+    const khSanctuary = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'kh-sanc-rt',
+        ss: 'know-how',
+        kh: 'remove-and-draw',
+        rx: 'optionalPower:false',
+      }),
+    );
+    expect(khSanctuary.ruleset.knowHowMode).toBe('sanctuary');
+    expect(khSanctuary.ruleset.optionalPower).toBe(true);
+    expect(khSanctuary.coherenceValidation.ok).toBe(true);
   });
 
   test('flags gated-off online variations explicitly when decoded from a shared URL', () => {
@@ -283,6 +315,15 @@ describe('playtest URL search schemas & helpers', () => {
     );
     expect(luckSanctuary.coherenceValidation.ok).toBe(false);
     expect(collectResolvedViolations(luckSanctuary)[0]?.key).toBe('sanctuaryMode');
+
+    const luckAndKnowHowSanctuary = resolveRulesetFromSearch(
+      v.parse(playSearchSchema, {
+        seed: 'bad-url-luck-kh',
+        rx: 'luckMode:sanctuary,knowHowMode:sanctuary',
+      }),
+    );
+    expect(luckAndKnowHowSanctuary.coherenceValidation.ok).toBe(false);
+    expect(collectResolvedViolations(luckAndKnowHowSanctuary)[0]?.key).toBe('sanctuaryMode');
 
     const badCreativity = resolveRulesetFromSearch(
       v.parse(playSearchSchema, { seed: 'bad-url-2', cr: 'board-or-market' }),

@@ -15,7 +15,12 @@ import {
 } from '@lablife/engine';
 import { Lock, RotateCcw } from '@lucide/solid';
 import { createMemo, For, Show } from 'solid-js';
-import { EXPOSED_TUNABLE_RULESET_KEYS } from '../lockedRulesetAxes';
+import {
+  EXPOSED_TUNABLE_RULESET_KEYS,
+  resolveSanctuarySlot,
+  SANCTUARY_SLOT_OPTIONS,
+  type SanctuarySlot,
+} from '../lockedRulesetAxes';
 import styles from './SettingsPage.module.css';
 
 export type SettingsRulesetSectionProps = {
@@ -23,6 +28,7 @@ export type SettingsRulesetSectionProps = {
   readonly diffKeySet: ReadonlySet<TunableRulesetKey>;
   readonly onUpdateRuleKey: (key: TunableRulesetKey, value: unknown) => void;
   readonly onResetRuleKey: (key: TunableRulesetKey) => void;
+  readonly onSelectSanctuarySlot: (slot: SanctuarySlot) => void;
 };
 
 const renderVariationControl = (
@@ -175,7 +181,14 @@ const renderVariationControl = (
   );
 };
 
+const isSanctuarySlotValue = (value: string): value is SanctuarySlot =>
+  SANCTUARY_SLOT_OPTIONS.some((opt) => opt.value === value);
+
 export function SettingsRulesetSection(props: SettingsRulesetSectionProps) {
+  const currentSanctuarySlot = createMemo(() => resolveSanctuarySlot(props.ruleset));
+  const currentSanctuaryOption = createMemo(() =>
+    SANCTUARY_SLOT_OPTIONS.find((opt) => opt.value === currentSanctuarySlot()),
+  );
   const disabledSpecs = createMemo(() =>
     EXPOSED_TUNABLE_RULESET_KEYS.filter(
       (k) => !isVariationEnabledOnline(k, ONLINE_RULESET_POLICY),
@@ -215,6 +228,51 @@ export function SettingsRulesetSection(props: SettingsRulesetSectionProps) {
                 </div>
 
                 <div class={styles.ruleList}>
+                  <Show when={group.id === 'powers'}>
+                    <div
+                      class={`${styles.ruleRow}${currentSanctuarySlot() !== 'deviance' ? ` ${styles.isModified}` : ''}`}
+                    >
+                      <div class={styles.ruleInfo}>
+                        <div class={styles.ruleNameRow}>
+                          <strong>Sanctuary replaces</strong>
+                          <Show when={currentSanctuarySlot() !== 'deviance'}>
+                            <button
+                              type="button"
+                              class={styles.modifiedPill}
+                              title="Reset Sanctuary slot to Deviance"
+                              onClick={() => props.onSelectSanctuarySlot('deviance')}
+                            >
+                              <span>Modified</span>
+                              <RotateCcw size={11} />
+                            </button>
+                          </Show>
+                        </div>
+                        <p>
+                          Choose which power becomes the Sanctuary shield. Non-Sanctuary Know-How
+                          stays locked to remove-only.
+                        </p>
+                      </div>
+                      <div class={styles.ruleControl}>
+                        <div class={styles.selectControl}>
+                          <select
+                            aria-label="Sanctuary replaces"
+                            value={currentSanctuarySlot()}
+                            onChange={(e) => {
+                              const next = e.currentTarget.value;
+                              if (isSanctuarySlotValue(next)) props.onSelectSanctuarySlot(next);
+                            }}
+                          >
+                            <For each={SANCTUARY_SLOT_OPTIONS}>
+                              {(opt) => <option value={opt.value}>{opt.label}</option>}
+                            </For>
+                          </select>
+                          <Show when={currentSanctuaryOption()}>
+                            {(opt) => <span class={styles.optionDesc}>{opt().description}</span>}
+                          </Show>
+                        </div>
+                      </div>
+                    </div>
+                  </Show>
                   <For each={enabledSpecs()}>
                     {(spec) => {
                       const isModified = () => props.diffKeySet.has(spec.key);

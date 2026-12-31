@@ -226,7 +226,8 @@ const resolveRulesetPreset = (kitId?: string): RulesetConfig => {
   const resolvedId = Object.hasOwn(KIT_ALIAS_TO_PRESET_ID, kitId)
     ? KIT_ALIAS_TO_PRESET_ID[kitId]!
     : kitId;
-  return RULESET_PRESETS.find((r) => r.id === resolvedId) ?? DEFAULT_RULESET;
+  const preset = RULESET_PRESETS.find((r) => r.id === resolvedId);
+  return preset ? applyLockedRulesetAxes(preset) : DEFAULT_RULESET;
 };
 
 export type ResolvedSearchRuleset = {

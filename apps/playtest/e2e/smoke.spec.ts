@@ -152,6 +152,16 @@ test('advanced settings page syncs engine variations, shows online policy gate, 
     ].map((lockedLabel) => expect(page.getByText(lockedLabel, { exact: true })).toHaveCount(0)),
   );
 
+  // Sanctuary replaces lets users switch Know-How <-> Luck <-> Deviance without exposing Know-How power
+  const sanctuarySelect = page.getByRole('combobox', { name: 'Sanctuary replaces' });
+  await expect(sanctuarySelect).toHaveValue('deviance');
+  await sanctuarySelect.selectOption('know-how');
+  await expect(sanctuarySelect).toHaveValue('know-how');
+  await sanctuarySelect.selectOption('luck');
+  await expect(sanctuarySelect).toHaveValue('luck');
+  await sanctuarySelect.selectOption('deviance');
+  await expect(sanctuarySelect).toHaveValue('deviance');
+
   // Toggle an enabled variation (Mid-stride play) -> Modified pill + change counter
   await page.getByRole('checkbox', { name: 'Mid-stride play' }).check();
   await expect(page.getByText('1 change from Canonical')).toBeVisible();
@@ -245,7 +255,7 @@ test('supports Wave-A/B deep-links: Open Market drafting and Mid-Stride Play wit
   });
 
   await page.goto(
-    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&to=move-first&pu=optional&mk=open-3&ms=on&gr=on&cr=board-or-market',
+    '/play?seed=wave-ab-smoke&players=2&ai=easy&speed=fast&mk=open-3&ms=on&gr=on&cr=board-or-market',
   );
   await expect(page.getByText('Choose your Goal')).toBeVisible();
 

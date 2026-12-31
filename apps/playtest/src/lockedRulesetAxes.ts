@@ -54,3 +54,81 @@ export const applyLockedRulesetAxes = (ruleset: RulesetConfig): RulesetConfig =>
  */
 export const PLAYTEST_CANONICAL_RULESET: RulesetConfig =
   applyLockedRulesetAxes(CANONICAL_ONLINE_RULESET);
+
+export type SanctuarySlot = 'deviance' | 'know-how' | 'luck' | 'none';
+
+export const SANCTUARY_SLOT_OPTIONS: readonly {
+  readonly value: SanctuarySlot;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  {
+    value: 'deviance',
+    label: 'Deviance',
+    description: 'Deviance becomes Sanctuary shield (canonical).',
+  },
+  {
+    value: 'know-how',
+    label: 'Know-How',
+    description: 'Know-How becomes Sanctuary shield; Deviance keeps card-swapping.',
+  },
+  {
+    value: 'luck',
+    label: 'Luck',
+    description: 'Luck becomes Sanctuary shield; Know-How stays remove-only.',
+  },
+  {
+    value: 'none',
+    label: 'None',
+    description: 'No power is replaced by Sanctuary; Know-How stays remove-only.',
+  },
+];
+
+export const resolveSanctuarySlot = (ruleset: RulesetConfig): SanctuarySlot => {
+  if (ruleset.knowHowMode === 'sanctuary') return 'know-how';
+  if (ruleset.luckMode === 'sanctuary') return 'luck';
+  if (ruleset.devianceMode === 'sanctuary') return 'deviance';
+  return 'none';
+};
+
+/**
+ * Switches which power occupies the active `sanctuary_slot` while keeping
+ * non-Sanctuary Know-How strictly locked to `'remove-only'`.
+ */
+export const applySanctuarySlot = (ruleset: RulesetConfig, slot: SanctuarySlot): RulesetConfig => {
+  const nonSanctuaryLuck = ruleset.luckMode === 'sanctuary' ? 'draw3-keep3' : ruleset.luckMode;
+  switch (slot) {
+    case 'deviance':
+      return applyLockedRulesetAxes({
+        ...ruleset,
+        devianceMode: 'sanctuary',
+        knowHowMode: 'remove-only',
+        luckMode: nonSanctuaryLuck,
+      });
+    case 'know-how':
+      return applyLockedRulesetAxes({
+        ...ruleset,
+        devianceMode: 'swap-cards',
+        knowHowMode: 'sanctuary',
+        luckMode: nonSanctuaryLuck,
+      });
+    case 'luck':
+      return applyLockedRulesetAxes({
+        ...ruleset,
+        devianceMode: 'swap-cards',
+        knowHowMode: 'remove-only',
+        luckMode: 'sanctuary',
+      });
+    case 'none':
+      return applyLockedRulesetAxes({
+        ...ruleset,
+        devianceMode: 'swap-cards',
+        knowHowMode: 'remove-only',
+        luckMode: nonSanctuaryLuck,
+      });
+    default: {
+      const exhaustive: never = slot;
+      return exhaustive;
+    }
+  }
+};

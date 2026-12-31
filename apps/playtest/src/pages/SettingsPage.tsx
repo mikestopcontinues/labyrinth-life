@@ -22,9 +22,11 @@ import { isSoloPresetId } from '../controllers/soloAdapters';
 import { buildSoloSearchParams } from '../controllers/soloPowerHelpers';
 import {
   applyLockedRulesetAxes,
+  applySanctuarySlot,
   EXPOSED_TUNABLE_RULESET_KEYS,
   isLockedRulesetKey,
   PLAYTEST_CANONICAL_RULESET,
+  type SanctuarySlot,
 } from '../lockedRulesetAxes';
 import { resolveCoherentRulePatch } from '../playHelpers';
 import { paths } from '../router';
@@ -193,6 +195,10 @@ function SettingsPage() {
 
   const resetRuleKey = (key: TunableRulesetKey) => {
     updateRuleKey(key, getEffectiveRulesetValue(PLAYTEST_CANONICAL_RULESET, key));
+  };
+
+  const selectSanctuarySlot = (slot: SanctuarySlot) => {
+    setRuleset(applySanctuarySlot(ruleset(), slot));
   };
 
   const applyPreset = (preset: RulesetConfig) => {
@@ -480,6 +486,7 @@ function SettingsPage() {
           diffKeySet={diffKeySet()}
           onUpdateRuleKey={updateRuleKey}
           onResetRuleKey={resetRuleKey}
+          onSelectSanctuarySlot={selectSanctuarySlot}
         />
       </main>
 

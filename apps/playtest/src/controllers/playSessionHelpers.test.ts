@@ -147,6 +147,14 @@ describe('playSessionHelpers', () => {
     );
     expect(formatActiveRulesSummary(kit2, kit2)).toBe(kit2.name);
 
+    // Loading kit1/kit2/kit3 via resolvePlaySessionConfig must never produce phantom custom diffs
+    for (const kit of ['kit1', 'kit2', 'kit3'] as const) {
+      const resolvedKit = resolvePlaySessionConfig({ kit }, `seed-${kit}`);
+      expect(resolvedKit.ruleset).toEqual(resolvedKit.basePreset);
+      const summary = formatActiveRulesSummary(resolvedKit.ruleset, resolvedKit.basePreset);
+      expect(summary).not.toMatch(/custom$/);
+    }
+
     const customized = createRuleset({
       ...kit2,
       midStridePlay: true,
