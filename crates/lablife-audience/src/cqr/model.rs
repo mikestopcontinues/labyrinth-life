@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Projection schema version folded into [`BggCqrModelV3::fingerprint`] so persisted CQR
 /// caches invalidate cleanly whenever feature projection math changes.
-pub const PROJECTION_VERSION: &str = "proj-v6-luck-neutral";
+pub const PROJECTION_VERSION: &str = "proj-v7-metrics-recal";
 
 const PROBIT_05: f64 = -1.644_853_6;
 const PROBIT_10: f64 = -1.281_551_6;

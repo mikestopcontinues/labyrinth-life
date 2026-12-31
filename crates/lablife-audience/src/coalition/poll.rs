@@ -1,5 +1,5 @@
 use super::{BggPlayerCountPollRow, PlayerCountTelemetrySlice, round4};
-use lablife_core::{CommandMode, RulesetConfig, TurnOrderMode};
+use lablife_core::{CommandMode, LuckMode, RulesetConfig, TurnOrderMode};
 
 /// Projects the BGG community 2P–5P player-count poll (`best` / `recommended` / `not_recommended`)
 /// from per-player-count game duration, turn wait time, skill lift, and sudden-death telemetry.
@@ -8,7 +8,12 @@ pub fn predict_bgg_player_count_poll(
     slices: &[PlayerCountTelemetrySlice],
 ) -> Vec<BggPlayerCountPollRow> {
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 };
+    let base_sec_per_turn = if is_choice_turn { 31.0 } else { 26.0 }
+        - if ruleset.luck_mode == LuckMode::Sanctuary {
+            1.2 * 0.72
+        } else {
+            0.0
+        };
 
     (2usize..=5usize)
         .map(|p_count| {

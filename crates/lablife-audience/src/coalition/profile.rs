@@ -262,7 +262,12 @@ pub fn translate_telemetry_to_design_profile(
     let dead_turn_excess = (0.55 - mean_scoring_rate).clamp(0.0, 0.35);
 
     let is_choice_turn = ruleset.turn_order_mode == TurnOrderMode::ChoicePerTurn;
-    let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 };
+    let seconds_per_turn = if is_choice_turn { 43.0 } else { 36.0 }
+        - if ruleset.luck_mode == LuckMode::Sanctuary {
+            1.2
+        } else {
+            0.0
+        };
     let mut w_turns_sum = 0.0;
     let mut w_sum = 0.0;
     for s in slice_ref {
@@ -329,13 +334,6 @@ pub fn translate_telemetry_to_design_profile(
         - 0.42 * diag.low_stakes_flatness_penalty)
         .clamp(0.45, 0.96);
 
-    let full_ricochet_blind_void_penalty = if ruleset.hazard_move_mode == HazardMoveMode::Ricochet
-        && (ruleset.void_points < 0 || ruleset.void_behavior != VoidBehavior::KeepGoal)
-    {
-        -0.018
-    } else {
-        0.0
-    };
     let zero_point_wall_bounce_softness = if matches!(
         ruleset.hazard_move_mode,
         HazardMoveMode::RicochetWallsStopVoid | HazardMoveMode::Ricochet
@@ -367,7 +365,6 @@ pub fn translate_telemetry_to_design_profile(
         + if ruleset.optional_power { 0.02 } else { 0.0 }
         + fresh_hex_agency_bonus
         + goal_swap_agency_bonus
-        + full_ricochet_blind_void_penalty
         + zero_point_wall_bounce_softness
         - 0.18 * dead_turn_excess
         - 0.35 * mean_sd
@@ -475,13 +472,6 @@ pub fn translate_telemetry_to_design_profile(
     let peaceful_cozy_signal =
         round4((0.08 + 1.55 * diag.low_stakes_flatness_penalty).clamp(0.08, 0.72));
 
-    let full_ricochet_chaos_tax = if ruleset.hazard_move_mode == HazardMoveMode::Ricochet
-        && (ruleset.void_points < 0 || ruleset.void_behavior != VoidBehavior::KeepGoal)
-    {
-        0.022
-    } else {
-        0.0
-    };
     let command_chaos_tax = if is_disabled(Power::Command) {
         0.0
     } else if ruleset.command_mode == CommandMode::HijackScore {
@@ -510,18 +500,11 @@ pub fn translate_telemetry_to_design_profile(
         + 0.32 * mean_sd
         + 0.22 * diag.prospect_loss_aversion_penalty
         + 0.32 * diag.exploit_gameyness_penalty
-        + if has_sanctuary { 0.0 } else { 0.02 }
+        + if has_sanctuary { 0.0 } else { 0.012 }
         + command_chaos_tax
         + top_deck_chaos_tax
-        + goal_swap_chaos_delta
-        + full_ricochet_chaos_tax)
+        + goal_swap_chaos_delta)
         .clamp(0.03, 0.85);
-    let luck_combo_bonus = if ruleset.luck_mode == LuckMode::TopDeckPower {
-        0.03
-    } else {
-        0.0
-    };
-
     GameDesignProfile {
         id: permutation_id.to_owned(),
         name: label.to_owned(),
@@ -531,9 +514,7 @@ pub fn translate_telemetry_to_design_profile(
         true_sweet_spot_max_players: sweet_max,
         brisk_pacing: round4(brisk_pacing),
         living_spatial_map: round4(playmat_spatial_score),
-        multi_use_card_combo: round4(
-            (0.72 + 0.012 * active_power_count + luck_combo_bonus).clamp(0.4, 0.95),
-        ),
+        multi_use_card_combo: round4((0.72 + 0.012 * active_power_count).clamp(0.4, 0.95)),
         direct_conflict_teeth: round4(direct_conflict_teeth),
         peaceful_cozy_signal,
         agency_control: round4(agency_control),

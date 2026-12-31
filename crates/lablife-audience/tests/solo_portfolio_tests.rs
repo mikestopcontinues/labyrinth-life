@@ -37,7 +37,7 @@ fn solo_eval_profile_matches_labd_audience_mapping_bit_for_bit() {
         agency_score: ((0.55_f64 * 94.8 + 0.45 * 84.9) / 100.0).clamp(0.0, 1.0),
         spatial_puzzle_depth: 0.79,
         upkeep_friction: upkeep,
-        narrative_hook: 0.80,
+        narrative_hook: 0.76,
         beat_your_own_score_only: false,
     };
     let expected_aud = evaluate_solo_mode_bgg(&expected_profile);

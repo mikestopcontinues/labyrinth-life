@@ -206,7 +206,6 @@ pub(super) struct AxisProjections<'a> {
     pub wave: WaveCqrDeltas,
     pub has_sanctuary: bool,
     pub know_how_mode: &'a str,
-    pub hm_blind_void: f64,
     pub hm_soft_wall: f64,
     pub hm_legib_tax: f64,
     pub hm_teach: f64,
@@ -280,25 +279,12 @@ impl<'a> AxisProjections<'a> {
         let has_sanctuary = axes.sanctuary_slot != "none";
         let know_how_mode =
             resolve_effective_know_how(&axes.sanctuary_slot, &axes.know_how_override)?;
-        let (hm_blind_void, hm_soft_wall, hm_legib_tax, hm_teach) = match axes.hazard_move.as_str()
-        {
-            "stop" => (0.0, 0.0, 0.0, 0.0),
-            "ricochet" => (
-                if neg_void > 0 || axes.void_rule != "auto-replace" {
-                    -0.018
-                } else {
-                    -0.01
-                },
-                if neg_dead_end == 0 { -0.025 } else { 0.0 },
-                0.008,
-                0.14,
-            ),
-            "ricochet-walls-stop-void" => (
-                0.0,
-                if neg_dead_end == 0 { -0.025 } else { 0.0 },
-                0.014,
-                0.22,
-            ),
+        let (hm_soft_wall, hm_legib_tax, hm_teach) = match axes.hazard_move.as_str() {
+            "stop" => (0.0, 0.0, 0.0),
+            "ricochet" => (if neg_dead_end == 0 { -0.025 } else { 0.0 }, 0.008, 0.14),
+            "ricochet-walls-stop-void" => {
+                (if neg_dead_end == 0 { -0.025 } else { 0.0 }, 0.014, 0.22)
+            }
             other => return Err(invalid_axis("hazard_move", other)),
         };
 
@@ -339,7 +325,6 @@ impl<'a> AxisProjections<'a> {
             wave,
             has_sanctuary,
             know_how_mode,
-            hm_blind_void,
             hm_soft_wall,
             hm_legib_tax,
             hm_teach,

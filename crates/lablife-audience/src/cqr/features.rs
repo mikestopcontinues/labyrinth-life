@@ -220,8 +220,7 @@ fn compute_latent_and_exec(
             0.0
         }
         + match axes.sanctuary_slot.as_str() {
-            "know-how" => 0.18,
-            "deviance" | "luck" => 0.14,
+            "know-how" | "deviance" | "luck" => 0.14,
             _ => 0.0,
         }
         + p.cmd_teach
@@ -275,7 +274,6 @@ fn compute_latent_and_exec(
             + p.fresh_agency
             + p.swap_agency
             + p.wave.agency
-            + p.hm_blind_void
             + p.hm_soft_wall
             - 0.18 * pacing.dead_turn_excess
             - 0.35 * mean_sd
@@ -325,7 +323,7 @@ fn compute_latent_and_exec(
             + 0.32 * mean_sd
             + 0.22 * derived_loss_penalty
             + 0.32 * scaled_exploit_penalty
-            + if p.has_sanctuary { 0.0 } else { 0.025 }
+            + if p.has_sanctuary { 0.0 } else { 0.012 }
             + p.cmd_active_chaos
             + p.luck_chaos
             + p.deck_chaos
@@ -414,15 +412,12 @@ fn compute_latent_and_exec(
     let exec = ExecutionDiagnostics {
         ap_turn_drag_incidence: stall_ap_lockout_risk,
         arbitrary_chaos_incidence: round4(
-            (arbitrary_chaos_risk
-                + 0.12 * excess_live_void_ratio
-                + if p.hm_blind_void < 0.0 { 0.035 } else { 0.0 })
-            .clamp(0.0, 1.0),
+            (arbitrary_chaos_risk + 0.12 * excess_live_void_ratio).clamp(0.0, 1.0),
         ),
         rule_clutter_incidence,
         flat_toothless_incidence,
         mean_take_that_incidence: round4(
-            (direct_conflict_teeth * if p.has_sanctuary { 0.42 } else { 0.78 }).clamp(0.0, 1.0),
+            (direct_conflict_teeth * if p.has_sanctuary { 0.42 } else { 0.48 }).clamp(0.0, 1.0),
         ),
         tactical_combo_crispness_centered,
         craft_loop_coupling_alpha,

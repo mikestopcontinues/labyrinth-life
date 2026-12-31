@@ -58,12 +58,13 @@ pub struct SoloEvalAudienceBundle {
 
 fn archetype_narrative_hook(archetype: &str) -> f64 {
     match archetype {
-        "shadow-hunt" => 0.80,
-        "usurpers-wake" => 0.78,
-        "the-other-you" => 0.76,
-        "patron-tour" | "the-ferryman" => 0.72,
-        "no-honor-among-thieves" => 0.74,
-        "devils-arithmetic" => 0.70,
+        "shadow-hunt"
+        | "usurpers-wake"
+        | "the-other-you"
+        | "patron-tour"
+        | "the-ferryman"
+        | "no-honor-among-thieves"
+        | "devils-arithmetic" => 0.76,
         _ => 0.65,
     }
 }

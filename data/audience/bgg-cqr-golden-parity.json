@@ -39,21 +39,21 @@
       },
       "caseId": "measured-01",
       "expected": {
-        "bggNorm100": 91.64,
+        "bggNorm100": 91.66,
         "cqr80": [
-          7.029,
-          7.927
+          7.031,
+          7.928
         ],
         "cqr90": [
-          6.819,
-          8.042
+          6.82,
+          8.044
         ],
-        "cqrBgg": 7.582,
-        "cqrCatalogBgg": 7.595,
-        "cqrExecDelta": -0.013,
-        "cqrMedianBgg": 7.562,
-        "probBgg750": 0.5591,
-        "probBgg785": 0.1559
+        "cqrBgg": 7.583,
+        "cqrCatalogBgg": 7.594,
+        "cqrExecDelta": -0.011,
+        "cqrMedianBgg": 7.563,
+        "probBgg750": 0.5602,
+        "probBgg785": 0.1571
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -81,14 +81,14 @@
         ],
         "arrival6": [
           0.1504,
-          0.1613,
-          0.1856,
+          0.1614,
+          0.1857,
           0.0429,
-          0.1969,
-          0.2628
+          0.1967,
+          0.2629
         ],
         "dense76": [
-          0.3970909090909093,
+          0.3912727272727273,
           -0.5555555555555556,
           -0.2972515234679316,
           0.9412,
@@ -116,8 +116,8 @@
           0.8630804000000001,
           0.243528,
           0.0584,
-          0.1576811900826448,
-          0.018400000000000194,
+          0.15309434710743805,
+          0.015200000000000102,
           0.0,
           0.1444,
           0.7088064000000001,
@@ -126,7 +126,7 @@
           1.2,
           0.625,
           0.25,
-          0.24818181818181834,
+          0.24454545454545457,
           0.45625,
           0.5,
           0.0,
@@ -165,8 +165,8 @@
           0.0,
           0.0
         ],
-        "gbdtResidualMean": 0.0864,
-        "ridgePred": 7.5237
+        "gbdtResidualMean": 0.0867,
+        "ridgePred": 7.5229
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|stop|draw2-keep3|know-how|self-or-perim|hijack3|||5|optional|once-per-turn|draw2-pick1|opt"
@@ -210,21 +210,21 @@
       },
       "caseId": "measured-02",
       "expected": {
-        "bggNorm100": 90.27,
+        "bggNorm100": 90.29,
         "cqr80": [
-          6.962,
-          7.868
+          6.963,
+          7.869
         ],
         "cqr90": [
-          6.738,
-          7.989
+          6.739,
+          7.99
         ],
-        "cqrBgg": 7.513,
-        "cqrCatalogBgg": 7.567,
-        "cqrExecDelta": -0.054,
-        "cqrMedianBgg": 7.502,
-        "probBgg750": 0.502,
-        "probBgg785": 0.1114
+        "cqrBgg": 7.514,
+        "cqrCatalogBgg": 7.566,
+        "cqrExecDelta": -0.052,
+        "cqrMedianBgg": 7.503,
+        "probBgg750": 0.5028,
+        "probBgg785": 0.1122
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -251,15 +251,15 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1516,
-          0.1603,
-          0.1836,
+          0.1515,
+          0.1604,
+          0.1837,
           0.044,
-          0.1992,
-          0.2613
+          0.1989,
+          0.2614
         ],
         "dense76": [
-          0.40890909090909106,
+          0.40309090909090906,
           -0.5,
           -0.25951119548508456,
           0.9265,
@@ -287,8 +287,8 @@
           0.8312558,
           0.24520699999999998,
           0.0584,
-          0.16720664462809928,
-          0.024900000000000144,
+          0.1624822809917355,
+          0.021700000000000053,
           0.0,
           0.1444,
           0.6546336,
@@ -297,7 +297,7 @@
           1.2,
           0.625,
           0.25,
-          0.2555681818181819,
+          0.25193181818181815,
           0.45625,
           0.5,
           0.0,
@@ -337,7 +337,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0846,
-        "ridgePred": 7.4977
+        "ridgePred": 7.4969
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|ricochet-walls-stop-void|draw2-keep3|know-how|self-and-perim|hijack3|||5|optional|off|blind-top|opt"
@@ -381,21 +381,21 @@
       },
       "caseId": "measured-03",
       "expected": {
-        "bggNorm100": 89.67,
+        "bggNorm100": 90.22,
         "cqr80": [
-          6.944,
-          7.842
+          6.97,
+          7.87
         ],
         "cqr90": [
-          6.715,
-          7.962
+          6.748,
+          7.996
         ],
-        "cqrBgg": 7.483,
-        "cqrCatalogBgg": 7.56,
-        "cqrExecDelta": -0.077,
-        "cqrMedianBgg": 7.476,
-        "probBgg750": 0.4661,
-        "probBgg785": 0.0958
+        "cqrBgg": 7.511,
+        "cqrCatalogBgg": 7.566,
+        "cqrExecDelta": -0.055,
+        "cqrMedianBgg": 7.501,
+        "probBgg750": 0.5014,
+        "probBgg785": 0.1126
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -422,15 +422,15 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1517,
-          0.1611,
-          0.1833,
-          0.0441,
-          0.1985,
-          0.2614
+          0.1513,
+          0.1614,
+          0.1842,
+          0.0438,
+          0.1977,
+          0.2617
         ],
         "dense76": [
-          0.40799999999999986,
+          0.40218181818181786,
           -0.5,
           -0.25951119548508456,
           0.9265,
@@ -442,33 +442,33 @@
           0.912,
           0.73,
           0.08,
-          0.7124,
-          0.7348,
+          0.7304,
+          0.7398,
           0.1086,
           0.1087,
-          0.8402,
+          0.8424,
           0.902,
-          0.8201,
+          0.8213,
           0.0,
           0.0,
           0.94,
-          0.8121406807999998,
-          0.7927119403999999,
-          0.63503336,
+          0.8204841216,
+          0.7999330592,
+          0.65107856,
           0.8257894499999999,
           0.24819999999999998,
           0.0584,
-          0.1664639999999999,
-          0.024399999999999977,
+          0.1617502148760328,
+          0.021199999999999886,
           0.0,
           0.1444,
-          0.6497088000000001,
+          0.6661248000000001,
           0.0,
           0.85,
           1.2,
           0.625,
           0.25,
-          0.2549999999999999,
+          0.2513636363636362,
           0.45625,
           0.5,
           0.0,
@@ -507,8 +507,8 @@
           0.0,
           0.0
         ],
-        "gbdtResidualMean": 0.0834,
-        "ridgePred": 7.4919
+        "gbdtResidualMean": 0.0836,
+        "ridgePred": 7.497
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|ricochet|draw3-keep3|know-how|perim-only|hijack3|||5|optional|once-per-turn|blind-top|opt"
@@ -552,21 +552,21 @@
       },
       "caseId": "measured-04",
       "expected": {
-        "bggNorm100": 90.2,
+        "bggNorm100": 90.22,
         "cqr80": [
-          6.977,
-          7.875
+          6.978,
+          7.876
         ],
         "cqr90": [
-          6.754,
-          8.002
+          6.755,
+          8.003
         ],
-        "cqrBgg": 7.51,
-        "cqrCatalogBgg": 7.555,
-        "cqrExecDelta": -0.045,
-        "cqrMedianBgg": 7.506,
-        "probBgg750": 0.5057,
-        "probBgg785": 0.1159
+        "cqrBgg": 7.511,
+        "cqrCatalogBgg": 7.554,
+        "cqrExecDelta": -0.043,
+        "cqrMedianBgg": 7.507,
+        "probBgg750": 0.5066,
+        "probBgg785": 0.1168
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -595,13 +595,13 @@
         "arrival6": [
           0.1523,
           0.1609,
-          0.1843,
+          0.1844,
           0.0445,
-          0.1972,
-          0.2608
+          0.1969,
+          0.2609
         ],
         "dense76": [
-          0.3825454545454548,
+          0.3767272727272728,
           -0.5,
           -0.25951119548508456,
           0.9265,
@@ -629,8 +629,8 @@
           0.8377413,
           0.24922200000000003,
           0.0584,
-          0.14634102479338862,
-          0.010400000000000187,
+          0.14192343801652899,
+          0.007200000000000095,
           0.0,
           0.1444,
           0.6469728,
@@ -639,7 +639,7 @@
           1.2,
           0.625,
           0.25,
-          0.23909090909090924,
+          0.2354545454545455,
           0.45625,
           0.5,
           0.0,
@@ -679,7 +679,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0838,
-        "ridgePred": 7.4863
+        "ridgePred": 7.4855
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|stop|top-deck-power|know-how|perim-only|hijack3|||5|optional|off|blind-top|opt"
@@ -723,21 +723,21 @@
       },
       "caseId": "measured-05",
       "expected": {
-        "bggNorm100": 90.08,
+        "bggNorm100": 90.09,
         "cqr80": [
-          6.948,
-          7.814
+          6.949,
+          7.815
         ],
         "cqr90": [
-          6.731,
-          7.912
+          6.732,
+          7.913
         ],
-        "cqrBgg": 7.504,
-        "cqrCatalogBgg": 7.556,
-        "cqrExecDelta": -0.052,
-        "cqrMedianBgg": 7.489,
-        "probBgg750": 0.4832,
-        "probBgg785": 0.0784
+        "cqrBgg": 7.505,
+        "cqrCatalogBgg": 7.555,
+        "cqrExecDelta": -0.05,
+        "cqrMedianBgg": 7.49,
+        "probBgg750": 0.4846,
+        "probBgg785": 0.079
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -765,14 +765,14 @@
         ],
         "arrival6": [
           0.1534,
-          0.1605,
-          0.1811,
+          0.1606,
+          0.1812,
           0.0449,
-          0.1999,
-          0.2602
+          0.1996,
+          0.2604
         ],
         "dense76": [
-          0.44254545454545463,
+          0.43672727272727263,
           -0.5,
           -0.25951119548508456,
           0.9265,
@@ -800,8 +800,8 @@
           0.82375115,
           0.213655,
           0.052000000000000005,
-          0.19584647933884305,
-          0.043400000000000105,
+          0.19073071074380157,
+          0.040200000000000014,
           0.0,
           0.09000000000000002,
           0.6618384,
@@ -810,7 +810,7 @@
           1.2,
           0.625,
           0.25,
-          0.27659090909090916,
+          0.2729545454545454,
           0.40625,
           0.5,
           0.0,
@@ -850,7 +850,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0853,
-        "ridgePred": 7.4859
+        "ridgePred": 7.485
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|stop|replace-hand|know-how|perim-only|pos3|||5|mandatory|exclude-turn-start|draw2-pick1|opt"
@@ -1067,21 +1067,21 @@
       },
       "caseId": "measured-07",
       "expected": {
-        "bggNorm100": 89.48,
+        "bggNorm100": 89.5,
         "cqr80": [
-          6.933,
-          7.829
+          6.935,
+          7.83
         ],
         "cqr90": [
-          6.693,
-          7.94
+          6.694,
+          7.942
         ],
-        "cqrBgg": 7.474,
-        "cqrCatalogBgg": 7.553,
-        "cqrExecDelta": -0.079,
-        "cqrMedianBgg": 7.441,
-        "probBgg750": 0.4228,
-        "probBgg785": 0.0884
+        "cqrBgg": 7.475,
+        "cqrCatalogBgg": 7.552,
+        "cqrExecDelta": -0.077,
+        "cqrMedianBgg": 7.442,
+        "probBgg750": 0.424,
+        "probBgg785": 0.089
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -1110,13 +1110,13 @@
         "arrival6": [
           0.147,
           0.1589,
-          0.1827,
+          0.1828,
           0.0419,
-          0.2021,
-          0.2674
+          0.2018,
+          0.2676
         ],
         "dense76": [
-          0.4063636363636368,
+          0.4005454545454548,
           -0.5555555555555556,
           -0.2972515234679316,
           0.9412,
@@ -1144,8 +1144,8 @@
           0.81620864,
           0.27458200000000005,
           0.0616,
-          0.16513140495867806,
-          0.0235000000000003,
+          0.160436661157025,
+          0.020300000000000207,
           0.0,
           0.17640000000000003,
           0.6778896,
@@ -1154,7 +1154,7 @@
           1.2,
           0.625,
           0.25,
-          0.253977272727273,
+          0.2503409090909093,
           0.48125,
           0.5,
           0.0,
@@ -1194,7 +1194,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0785,
-        "ridgePred": 7.4887
+        "ridgePred": 7.4878
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|stop|replace-hand|know-how|self-or-perim|canon3|||5|optional|off|crossroads3|opt"
@@ -1412,21 +1412,21 @@
       },
       "caseId": "measured-09",
       "expected": {
-        "bggNorm100": 88.45,
+        "bggNorm100": 89.6,
         "cqr80": [
-          6.859,
-          7.76
+          6.915,
+          7.814
         ],
         "cqr90": [
-          6.655,
-          7.879
+          6.713,
+          7.932
         ],
-        "cqrBgg": 7.422,
-        "cqrCatalogBgg": 7.52,
-        "cqrExecDelta": -0.097,
-        "cqrMedianBgg": 7.419,
-        "probBgg750": 0.3808,
-        "probBgg785": 0.0597
+        "cqrBgg": 7.48,
+        "cqrCatalogBgg": 7.526,
+        "cqrExecDelta": -0.046,
+        "cqrMedianBgg": 7.474,
+        "probBgg750": 0.461,
+        "probBgg785": 0.0819
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -1454,12 +1454,12 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1557,
+          0.1549,
           0.162,
-          0.1834,
-          0.0452,
-          0.1949,
-          0.2589
+          0.1836,
+          0.045,
+          0.1947,
+          0.2598
         ],
         "dense76": [
           0.34909090909090895,
@@ -1474,19 +1474,19 @@
           0.912,
           0.65,
           0.08,
-          0.7082,
-          0.7461,
-          0.0988,
+          0.7262,
+          0.7514,
+          0.0858,
           0.0992,
-          0.8423,
+          0.8455,
           0.902,
-          0.8213,
+          0.8231,
           0.0,
           0.0,
           0.94,
-          0.823963129,
-          0.803420299,
-          0.63822984,
+          0.8373358519999999,
+          0.8151521464,
+          0.66389204,
           0.8478329600000001,
           0.21001500000000003,
           0.052000000000000005,
@@ -1494,7 +1494,7 @@
           0.0,
           0.0,
           0.09000000000000002,
-          0.6458784000000001,
+          0.6622944,
           0.0,
           0.85,
           1.2,
@@ -1539,8 +1539,8 @@
           0.0,
           0.0
         ],
-        "gbdtResidualMean": 0.0825,
-        "ridgePred": 7.4519
+        "gbdtResidualMean": 0.0827,
+        "ridgePred": 7.4581
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|ricochet|replace-hand|none|none|pos3|remove-only||5|mandatory|once-per-turn|draw2-pick1|opt"
@@ -1585,21 +1585,21 @@
       },
       "caseId": "measured-10",
       "expected": {
-        "bggNorm100": 87.02,
+        "bggNorm100": 87.7,
         "cqr80": [
-          6.815,
-          7.706
+          6.854,
+          7.736
         ],
         "cqr90": [
-          6.569,
-          7.825
+          6.606,
+          7.853
         ],
-        "cqrBgg": 7.351,
+        "cqrBgg": 7.385,
         "cqrCatalogBgg": 7.509,
-        "cqrExecDelta": -0.158,
-        "cqrMedianBgg": 7.326,
-        "probBgg750": 0.2784,
-        "probBgg785": 0.0425
+        "cqrExecDelta": -0.124,
+        "cqrMedianBgg": 7.358,
+        "probBgg750": 0.315,
+        "probBgg785": 0.0509
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -1627,12 +1627,12 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1513,
-          0.1599,
-          0.1827,
-          0.0436,
-          0.1996,
-          0.2628
+          0.1509,
+          0.1597,
+          0.1821,
+          0.0437,
+          0.2,
+          0.2636
         ],
         "dense76": [
           0.371818181818182,
@@ -1648,18 +1648,18 @@
           0.73,
           0.08,
           0.6861,
-          0.726,
-          0.1323,
+          0.7263,
+          0.1193,
           0.1329,
-          0.8314,
+          0.8324,
           0.864,
-          0.8152,
+          0.8158,
           0.0,
           0.0,
           0.94,
-          0.7769233463999999,
-          0.7617848352,
-          0.5953289700000001,
+          0.7817984039999999,
+          0.7662075179999999,
+          0.60424827,
           0.80336815,
           0.24987900000000002,
           0.0584,
@@ -1713,7 +1713,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0783,
-        "ridgePred": 7.4446
+        "ridgePred": 7.4448
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|auto-replace|ricochet-walls-stop-void|draw2-keep3|none|none|hijack3|remove-and-draw||5|optional|off|blind-top|opt"
@@ -2277,20 +2277,20 @@
       },
       "caseId": "measured-14",
       "expected": {
-        "bggNorm100": 79.91,
+        "bggNorm100": 79.93,
         "cqr80": [
-          6.531,
-          7.318
+          6.533,
+          7.319
         ],
         "cqr90": [
-          6.285,
-          7.462
+          6.287,
+          7.463
         ],
-        "cqrBgg": 6.995,
+        "cqrBgg": 6.997,
         "cqrCatalogBgg": 7.323,
-        "cqrExecDelta": -0.328,
-        "cqrMedianBgg": 7.011,
-        "probBgg750": 0.0409,
+        "cqrExecDelta": -0.326,
+        "cqrMedianBgg": 7.012,
+        "probBgg750": 0.0412,
         "probBgg785": 0.0044
       },
       "intermediate": {
@@ -2323,10 +2323,10 @@
           0.1779,
           0.0539,
           0.2008,
-          0.2541
+          0.2542
         ],
         "dense76": [
-          0.07781818181818172,
+          0.07200000000000013,
           -0.6666666666666666,
           -0.37729423114146804,
           0.9706,
@@ -2354,7 +2354,7 @@
           0.79725084,
           0.1861126,
           0.15326920000000002,
-          0.0060556694214875875,
+          0.005184000000000019,
           0.0,
           0.0,
           0.05116644000000003,
@@ -2364,7 +2364,7 @@
           1.2,
           0.625,
           0.25,
-          0.048636363636363575,
+          0.04500000000000008,
           0.36012500000000003,
           0.5,
           0.0,
@@ -2404,7 +2404,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.052,
-        "ridgePred": 7.2807
+        "ridgePred": 7.2801
       },
       "isSurrogate": false,
       "key": "open|move-first|mismatch-only|auto-replace|stop|replace-hand|know-how|perim-inhab|pos5|||5|optional|exclude-turn-start|blind-top|opt"
@@ -2623,20 +2623,20 @@
       },
       "caseId": "measured-16",
       "expected": {
-        "bggNorm100": 65.41,
+        "bggNorm100": 66.02,
         "cqr80": [
-          5.887,
-          6.724
+          5.916,
+          6.753
         ],
         "cqr90": [
-          5.529,
-          6.882
+          5.56,
+          6.912
         ],
-        "cqrBgg": 6.271,
-        "cqrCatalogBgg": 6.912,
-        "cqrExecDelta": -0.641,
-        "cqrMedianBgg": 6.352,
-        "probBgg750": 0.0011,
+        "cqrBgg": 6.301,
+        "cqrCatalogBgg": 6.918,
+        "cqrExecDelta": -0.617,
+        "cqrMedianBgg": 6.381,
+        "probBgg750": 0.0014,
         "probBgg785": 0.0001
       },
       "intermediate": {
@@ -2665,11 +2665,11 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1565,
-          0.1703,
-          0.1612,
-          0.0581,
-          0.1887,
+          0.1561,
+          0.1705,
+          0.1619,
+          0.0579,
+          0.1883,
           0.2652
         ],
         "dense76": [
@@ -2685,19 +2685,19 @@
           0.912,
           0.59,
           0.08,
-          0.4566,
-          0.5456,
+          0.4746,
+          0.5499,
           0.318,
           0.7861,
-          0.7164,
+          0.7186,
           0.86,
-          0.7514,
+          0.7526,
           0.0,
           0.0,
           0.94,
-          0.3101567831999999,
-          0.32530961319999985,
-          0.3114012,
+          0.31632197119999994,
+          0.3312884992,
+          0.3236772,
           0.16953713999999998,
           0.28791999999999995,
           0.0472,
@@ -2705,7 +2705,7 @@
           0.0,
           0.0,
           0.0576,
-          0.41641920000000004,
+          0.43283520000000003,
           0.0,
           0.85,
           1.2,
@@ -2751,7 +2751,7 @@
           0.0
         ],
         "gbdtResidualMean": -0.0661,
-        "ridgePred": 6.966
+        "ridgePred": 6.9718
       },
       "isSurrogate": false,
       "key": "open|move-first|all-three|optional-swap|ricochet|top-deck-power|deviance|self-only|pos5|remove-only|no-reshuffle-sd|5|mandatory|off|crossroads3|opt"
@@ -2795,21 +2795,21 @@
       },
       "caseId": "synth-open-draw2pick1-once-per-turn",
       "expected": {
-        "bggNorm100": 91.49,
+        "bggNorm100": 91.52,
         "cqr80": [
-          7.014,
-          7.923
+          7.015,
+          7.925
         ],
         "cqr90": [
-          6.78,
-          8.039
+          6.782,
+          8.041
         ],
-        "cqrBgg": 7.575,
-        "cqrCatalogBgg": 7.611,
-        "cqrExecDelta": -0.036,
-        "cqrMedianBgg": 7.543,
-        "probBgg750": 0.5414,
-        "probBgg785": 0.1504
+        "cqrBgg": 7.576,
+        "cqrCatalogBgg": 7.61,
+        "cqrExecDelta": -0.034,
+        "cqrMedianBgg": 7.544,
+        "probBgg750": 0.5423,
+        "probBgg785": 0.1514
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -2838,13 +2838,13 @@
         "arrival6": [
           0.149,
           0.1597,
-          0.1853,
+          0.1854,
           0.0405,
-          0.2008,
-          0.2648
+          0.2005,
+          0.2649
         ],
         "dense76": [
-          0.41181818181818164,
+          0.40599999999999964,
           -0.7222222222222222,
           -0.419853845560264,
           0.9831,
@@ -2872,8 +2872,8 @@
           0.89491593,
           0.256333,
           0.0616,
-          0.1695942148760329,
-          0.026499999999999968,
+          0.1648359999999997,
+          0.023299999999999876,
           0.0,
           0.17640000000000003,
           0.715464,
@@ -2882,7 +2882,7 @@
           1.2,
           0.625,
           0.25,
-          0.2573863636363635,
+          0.25374999999999975,
           0.48125,
           0.5,
           0.0,
@@ -2922,7 +2922,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0892,
-        "ridgePred": 7.5378
+        "ridgePred": 7.537
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|ricochet-walls-stop-void|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|optional|once-per-turn|draw2-pick1|0"
@@ -2966,21 +2966,21 @@
       },
       "caseId": "synth-open-crossroads3-clutter-control",
       "expected": {
-        "bggNorm100": 89.73,
+        "bggNorm100": 89.75,
         "cqr80": [
-          6.928,
-          7.822
+          6.929,
+          7.823
         ],
         "cqr90": [
-          6.692,
-          7.942
+          6.693,
+          7.943
         ],
-        "cqrBgg": 7.487,
-        "cqrCatalogBgg": 7.589,
-        "cqrExecDelta": -0.102,
+        "cqrBgg": 7.488,
+        "cqrCatalogBgg": 7.588,
+        "cqrExecDelta": -0.1,
         "cqrMedianBgg": 7.442,
-        "probBgg750": 0.422,
-        "probBgg785": 0.086
+        "probBgg750": 0.4232,
+        "probBgg785": 0.0866
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -3008,14 +3008,14 @@
         ],
         "arrival6": [
           0.1468,
-          0.1581,
-          0.1826,
+          0.1582,
+          0.1827,
           0.0395,
-          0.2059,
-          0.267
+          0.2057,
+          0.2671
         ],
         "dense76": [
-          0.4618181818181822,
+          0.4560000000000002,
           -0.7222222222222222,
           -0.419853845560264,
           0.9831,
@@ -3043,8 +3043,8 @@
           0.8506764299999999,
           0.26819100000000007,
           0.0616,
-          0.2132760330578516,
-          0.05400000000000027,
+          0.20793600000000018,
+          0.05080000000000018,
           0.0,
           0.17640000000000003,
           0.708168,
@@ -3053,7 +3053,7 @@
           1.2,
           0.625,
           0.25,
-          0.28863636363636386,
+          0.28500000000000014,
           0.48125,
           0.5,
           0.0,
@@ -3093,7 +3093,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0881,
-        "ridgePred": 7.5166
+        "ridgePred": 7.5158
       },
       "isSurrogate": false,
       "key": "open|choice|physical-only|optional-swap|ricochet-walls-stop-void|draw2-keep3|know-how|self-and-perim|canon3||reshuffle|5|optional|once-per-turn|crossroads3|0"
@@ -3138,21 +3138,21 @@
       },
       "caseId": "synth-pm9-5steps-hijack3-surrogate",
       "expected": {
-        "bggNorm100": 77.35,
+        "bggNorm100": 77.88,
         "cqr80": [
-          6.378,
-          7.253
+          6.401,
+          7.278
         ],
         "cqr90": [
-          6.099,
-          7.428
+          6.13,
+          7.459
         ],
-        "cqrBgg": 6.867,
-        "cqrCatalogBgg": 7.253,
-        "cqrExecDelta": -0.385,
-        "cqrMedianBgg": 6.884,
-        "probBgg750": 0.0363,
-        "probBgg785": 0.0058
+        "cqrBgg": 6.894,
+        "cqrCatalogBgg": 7.258,
+        "cqrExecDelta": -0.365,
+        "cqrMedianBgg": 6.908,
+        "probBgg750": 0.0421,
+        "probBgg785": 0.0076
       },
       "intermediate": {
         "activeTagsSorted": [
@@ -3180,12 +3180,12 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1559,
-          0.1611,
-          0.1698,
-          0.0495,
-          0.1979,
-          0.2657
+          0.1556,
+          0.1614,
+          0.1706,
+          0.0493,
+          0.1975,
+          0.2658
         ],
         "dense76": [
           0.2796363636363639,
@@ -3200,19 +3200,19 @@
           0.912,
           0.65,
           0.08,
-          0.5482,
-          0.6696,
+          0.5662,
+          0.6745,
           0.2265,
           0.3808,
-          0.7803,
+          0.7825,
           0.874,
-          0.7868,
+          0.788,
           0.0,
           0.0,
           0.94,
-          0.5646750191999999,
-          0.5693788351999999,
-          0.4240327,
+          0.5720278449999999,
+          0.576048488,
+          0.4379557,
           0.56644416,
           0.23244000000000004,
           0.052000000000000005,
@@ -3220,7 +3220,7 @@
           0.0,
           0.0,
           0.09000000000000002,
-          0.4999584,
+          0.5163744,
           0.0,
           0.85,
           1.2,
@@ -3266,7 +3266,7 @@
           0.0
         ],
         "gbdtResidualMean": 0.0149,
-        "ridgePred": 7.2404
+        "ridgePred": 7.2463
       },
       "isSurrogate": true,
       "key": "pm9|play-then-move|all-three|optional-swap|ricochet|top-deck-power|deviance|self-or-perim|hijack3|remove-only|no-reshuffle-sd|5|mandatory|exclude-turn-start|blind-top|0"
@@ -3311,20 +3311,20 @@
       },
       "caseId": "synth-all-three-slog",
       "expected": {
-        "bggNorm100": 50.61,
+        "bggNorm100": 51.37,
         "cqr80": [
-          5.351,
-          6.483
+          5.389,
+          6.518
         ],
         "cqr90": [
-          4.868,
-          6.676
+          4.906,
+          6.71
         ],
-        "cqrBgg": 5.53,
+        "cqrBgg": 5.569,
         "cqrCatalogBgg": 6.547,
-        "cqrExecDelta": -1.017,
-        "cqrMedianBgg": 5.836,
-        "probBgg750": 0.0007,
+        "cqrExecDelta": -0.979,
+        "cqrMedianBgg": 5.873,
+        "probBgg750": 0.0008,
         "probBgg785": 0.0001
       },
       "intermediate": {
@@ -3353,12 +3353,12 @@
           "m:Variable Player Powers"
         ],
         "arrival6": [
-          0.1522,
-          0.1738,
-          0.1762,
-          0.0655,
-          0.1793,
-          0.2531
+          0.152,
+          0.1735,
+          0.1752,
+          0.0657,
+          0.1799,
+          0.2535
         ],
         "dense76": [
           0.10472727272727289,
@@ -3375,7 +3375,7 @@
           0.08,
           0.1336,
           0.2801,
-          0.5839,
+          0.5709,
           0.95,
           0.6303,
           0.878,
@@ -3385,7 +3385,7 @@
           0.94,
           0.0,
           0.0,
-          0.05559096,
+          0.057327760000000005,
           0.024235000000000024,
           0.60872,
           0.064,
