@@ -582,6 +582,7 @@ mod tests {
             solo_dir: tmp.path().to_path_buf(),
             repo_root: tmp.path().to_path_buf(),
             static_dir: None,
+            solo_cosmo_host: None,
         };
         let args = vec!["eval-role".to_owned()];
 

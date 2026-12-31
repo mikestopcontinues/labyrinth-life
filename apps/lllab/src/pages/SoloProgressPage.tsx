@@ -1,31 +1,30 @@
-import { useNavigate, useSearchParams } from '@solidjs/router';
-import { ArrowRight } from '@lucide/solid';
-import { createDeferred, createMemo, createSignal, For, Show } from 'solid-js';
+import { revalidate, useSearchParams } from '@solidjs/router';
+import { AlertTriangle, ArrowRight, Check, Cpu, RefreshCw, RotateCcw, Save } from '@lucide/solid';
+import { createDeferred, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import * as v from 'valibot';
-import { getSoloQuery } from '~/lib/client/queries';
+import { saveSoloSweepConfig, syncSoloFromCosmo } from '~/lib/client/api';
+import { getSoloQuery, getSoloSweepConfigQuery } from '~/lib/client/queries';
 import {
   computeSoloParetoFrontier,
   formatSoloDeckMode,
-  getOracleEvalTier,
-  getPrimaryEvalTier,
-  humanSoloArchetype,
-  humanSoloTier,
   isSoloBayesDataset,
-  isSoloOracleTier,
-  mapAblationSummariesByConfig,
-  mapControlsByArchetype,
   pickArchetypeChampions,
   SOLO_DATASET_META,
   SoloDatasetKeySchema,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
 import { summarizeBayesStatus } from '~/lib/domain/soloPareto';
+import {
+  computeSoloSweepStats,
+  soloSweepConfigDraftEqual,
+  type SoloSweepConfig,
+} from '~/lib/domain/soloTunerSchemas';
 import { paths } from '~/router';
 import {
   Badge,
+  type BadgeTone,
   Button,
   EmptyState,
-  FilterBar,
   LinkButton,
   MetricGrid,
   MetricTile,
@@ -36,41 +35,138 @@ import {
   PlateHeader,
   Select,
 } from '~/ui';
+import progressStyles from './ProgressPage.module.css';
 import { SoloCalibrationPlate } from './solo/SoloCalibrationPlate';
-import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
 import { SoloFrontierPlate } from './solo/SoloFrontierPlate';
+import { SoloSweepGridEditorPlate } from './solo/SoloSweepGridEditorPlate';
 
 export default function SoloProgressPage() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo.progress);
   const requestedDb = createMemo<SoloDatasetKey | null>(() => searchParams.db ?? null);
   const data = createDeferred(() => getSoloQuery(requestedDb()));
+  const sweepData = createDeferred(() => getSoloSweepConfigQuery(requestedDb()));
 
-  const [hideControls, setHideControls] = createSignal(false);
-  const archetypeFilter = createMemo(() => searchParams.archetype ?? 'all');
+  const [localDraft, setLocalDraft] = createSignal<SoloSweepConfig | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  const [syncing, setSyncing] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [savedBanner, setSavedBanner] = createSignal<string | null>(null);
 
-  const archetypes = createMemo(() => {
-    const seen = new Set<string>();
-    for (const c of data().configs) seen.add(c.archetype);
-    return [...seen].toSorted((a, b) => humanSoloArchetype(a).localeCompare(humanSoloArchetype(b)));
+  const serverConfig = createMemo(() => sweepData().config);
+  const draft = createMemo(() => localDraft() ?? serverConfig());
+  const sweepStats = createMemo(() => computeSoloSweepStats(draft(), sweepData().spaceMeta));
+
+  const isDirty = createMemo(() => {
+    const local = localDraft();
+    if (!local) return false;
+    return !soloSweepConfigDraftEqual(local, serverConfig());
   });
+
+  function setDraft(updater: (prev: SoloSweepConfig) => SoloSweepConfig) {
+    setLocalDraft((prev) => {
+      const base = prev ?? structuredClone(untrack(() => serverConfig()));
+      return updater(base);
+    });
+  }
+
+  function toggleMode(modeId: string) {
+    setSavedBanner(null);
+    setActionError(null);
+    setDraft((prev) => {
+      const enabled = prev.enabledModes.includes(modeId)
+        ? prev.enabledModes.filter((id) => id !== modeId)
+        : [...prev.enabledModes, modeId];
+      return { ...prev, enabledModes: enabled };
+    });
+  }
+
+  function toggleAxisOption(modeId: string, axisName: string, value: string) {
+    setSavedBanner(null);
+    setActionError(null);
+    setDraft((prev) => {
+      const modeMeta = sweepData().spaceMeta.modes.find((m) => m.modeId === modeId);
+      const axMeta = modeMeta?.axes.find((a) => a.name === axisName);
+      const order = axMeta ? axMeta.options.map((o) => o.value) : [];
+      const modeMap = prev.modes[modeId] ?? {};
+      const cur = modeMap[axisName] ?? [];
+      const next = cur.includes(value)
+        ? cur.filter((item) => item !== value)
+        : [...cur, value].toSorted((a, b) => order.indexOf(a) - order.indexOf(b));
+      return {
+        ...prev,
+        modes: {
+          ...prev.modes,
+          [modeId]: {
+            ...modeMap,
+            [axisName]: next,
+          },
+        },
+      };
+    });
+  }
+
+  function updateSampler(patch: Partial<SoloSweepConfig['sampler']>) {
+    setSavedBanner(null);
+    setActionError(null);
+    setDraft((prev) => ({
+      ...prev,
+      sampler: { ...prev.sampler, ...patch },
+    }));
+  }
+
+  function resetDraft() {
+    setSavedBanner(null);
+    setActionError(null);
+    setLocalDraft(null);
+  }
+
+  async function handleSave() {
+    if (saving() || sweepStats().validationErrors.length > 0) return;
+    setSaving(true);
+    setActionError(null);
+    setSavedBanner(null);
+    try {
+      const res = await saveSoloSweepConfig(draft());
+      setLocalDraft(null);
+      revalidate(getSoloSweepConfigQuery.key);
+      if (res.cosmoSynced) {
+        setSavedBanner(
+          `Saved ${res.activeGridSize.toLocaleString()} active cells and pushed live to Cosmo.`,
+        );
+      } else if (res.cosmoError) {
+        setSavedBanner(
+          `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo push warning: ${res.cosmoError}).`,
+        );
+      } else {
+        setSavedBanner(
+          `Saved ${res.activeGridSize.toLocaleString()} active cells locally (Cosmo sync disabled).`,
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSyncFromCosmo() {
+    if (syncing()) return;
+    setSyncing(true);
+    setActionError(null);
+    setSavedBanner(null);
+    try {
+      await syncSoloFromCosmo();
+      revalidate(getSoloQuery.key);
+      revalidate(getSoloSweepConfigQuery.key);
+      setSavedBanner('Synced latest Solo Wave-6 database and status sidecar from Cosmo.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const champions = createMemo(() => pickArchetypeChampions(data().configs));
-  const controlsByArchetype = createMemo(() => mapControlsByArchetype(data().configs));
-  const ablationByConfig = createMemo(() => mapAblationSummariesByConfig(data().ablations));
-  const hasControls = createMemo(() => controlsByArchetype().size > 0);
-  const hasAblations = createMemo(() => data().ablations.length > 0);
-
-  const filteredConfigs = createMemo(() => {
-    const arch = archetypeFilter();
-    const noCtrl = hideControls();
-    return data().configs.filter((c) => {
-      if (arch !== 'all' && c.archetype !== arch) return false;
-      if (noCtrl && c.isControl) return false;
-      return true;
-    });
-  });
-
   const selectedConfig = createMemo(() => {
     const id = searchParams.config;
     const all = data().configs;
@@ -78,29 +174,7 @@ export default function SoloProgressPage() {
       const hit = all.find((c) => c.configId === id);
       if (hit) return hit;
     }
-    return filteredConfigs()[0] ?? all[0] ?? null;
-  });
-
-  const hasOracleTier = createMemo(() =>
-    data().configs.some((c) => c.tiers.some((t) => isSoloOracleTier(t.agentTier))),
-  );
-
-  const oracleTierColLabel = createMemo(() => {
-    for (const c of data().configs) {
-      const orc = getOracleEvalTier(c.tiers);
-      if (orc) return humanSoloTier(orc.agentTier);
-    }
-    return 'Oracle';
-  });
-
-  const hasStallRotary = createMemo(() =>
-    data().configs.some((c) => c.tiers.some((t) => t.stallRotaryRate !== null)),
-  );
-
-  const primaryTierColLabel = createMemo(() => {
-    const sample = data().configs.find((c) => c.tiers.length > 0);
-    const tier = sample ? getPrimaryEvalTier(sample.tiers) : null;
-    return tier ? `${humanSoloTier(tier.agentTier)}%` : 'Win%';
+    return all[0] ?? null;
   });
 
   const configIdByLabel = createMemo(() => {
@@ -138,23 +212,101 @@ export default function SoloProgressPage() {
   );
   const bayesDeckModeLabel = createMemo(() => formatSoloDeckMode(activeBayesStatus()?.deckMode));
   const bayesStatusItems = createMemo(() => {
-    const status = activeBayesStatus();
-    if (!status) return [];
-    return summarizeBayesStatus(status);
+    const st = activeBayesStatus();
+    return st ? summarizeBayesStatus(st) : [];
+  });
+
+  const statusTelemetry = createMemo(() => {
+    const st = activeBayesStatus() ?? sweepData().status;
+    if (!st) return null;
+    const screened = st.modes.reduce((sum, m) => sum + m.screened, 0);
+    const promoted = st.modes.reduce((sum, m) => sum + m.promoted, 0);
+    return {
+      iteration: st.iteration,
+      screened,
+      promoted,
+      totalCells: st.activeGridSize ?? st.totalCoherentCells,
+      host: st.host ?? sweepData().cosmoHost ?? 'local',
+      state: st.state ?? 'idle',
+      warning: st.warning ?? null,
+    };
+  });
+
+  const runningGridSize = createMemo(
+    () => statusTelemetry()?.totalCells ?? sweepData().activeGridSize,
+  );
+  const gridDelta = createMemo(() => sweepStats().totalActiveCells - runningGridSize());
+  const gridDeltaBadge = createMemo<{ tone: BadgeTone; label: string } | null>(() => {
+    if (!sweepData().configExists && !isDirty() && !statusTelemetry()) return null;
+    const targetName = statusTelemetry() ? 'Cosmo' : 'saved';
+    const d = gridDelta();
+    if (d === 0) return { tone: 'neutral', label: `Matches ${targetName} grid` };
+    return {
+      tone: d > 0 ? 'caution' : 'accent',
+      label: `${d > 0 ? '+' : '−'}${Math.abs(d).toLocaleString()} vs ${targetName} (${runningGridSize().toLocaleString()})`,
+    };
+  });
+
+  const syncBadge = createMemo<{ badgeTone: BadgeTone; label: string; detail: string }>(() => {
+    if (isDirty()) {
+      return {
+        badgeTone: 'caution',
+        label: 'Unsaved edits',
+        detail: 'Save & Apply to update solo-sweep-config.json.',
+      };
+    }
+    if (sweepData().configError) {
+      return {
+        badgeTone: 'caution',
+        label: 'Config warning',
+        detail: sweepData().configError!,
+      };
+    }
+    const st = statusTelemetry();
+    if (st?.warning) {
+      return {
+        badgeTone: 'caution',
+        label: 'Cosmo warning',
+        detail: st.warning,
+      };
+    }
+    if (!sweepData().cosmoHost) {
+      return {
+        badgeTone: 'neutral',
+        label: 'Local only',
+        detail: 'Cosmo SSH push is disabled for this data directory.',
+      };
+    }
+    if (!st) {
+      return {
+        badgeTone: 'neutral',
+        label: 'Config saved',
+        detail: 'Waiting for Cosmo status sidecar.',
+      };
+    }
+    if (st.state === 'idle') {
+      return {
+        badgeTone: 'baseline',
+        label: 'Idle · Grid Complete',
+        detail: `Active grid complete on ${st.host} — enable more options to continue.`,
+      };
+    }
+    if (st.state === 'running') {
+      return {
+        badgeTone: 'accent',
+        label: 'Live on Cosmo',
+        detail: `Batch #${st.iteration} running on ${st.host}.`,
+      };
+    }
+    return {
+      badgeTone: 'neutral',
+      label: `Cosmo ${st.state}`,
+      detail: `Latest batch #${st.iteration} on ${st.host}.`,
+    };
   });
 
   function selectConfig(configId: string) {
     setSearchParams({ config: configId }, { replace: false, scroll: false });
-  }
-
-  function inspectInSoloRules(configId: string) {
-    navigate(
-      paths.rules.solo({
-        db: searchParams.db,
-        archetype: searchParams.archetype,
-        config: configId,
-      }),
-    );
   }
 
   return (
@@ -196,9 +348,97 @@ export default function SoloProgressPage() {
                 </For>
               </Select>
             </Show>
+            <Badge tone={syncBadge().badgeTone} title={syncBadge().detail}>
+              {syncBadge().label}
+            </Badge>
           </>
         }
       />
+
+      <Plate class={progressStyles.impactBar} aria-label="Live solo sweep impact summary">
+        <div class={progressStyles.impactMain}>
+          <div class={progressStyles.impactStat}>
+            <span class="eyebrow">Active Permutations</span>
+            <div class={`${progressStyles.bigCount} mono`}>
+              <strong>{sweepStats().totalActiveCells.toLocaleString()}</strong>
+              <span class={progressStyles.subCount}>
+                cells · {sweepStats().enabledModeCount}/{sweepData().spaceMeta.modes.length} modes
+              </span>
+              <Show when={gridDeltaBadge()}>
+                {(badge) => <Badge tone={badge().tone}>{badge().label}</Badge>}
+              </Show>
+            </div>
+          </div>
+
+          <Show when={statusTelemetry()}>
+            {(st) => (
+              <div class={`${progressStyles.telemetryInline} mono`}>
+                <Cpu size={13} strokeWidth={1.8} />
+                <span>
+                  Batch #{st().iteration} ·{' '}
+                  <strong>
+                    {st().screened.toLocaleString()}/{st().totalCells.toLocaleString()}
+                  </strong>{' '}
+                  screened · <strong>{st().promoted.toLocaleString()}</strong> promoted ·{' '}
+                  {st().host}
+                </span>
+              </div>
+            )}
+          </Show>
+
+          <div class={progressStyles.impactActions}>
+            <Button
+              disabled={!sweepData().cosmoHost || syncing()}
+              onClick={() => void handleSyncFromCosmo()}
+              title={
+                sweepData().cosmoHost
+                  ? `Pull latest Solo Wave-6 DB & status from ${sweepData().cosmoHost}`
+                  : 'Cosmo sync disabled in isolated environment'
+              }
+            >
+              <RefreshCw size={13} strokeWidth={1.8} />
+              <span>{syncing() ? 'Syncing…' : 'Sync from Cosmo'}</span>
+            </Button>
+            <Button disabled={!isDirty() || saving()} onClick={resetDraft}>
+              <RotateCcw size={13} strokeWidth={1.8} />
+              <span>Reset</span>
+            </Button>
+            <Button
+              variant="primary"
+              disabled={saving() || !isDirty() || sweepStats().validationErrors.length > 0}
+              onClick={() => void handleSave()}
+            >
+              <Save size={13} strokeWidth={1.8} />
+              <span>{saving() ? 'Saving…' : 'Save & Apply to Cosmo'}</span>
+            </Button>
+          </div>
+        </div>
+
+        <Show when={sweepStats().validationErrors.length > 0}>
+          <div class={`${progressStyles.alertStrip} ${progressStyles.isBlocked}`}>
+            <AlertTriangle size={14} strokeWidth={2} />
+            <span>{sweepStats().validationErrors[0]}</span>
+          </div>
+        </Show>
+
+        <Show when={actionError()}>
+          {(err) => (
+            <div class={`${progressStyles.alertStrip} ${progressStyles.isBlocked}`}>
+              <AlertTriangle size={14} strokeWidth={2} />
+              <span>{err()}</span>
+            </div>
+          )}
+        </Show>
+
+        <Show when={savedBanner()}>
+          {(msg) => (
+            <div class={`${progressStyles.alertStrip} ${progressStyles.isSaved}`}>
+              <Check size={14} strokeWidth={2.2} />
+              <span>{msg()}</span>
+            </div>
+          )}
+        </Show>
+      </Plate>
 
       <Show
         when={data().ready && selectedConfig()}
@@ -208,7 +448,7 @@ export default function SoloProgressPage() {
             title="No 1P Solo sweep database found"
             description={
               <>
-                Expected <code>solo-phase1.sqlite</code> or <code>solo-sweep.sqlite</code> in{' '}
+                Expected <code>solo-bayes-wave6.sqlite</code> or <code>solo-phase1.sqlite</code> in{' '}
                 <code>LLLAB_SOLO_DATA_DIR</code>.
               </>
             }
@@ -217,51 +457,6 @@ export default function SoloProgressPage() {
       >
         {(sel) => (
           <>
-            <FilterBar
-              aria-label="Solo progress filters"
-              meta={
-                <>
-                  {filteredConfigs().length} configs · {archetypes().length} modes
-                  <Show
-                    when={
-                      data().run && data().run!.host && data().run!.host !== 'unknown'
-                        ? data().run!.host
-                        : null
-                    }
-                  >
-                    {(host) => <> · {host()}</>}
-                  </Show>
-                </>
-              }
-            >
-              <Select
-                id="solo-progress-archetype-filter"
-                name="soloArchetype"
-                aria-label="Filter by mode"
-                value={archetypeFilter()}
-                onChange={(e) => {
-                  const next = e.currentTarget.value;
-                  setSearchParams(
-                    { archetype: next === 'all' ? undefined : next, config: undefined },
-                    { replace: true, scroll: false },
-                  );
-                }}
-              >
-                <option value="all">All modes ({archetypes().length})</option>
-                <For each={archetypes()} keyed={(a) => a}>
-                  {(a) => <option value={a()}>{humanSoloArchetype(a())}</option>}
-                </For>
-              </Select>
-
-              <Button
-                active={hideControls()}
-                aria-pressed={hideControls() ? 'true' : 'false'}
-                onClick={() => setHideControls((prev) => !prev)}
-              >
-                Hide controls
-              </Button>
-            </FilterBar>
-
             <Show when={bayesStatusItems().length > 0}>
               <Plate id="solo-bayes-status" aria-label="Cross-mode Bayes explorer status">
                 <PlateHeader
@@ -316,26 +511,18 @@ export default function SoloProgressPage() {
                 />
               )}
             </Show>
-
-            <SoloConfigsTablePlate
-              mode="all"
-              title="All Tested Configs"
-              configs={filteredConfigs()}
-              selectedConfigId={sel().configId}
-              hasControls={hasControls()}
-              hasAblations={hasAblations()}
-              hasOracleTier={hasOracleTier()}
-              hasStallRotary={hasStallRotary()}
-              primaryTierColLabel={primaryTierColLabel()}
-              oracleTierColLabel={oracleTierColLabel()}
-              controlsByArchetype={controlsByArchetype()}
-              ablationByConfig={ablationByConfig()}
-              audienceByVariant={data().audienceByVariant}
-              onSelectConfig={inspectInSoloRules}
-            />
           </>
         )}
       </Show>
+
+      <SoloSweepGridEditorPlate
+        draft={draft()}
+        spaceMeta={sweepData().spaceMeta}
+        stats={sweepStats()}
+        onToggleMode={toggleMode}
+        onToggleAxisOption={toggleAxisOption}
+        onUpdateSampler={updateSampler}
+      />
     </PageShell>
   );
 }

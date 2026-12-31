@@ -556,6 +556,7 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
         solo_dir: tmp.path().to_path_buf(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let payload = load_solo_dataset(&cfg, None).await.unwrap();
     assert_eq!(payload["ready"], true);
@@ -641,6 +642,7 @@ async fn solo_contract_parses_cqr_v3_calibration_common_axes_and_convergence() {
                 solo_dir: tmp.path().to_path_buf(),
                 repo_root: repo_root.clone(),
                 static_dir: None,
+                solo_cosmo_host: None,
             };
             let real_overlay = lablife_labd::solo::overlay::load_solo_audience_overlay(&real_cfg);
             assert_eq!(real_overlay.study_label.as_deref(), Some("SoloCQR v3"));
@@ -713,6 +715,7 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
         solo_dir: tmp.path().to_path_buf(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     let summary = load_overview_audience_summary(&cfg);
@@ -781,6 +784,7 @@ fn overview_audience_summary_parses_real_all_120_summary_and_working_baseline_ob
                 solo_dir: tmp.path().to_path_buf(),
                 repo_root: repo_root.clone(),
                 static_dir: None,
+                solo_cosmo_host: None,
             };
             let real_sum = load_overview_audience_summary(&real_cfg);
             let tc = &real_sum["roles"]["tierCounts"];
@@ -846,6 +850,7 @@ async fn role_job_manager_marks_orphans_preserves_heartbeat_and_cancels_active_c
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     // Place a fake executable `target/release/lablife-jury` inside `tmp` so we can test
@@ -1274,6 +1279,7 @@ async fn labd_cache_invalidates_on_atomic_json_overwrite_candidate_priority_and_
         solo_dir: data_dir.clone(),
         repo_root,
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let state = LabdState::init(cfg).await.unwrap();
     let app = build_router(state);
@@ -1580,6 +1586,7 @@ async fn corrupt_v3_solo_calibration_falls_back_to_v2_and_recovers_when_repaired
         solo_dir: tmp.path().to_path_buf(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     // Direct cached helper falls through cleanly on cold + warm calls.
@@ -2430,6 +2437,7 @@ printf '{"ok":true}\n'
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_millis(950))
         .await
@@ -2959,6 +2967,7 @@ async fn labd_live_reloads_cqr_model_preserves_solo_r10_tracks_overview_pages_an
         solo_dir: data_dir.clone(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let state = LabdState::init(cfg.clone()).await.unwrap();
     let app = build_router(state);
@@ -3376,6 +3385,7 @@ async fn rules_and_overview_emit_canonical_snapshot_version_and_re_enrich_bayes_
         solo_dir: data_dir.clone(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let state = LabdState::init(cfg).await.unwrap();
     let app = build_router(state);
@@ -3530,6 +3540,7 @@ printf '{{"ok":true}}\n'
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_millis(450))
         .await
@@ -3782,6 +3793,7 @@ async fn solo_loaders_propagate_sqlite_errors_and_tolerate_missing_solo_ablation
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
@@ -4111,6 +4123,7 @@ fn solo_fingerprint_advances_when_fallback_calibration_edited_under_corrupt_v3()
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     let fp1 = get_solo_fingerprint(&cfg);
@@ -4212,6 +4225,7 @@ sleep 30
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let mgr_cancel = RoleJobManager::open_with_timeout(cfg_cancel, Duration::from_secs(30))
         .await
@@ -4241,6 +4255,7 @@ sleep 30
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let mgr_timeout = RoleJobManager::open_with_timeout(cfg_timeout, Duration::from_millis(600))
         .await
@@ -4447,6 +4462,7 @@ async fn snapshot_transactions_prevent_torn_reads_under_concurrent_wal_commits()
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
     for _ in 0..40 {
@@ -4542,6 +4558,7 @@ async fn solo_response_bytes_cache_hits_and_invalidates_on_db_overlay_and_rules_
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
@@ -4811,6 +4828,7 @@ async fn overview_bytes_cache_hits_and_invalidates_on_all_dynamic_inputs() {
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
@@ -5060,6 +5078,7 @@ fn cold_rules_snapshot_offloads_parse_and_serialization_without_stalling_single_
             solo_dir: tmp.path().to_path_buf(),
             repo_root: tmp.path().to_path_buf(),
             static_dir: None,
+        solo_cosmo_host: None,
         });
         let cache = Arc::new(LabdCache::new());
 
@@ -5113,6 +5132,7 @@ async fn labd_serves_loops_ablations_icons_studio_and_solo_rules_report_empty_an
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let state = LabdState::init(cfg).await.unwrap();
     let app = build_router(state);
@@ -5572,6 +5592,7 @@ fn details_and_tuner_synthesis_do_not_block_single_worker_health() {
             solo_dir: tmp.path().to_path_buf(),
             repo_root,
             static_dir: None,
+            solo_cosmo_host: None,
         };
         let state = LabdState::init(cfg).await.unwrap();
         let app = build_router(state);
@@ -5737,6 +5758,7 @@ async fn repo_audience_dir_edit_advances_manifest_rules_overview_and_manifest_sc
         solo_dir: tmp.path().join("solo"),
         repo_root: fake_repo_root,
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let state = LabdState::init(cfg).await.unwrap();
     let app = build_router(state);
@@ -5871,6 +5893,7 @@ exit 0
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let mgr = RoleJobManager::open_with_timeout(cfg, Duration::from_secs(30))
         .await
@@ -6573,6 +6596,7 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
         solo_dir: tmp.path().to_path_buf(),
         repo_root: tmp.path().to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 

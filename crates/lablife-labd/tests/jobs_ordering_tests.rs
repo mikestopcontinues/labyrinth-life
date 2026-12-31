@@ -23,6 +23,7 @@ async fn list_snapshot_orders_terminal_jobs_newest_first_without_priority_starva
             .join("../..")
             .canonicalize()?,
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     // Initialize schema via RoleJobManager::open, then insert 45 older priority-10 eval jobs

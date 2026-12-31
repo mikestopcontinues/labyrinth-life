@@ -6,6 +6,9 @@ pub mod overlay;
 mod overlay_types;
 mod queries;
 pub mod swaps;
+pub mod sweep;
+pub mod tuner;
+mod tuner_fit;
 
 use audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxPortfolio, LiveSharedBoxSummary,
@@ -85,7 +88,16 @@ const SOLO_CONVERGENCE_WAVES: &[(&str, &str)] = &[
 
 pub use overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
 
-type FoundSoloDb = (
+pub(crate) fn solo_wave6_mode_def(
+    mode_id: &str,
+) -> Option<&'static lablife_audience::solo_space::SoloWave6ModeDef> {
+    lablife_audience::solo_space::canonical_solo_wave6_space()
+        .modes
+        .iter()
+        .find(|m| m.mode_id == mode_id)
+}
+
+pub(crate) type FoundSoloDb = (
     &'static str,
     &'static str,
     &'static str,
@@ -93,7 +105,7 @@ type FoundSoloDb = (
     SqliteWalStamp,
 );
 
-fn resolve_solo_dbs_with_stamps(cfg: &LabdConfig) -> Vec<FoundSoloDb> {
+pub(crate) fn resolve_solo_dbs_with_stamps(cfg: &LabdConfig) -> Vec<FoundSoloDb> {
     let mut out = Vec::new();
     let same_dir = cfg.data_dir == cfg.solo_dir;
     for &(key, file, label) in SOLO_DATASETS {
@@ -148,7 +160,7 @@ fn resolve_bayes_status_path_for_db(cfg: &LabdConfig, db_path: &Path) -> Option<
     None
 }
 
-fn resolve_bayes_status_path(
+pub(crate) fn resolve_bayes_status_path(
     cfg: &LabdConfig,
     found: &[FoundSoloDb],
     ds_key: &str,
@@ -256,6 +268,13 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
     {
         let (ms, _) = mtime_to_ms_iso(&meta);
         parts.push(format!("rules:{}:{ms}", meta.len()));
+    }
+    let sweep_cfg_path = cfg.solo_sweep_config_path();
+    if let Some((stamp, _)) = stat_file(&sweep_cfg_path) {
+        parts.push(format!(
+            "sweep-cfg:{:x}:{}:{}.{}",
+            stamp.inode.ino, stamp.len, stamp.mtime_sec, stamp.mtime_nsec
+        ));
     }
     if parts.is_empty() {
         "empty".to_owned()

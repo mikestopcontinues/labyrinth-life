@@ -22,6 +22,10 @@ use crate::rules::{
     load_rules_meta_header_cached, load_rules_snapshot_arc_cached,
     load_tuner_neighborhood_bytes_arc_cached,
 };
+use crate::solo::sweep::{
+    load_solo_sweep_config_response, save_solo_sweep_config, sync_solo_from_cosmo,
+};
+use crate::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
 use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -38,6 +42,7 @@ pub struct LabdState {
     pub cfg: LabdConfig,
     pub jobs: Arc<RoleJobManager>,
     pub file_locks: FileLockMap,
+    pub solo_sync_lock: tokio::sync::Mutex<()>,
     pub cache: Arc<LabdCache>,
 }
 
@@ -48,6 +53,7 @@ impl LabdState {
             cfg,
             jobs,
             file_locks: FileLockMap::new(),
+            solo_sync_lock: tokio::sync::Mutex::new(()),
             cache: Arc::new(LabdCache::new()),
         }))
     }
@@ -342,6 +348,38 @@ async fn get_solo_rules_report(State(st): State<Arc<LabdState>>) -> Json<Value> 
     )
 }
 
+async fn post_solo_tuner(
+    State(st): State<Arc<LabdState>>,
+    Json(req): Json<SoloTunerRequest>,
+) -> LabdResult<Json<Value>> {
+    Ok(Json(
+        evaluate_solo_tuner_cached(&st.cfg, &st.cache, &req).await?,
+    ))
+}
+
+async fn get_solo_sweep_config(
+    State(st): State<Arc<LabdState>>,
+    Query(q): Query<SoloQuery>,
+) -> LabdResult<Json<Value>> {
+    Ok(Json(
+        load_solo_sweep_config_response(&st.cfg, &st.cache, q.dataset.as_deref()).await?,
+    ))
+}
+
+async fn post_solo_sweep_config(
+    State(st): State<Arc<LabdState>>,
+    Json(input): Json<Value>,
+) -> LabdResult<Json<Value>> {
+    let lock_path = st.cfg.solo_sweep_config_path();
+    let _guard = st.file_locks.lock(&lock_path).await;
+    Ok(Json(save_solo_sweep_config(&st.cfg, input).await?))
+}
+
+async fn post_solo_sync_cosmo(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
+    let _guard = st.solo_sync_lock.lock().await;
+    Ok(Json(sync_solo_from_cosmo(&st.cfg).await?))
+}
+
 async fn api_not_found() -> LabdError {
     LabdError::NotFound("API endpoint not found".to_owned())
 }
@@ -381,6 +419,12 @@ pub fn build_router(state: Arc<LabdState>) -> Router {
         .route("/pages/{slug}", get(get_page))
         .route("/solo", get(get_solo))
         .route("/solo/rules-report", get(get_solo_rules_report))
+        .route("/solo/tuner", post(post_solo_tuner))
+        .route(
+            "/solo/sweep-config",
+            get(get_solo_sweep_config).post(post_solo_sweep_config),
+        )
+        .route("/solo/sync-cosmo", post(post_solo_sync_cosmo))
         .fallback(api_not_found);
 
     let allowed_origins = [

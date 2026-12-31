@@ -415,7 +415,10 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/rules/solo/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
   await expect(page.locator('main details')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Explorer Budget & Balance' }),
+  ).toBeVisible();
   await expect(page.locator('aside[aria-label="Primary navigation"] a[href="/solo"]')).toHaveCount(
     0,
   );

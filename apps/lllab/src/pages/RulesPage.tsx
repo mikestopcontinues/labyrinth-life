@@ -189,8 +189,11 @@ export default function RulesPage() {
 
           <RulesetSentence
             record={rec()}
+            effectiveRecord={s.effectiveSelected()?.record ?? rec()}
+            previousRecord={s.previousRecord()}
             baseline={s.baselineRecord()}
-            detail={s.detailFor(rec().key)}
+            detail={s.effectiveSelected()?.detail ?? s.detailFor(rec().key)}
+            targetOverrideActive={Boolean(s.effectiveSelected()?.isOverridden)}
             ladder={s.ladder()}
             index={s.index()}
             metric={s.deltaMetric()}

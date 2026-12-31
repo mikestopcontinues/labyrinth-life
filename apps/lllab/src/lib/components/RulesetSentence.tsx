@@ -39,8 +39,11 @@ export interface JumpTargetMeta {
 
 export interface RulesetSentenceProps {
   record: JointRecord;
+  effectiveRecord?: JointRecord | null;
+  previousRecord?: JointRecord | null;
   baseline: JointRecord | null;
   detail?: JointConfigDetail | null;
+  targetOverrideActive?: boolean;
   ladder: readonly DialLadderRow[];
   index: LandscapeIndex;
   metric: DeltaMetricKey;
@@ -73,6 +76,46 @@ export function RulesetSentence(props: RulesetSentenceProps) {
   const rowByAxis = createMemo(() => new Map(props.ladder.map((r) => [r.axis, r])));
   const targetOpt = createMemo(() => getRecordTargetOpt(props.record, props.detail));
   const decoupledTargets = createMemo(() => isDecoupledTargetRecord(props.record, props.detail));
+
+  const outcomeRec = createMemo(() => props.effectiveRecord ?? props.record);
+  const compareRef = createMemo<{ label: string; record: JointRecord } | null>(() => {
+    const base = props.baseline;
+    if (base && base.key !== props.record.key) {
+      return { label: 'vs baseline', record: base };
+    }
+    const prev = props.previousRecord;
+    if (prev && prev.key !== props.record.key) {
+      return { label: 'vs prev', record: prev };
+    }
+    return null;
+  });
+  const outcomeEb5 = createMemo(() => outcomeRec().ai.eb5 ?? outcomeRec().ai.eb246);
+  const outcomeAiCiHalf = createMemo(() => {
+    const { ci90Lo, ci90Hi } = outcomeRec().ai;
+    return ci90Lo !== undefined && ci90Hi !== undefined ? (ci90Hi - ci90Lo) / 2 : null;
+  });
+  const outcomeBgg = createMemo(
+    () => outcomeRec().audience.cqrBgg ?? outcomeRec().audience.coalition,
+  );
+  const outcomeBggCiHalf = createMemo(() => {
+    const ci = outcomeRec().audience.cqr90;
+    return ci ? (ci[1] - ci[0]) / 2 : null;
+  });
+  const outcomeJoint = createMemo(() => outcomeRec().jointScore5p ?? outcomeRec().jointScore);
+  const isSurrogateOutcome = createMemo(() => outcomeRec().bayes?.source === 'surrogate');
+  const outcomeDeltas = createMemo(() => {
+    const ref = compareRef();
+    if (!ref) return null;
+    const refEb5 = ref.record.ai.eb5 ?? ref.record.ai.eb246;
+    const refBgg = ref.record.audience.cqrBgg ?? ref.record.audience.coalition;
+    const refJoint = ref.record.jointScore5p ?? ref.record.jointScore;
+    return {
+      label: ref.label,
+      dEb5: outcomeEb5() - refEb5,
+      dBgg: outcomeBgg() - refBgg,
+      dJoint: outcomeJoint() - refJoint,
+    };
+  });
 
   function TargetChipEditor() {
     const [open, setOpen] = createSignal(false);
@@ -430,6 +473,74 @@ export function RulesetSentence(props: RulesetSentenceProps) {
               <ClauseEditor axis="faith_mode" />
             </div>
           </div>
+        </div>
+      </div>
+
+      <div class={styles.outcomeStrip} aria-label="Live ruleset outcome preview">
+        <div class={styles.outcomeMetric}>
+          <span class="eyebrow">AI Balance (eb5)</span>
+          <div class={`${styles.outcomeValue} mono`}>
+            <strong>{outcomeEb5().toFixed(1)}</strong>
+            <Show when={outcomeAiCiHalf() !== null}>
+              <span class={styles.outcomeCi}>±{outcomeAiCiHalf()!.toFixed(1)}</span>
+            </Show>
+            <Show when={outcomeDeltas()}>
+              {(d) => (
+                <span class={cx(d().dEb5 >= 0 ? 'delta-pos' : 'delta-neg', styles.outcomeDelta)}>
+                  {formatSigned(d().dEb5, 1)}
+                </span>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class={styles.outcomeMetric}>
+          <span class="eyebrow">Player Appeal (BGG v3)</span>
+          <div class={`${styles.outcomeValue} mono`}>
+            <strong>{outcomeBgg().toFixed(2)}</strong>
+            <Show when={outcomeBggCiHalf() !== null}>
+              <span class={styles.outcomeCi}>±{outcomeBggCiHalf()!.toFixed(2)}</span>
+            </Show>
+            <Show when={outcomeDeltas()}>
+              {(d) => (
+                <span class={cx(d().dBgg >= 0 ? 'delta-pos' : 'delta-neg', styles.outcomeDelta)}>
+                  {formatSigned(d().dBgg, 2)}
+                </span>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class={styles.outcomeMetric}>
+          <span class="eyebrow">Overall (Joint 5P)</span>
+          <div class={`${styles.outcomeValue} mono`}>
+            <strong>{outcomeJoint().toFixed(1)}</strong>
+            <Show when={outcomeDeltas()}>
+              {(d) => (
+                <span class={cx(d().dJoint >= 0 ? 'delta-pos' : 'delta-neg', styles.outcomeDelta)}>
+                  {formatSigned(d().dJoint, 1)}
+                </span>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class={styles.outcomeBadges}>
+          <Show when={outcomeDeltas()}>
+            {(d) => <span class={`${styles.outcomeRef} mono`}>{d().label}</span>}
+          </Show>
+          <Show
+            when={isSurrogateOutcome()}
+            fallback={<Badge>Measured · {outcomeRec().ai.avgN}g</Badge>}
+          >
+            <Badge tone="caution">Surrogate estimate · 0g</Badge>
+          </Show>
+          <Badge tone={outcomeRec().okAll && outcomeRec().coherent ? 'accent' : 'caution'}>
+            {outcomeRec().okAll && outcomeRec().coherent ? 'Pass' : 'Fails checks'}
+          </Badge>
+          <Show when={props.targetOverrideActive}>
+            <Badge tone="baseline">Target override</Badge>
+          </Show>
         </div>
       </div>
 

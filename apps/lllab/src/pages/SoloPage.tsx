@@ -1,7 +1,8 @@
 import { useSearchParams } from '@solidjs/router';
 import { ArrowRight } from '@lucide/solid';
-import { createDeferred, createMemo, For, Show } from 'solid-js';
+import { createDeferred, createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import * as v from 'valibot';
+import { evaluateSoloTuner } from '~/lib/client/api';
 import { getSoloQuery } from '~/lib/client/queries';
 import { SoloRulesModeCard } from '~/lib/components/SoloRulesModeCard';
 import { SoloSharedBoxPlate } from '~/lib/components/SoloSharedBoxPlate';
@@ -25,6 +26,11 @@ import {
   SoloDatasetKeySchema,
   type SoloDatasetKey,
 } from '~/lib/domain/solo';
+import type {
+  SoloTunerEval,
+  SoloTunerOption,
+  SoloTunerResponse,
+} from '~/lib/domain/soloTunerSchemas';
 import { paths } from '~/router';
 import {
   buttonClassName,
@@ -40,12 +46,19 @@ import { SoloAllModesParetoPlate } from './solo/SoloAllModesParetoPlate';
 import { SoloConfigDetailPlate } from './solo/SoloConfigDetailPlate';
 import { SoloConfigsTablePlate } from './solo/SoloConfigsTablePlate';
 import { SoloDeepDiagnosticsPlate } from './solo/SoloDeepDiagnosticsPlate';
+import { SoloRulesetSentence, type SoloTunerMetric } from './solo/SoloRulesetSentence';
 import { SoloSingleKnobSwapsPlate } from './solo/SoloSingleKnobSwapsPlate';
 
 export default function SoloPage() {
   const [searchParams, setSearchParams] = useSearchParams(paths.rules.solo);
   const requestedDb = createMemo<SoloDatasetKey | null>(() => searchParams.db ?? null);
   const data = createDeferred(() => getSoloQuery(requestedDb()));
+
+  const [tuner, setTuner] = createSignal<SoloTunerResponse | null>(null);
+  const [tunerPending, setTunerPending] = createSignal(false);
+  const [tunerMetric, setTunerMetric] = createSignal<SoloTunerMetric>('soloScore');
+  const [previousTunerEval, setPreviousTunerEval] = createSignal<SoloTunerEval | null>(null);
+  const [stepBackDepth, setStepBackDepth] = createSignal(0);
 
   const champions = createMemo(() => pickArchetypeChampions(data().configs));
   const controlsByArchetype = createMemo(() => mapControlsByArchetype(data().configs));
@@ -55,6 +68,14 @@ export default function SoloPage() {
   const hasAudienceOverlay = createMemo(() => Object.keys(data().audienceByArchetype).length > 0);
 
   const selectedConfig = createMemo(() => {
+    if (searchParams.cell) {
+      const te = tuner()?.selected;
+      if (te?.configId) {
+        const match = data().configs.find((c) => c.configId === te.configId);
+        if (match) return match;
+      }
+      return null;
+    }
     const id = searchParams.config;
     const all = data().configs;
     if (id) {
@@ -69,14 +90,61 @@ export default function SoloPage() {
     return champions()[0] ?? all[0] ?? null;
   });
 
-  const soloPlayTarget = createMemo(() => {
-    const sel = selectedConfig();
-    return sel
-      ? resolveSoloPlaytestTarget(sel.archetype, {
-          configId: sel.configId,
-          dataset: data().dataset,
+  const activeArchetype = createMemo(
+    () => selectedConfig()?.archetype ?? tuner()?.modeId ?? searchParams.archetype ?? '',
+  );
+
+  // Sync live Wave-6 surrogate tuner whenever dataset, active cell/config/mode, or baseline changes.
+  let tunerSeq = 0;
+  createEffect(
+    () => ({
+      ready: data().ready,
+      dataset: data().dataset,
+      updatedAt: data().updatedAt,
+      cell: searchParams.cell,
+      configId: selectedConfig()?.configId ?? searchParams.config,
+      archetype: searchParams.archetype,
+      base: searchParams.base,
+    }),
+    ({ ready, dataset, cell, configId, archetype, base }) => {
+      if (!ready || typeof window === 'undefined') return;
+      const seq = ++tunerSeq;
+      setTunerPending(true);
+      const isBaseCell = Boolean(base && base.includes(':'));
+      void evaluateSoloTuner({
+        dataset,
+        cellKey: cell,
+        configId: cell ? undefined : configId,
+        modeId: !cell && !configId ? archetype : undefined,
+        baselineCellKey: isBaseCell ? base : undefined,
+        baselineConfigId: base && !isBaseCell ? base : undefined,
+      })
+        .then((res) => {
+          if (seq === tunerSeq) {
+            setTuner(res);
+            setTunerPending(false);
+          }
         })
-      : null;
+        .catch(() => {
+          if (seq === tunerSeq) {
+            setTunerPending(false);
+          }
+        });
+    },
+  );
+
+  const tunerActive = createMemo(() => Boolean(tuner()?.supported && tuner()?.axes?.length));
+  const activeSurrogateEval = createMemo(() =>
+    searchParams.cell && tuner()?.selected?.source === 'surrogate' ? tuner()!.selected! : null,
+  );
+
+  const soloPlayTarget = createMemo(() => {
+    const arch = activeArchetype();
+    if (!arch) return null;
+    return resolveSoloPlaytestTarget(arch, {
+      configId: selectedConfig()?.configId,
+      dataset: data().dataset,
+    });
   });
 
   const modeOptions = createMemo(() =>
@@ -157,10 +225,10 @@ export default function SoloPage() {
   });
 
   const selectedRulesMode = createMemo(() => {
-    const sel = selectedConfig();
+    const arch = activeArchetype();
     const report = data().rulesReport;
-    if (!sel || !report) return null;
-    return report.modes.find((m) => m.archetype === sel.archetype) ?? null;
+    if (!arch || !report) return null;
+    return report.modes.find((m) => m.archetype === arch) ?? null;
   });
 
   const selectedSwaps = createMemo(() => {
@@ -170,7 +238,54 @@ export default function SoloPage() {
   });
 
   function selectConfig(configId: string) {
-    setSearchParams({ config: configId, archetype: undefined }, { replace: false, scroll: false });
+    setPreviousTunerEval(tuner()?.selected ?? null);
+    setStepBackDepth((d) => d + 1);
+    setSearchParams(
+      { config: configId, cell: undefined, archetype: undefined },
+      { replace: false, scroll: false },
+    );
+  }
+
+  function selectMode(modeId: string) {
+    setPreviousTunerEval(tuner()?.selected ?? null);
+    setStepBackDepth((d) => d + 1);
+    const champ = champions().find((c) => c.archetype === modeId);
+    setSearchParams(
+      { archetype: modeId, config: champ?.configId, cell: undefined },
+      { replace: false, scroll: false },
+    );
+  }
+
+  function selectTunerOption(_axisName: string, opt: SoloTunerOption) {
+    if (!opt.coherent || opt.isCurrent) return;
+    setPreviousTunerEval(tuner()?.selected ?? null);
+    setStepBackDepth((d) => d + 1);
+    if (opt.source === 'measured' && opt.configId) {
+      setSearchParams(
+        { config: opt.configId, cell: undefined, archetype: undefined },
+        { replace: false, scroll: false },
+      );
+    } else if (opt.cellKey) {
+      setSearchParams(
+        { cell: opt.cellKey, config: undefined, archetype: undefined },
+        { replace: false, scroll: false },
+      );
+    }
+  }
+
+  function togglePinBaseline() {
+    const curCell = tuner()?.selected?.cellKey;
+    const curId = selectedConfig()?.configId;
+    const nextRef = curCell ?? curId;
+    if (!nextRef) return;
+    const isSame = searchParams.base === nextRef || (curId && searchParams.base === curId);
+    setSearchParams({ base: isSame ? undefined : nextRef }, { replace: true, scroll: false });
+  }
+
+  function stepBack() {
+    if (stepBackDepth() <= 0 || typeof window === 'undefined') return;
+    setStepBackDepth((d) => Math.max(0, d - 1));
+    window.history.back();
   }
 
   return (
@@ -197,6 +312,8 @@ export default function SoloPage() {
                         db:
                           parsed.output === data().availableDatasets[0] ? undefined : parsed.output,
                         config: undefined,
+                        cell: undefined,
+                        base: undefined,
                       },
                       { replace: true, scroll: false },
                     );
@@ -241,7 +358,7 @@ export default function SoloPage() {
       />
 
       <Show
-        when={data().ready && selectedConfig()}
+        when={data().ready && (selectedConfig() || activeSurrogateEval())}
         fallback={
           <EmptyState
             eyebrow="Solo telemetry unavailable"
@@ -255,111 +372,150 @@ export default function SoloPage() {
           />
         }
       >
-        {(sel) => (
-          <>
-            <Show when={modeOptions().length > 1}>
-              <FilterBar
-                aria-label="Solo mode selector"
-                meta={`${champions().length} modes · ${data().configs.length} tested`}
-              >
-                <SegmentedControl
-                  aria-label="Select 1P solo mode"
-                  options={modeOptions()}
-                  value={
-                    champions().find((c) => c.archetype === sel().archetype)?.configId ??
-                    sel().configId
+        <>
+          <Show
+            when={tunerActive() && tuner()}
+            fallback={
+              <Show when={modeOptions().length > 1 && selectedConfig()}>
+                {(sel) => (
+                  <FilterBar
+                    aria-label="Solo mode selector"
+                    meta={`${champions().length} modes · ${data().configs.length} tested`}
+                  >
+                    <SegmentedControl
+                      aria-label="Select 1P solo mode"
+                      options={modeOptions()}
+                      value={
+                        champions().find((c) => c.archetype === sel().archetype)?.configId ??
+                        sel().configId
+                      }
+                      onChange={selectConfig}
+                    />
+                  </FilterBar>
+                )}
+              </Show>
+            }
+          >
+            {(t) => (
+              <SoloRulesetSentence
+                tuner={t()}
+                metric={tunerMetric()}
+                pending={tunerPending()}
+                previousEval={previousTunerEval()}
+                isPinnedBaseline={Boolean(
+                  searchParams.base &&
+                  (searchParams.base === t().selected?.cellKey ||
+                    searchParams.base === selectedConfig()?.configId),
+                )}
+                hasBaseline={Boolean(searchParams.base)}
+                canGoBack={stepBackDepth() > 0}
+                onSelectMode={selectMode}
+                onSelectOption={selectTunerOption}
+                onTogglePin={togglePinBaseline}
+                onBack={stepBack}
+                onJumpTarget={(_cellKey, configId) => selectConfig(configId)}
+              />
+            )}
+          </Show>
+
+          <Show when={data().liveSharedBoxSummary}>
+            {(sum) => (
+              <SoloSharedBoxPlate
+                summary={sum()}
+                selectedEval={selectedConfig()?.liveAudience ?? null}
+                selectedConfigId={selectedConfig()?.configId ?? ''}
+                selectedLabel={selectedConfig()?.label ?? activeSurrogateEval()?.label ?? ''}
+                onSelectBest={() => selectConfig(sum().bestConfigId)}
+              />
+            )}
+          </Show>
+
+          <SoloAllModesParetoPlate
+            configs={data().configs}
+            selectedConfigId={selectedConfig()?.configId ?? ''}
+            portfolio={data().livePortfolio ?? null}
+            deckMode={
+              isSoloBayesDataset(data().dataset) ? (data().bayesStatus?.deckMode ?? null) : null
+            }
+            onSelectConfig={selectConfig}
+          />
+
+          <SoloConfigsTablePlate
+            mode="champions"
+            distilled
+            showPlayAction
+            dataset={data().dataset}
+            title="Archetype Champions"
+            configs={champions()}
+            selectedConfigId={selectedConfig()?.configId ?? ''}
+            hasControls={hasControls()}
+            hasAudienceOverlay={hasAudienceOverlay()}
+            audienceStudyLabel={data().audienceStudyLabel}
+            hasAblations={hasAblations()}
+            hasOracleTier={hasOracleTier()}
+            hasStallRotary={hasStallRotary()}
+            primaryTierColLabel={primaryTierColLabel()}
+            oracleTierColLabel={oracleTierColLabel()}
+            controlsByArchetype={controlsByArchetype()}
+            ablationByConfig={ablationByConfig()}
+            audienceByVariant={data().audienceByVariant}
+            audienceByArchetype={data().audienceByArchetype}
+            onSelectConfig={selectConfig}
+          />
+
+          <SoloConfigDetailPlate
+            config={selectedConfig()}
+            surrogateEval={activeSurrogateEval()}
+            modeLabel={tuner()?.modeLabel ?? null}
+            control={selectedControl()}
+            oracleTier={selectedOracleTier()}
+            audience={selectedAudience()}
+          />
+
+          <SoloSingleKnobSwapsPlate
+            swaps={selectedSwaps()}
+            tunerAxes={tunerActive() ? tuner()?.axes : undefined}
+            metric={tunerMetric()}
+            onChangeMetric={setTunerMetric}
+            onSelectConfig={selectConfig}
+            onSelectTunerOption={tunerActive() ? selectTunerOption : undefined}
+          />
+
+          <Show when={selectedConfig()}>
+            {(sel) => (
+              <SoloDeepDiagnosticsPlate
+                config={sel()}
+                audience={selectedAudience()}
+                audienceStudyLabel={data().audienceStudyLabel}
+                archetypeFinalistId={selectedArchetypeFinalistId()}
+                ablations={selectedAblations()}
+                hasStallRotary={hasStallRotary()}
+                onSelectConfig={selectConfig}
+              />
+            )}
+          </Show>
+
+          <Show when={selectedRulesMode()}>
+            {(mode) => (
+              <>
+                <SoloRulesModeCard
+                  mode={mode()}
+                  headerAction={
+                    <a
+                      href={paths.reports('solo-rules')}
+                      class="mono"
+                      style={{ 'font-size': '11px' }}
+                    >
+                      Full Report →
+                    </a>
                   }
-                  onChange={selectConfig}
                 />
-              </FilterBar>
-            </Show>
-
-            <Show when={data().liveSharedBoxSummary}>
-              {(sum) => (
-                <SoloSharedBoxPlate
-                  summary={sum()}
-                  selectedEval={sel().liveAudience ?? null}
-                  selectedConfigId={sel().configId}
-                  selectedLabel={sel().label}
-                  onSelectBest={() => selectConfig(sum().bestConfigId)}
-                />
-              )}
-            </Show>
-
-            <SoloAllModesParetoPlate
-              configs={data().configs}
-              selectedConfigId={sel().configId}
-              portfolio={data().livePortfolio ?? null}
-              deckMode={
-                isSoloBayesDataset(data().dataset) ? (data().bayesStatus?.deckMode ?? null) : null
-              }
-              onSelectConfig={selectConfig}
-            />
-
-            <SoloConfigsTablePlate
-              mode="champions"
-              distilled
-              showPlayAction
-              dataset={data().dataset}
-              title="Archetype Champions"
-              configs={champions()}
-              selectedConfigId={sel().configId}
-              hasControls={hasControls()}
-              hasAudienceOverlay={hasAudienceOverlay()}
-              audienceStudyLabel={data().audienceStudyLabel}
-              hasAblations={hasAblations()}
-              hasOracleTier={hasOracleTier()}
-              hasStallRotary={hasStallRotary()}
-              primaryTierColLabel={primaryTierColLabel()}
-              oracleTierColLabel={oracleTierColLabel()}
-              controlsByArchetype={controlsByArchetype()}
-              ablationByConfig={ablationByConfig()}
-              audienceByVariant={data().audienceByVariant}
-              audienceByArchetype={data().audienceByArchetype}
-              onSelectConfig={selectConfig}
-            />
-
-            <SoloConfigDetailPlate
-              config={sel()}
-              control={selectedControl()}
-              oracleTier={selectedOracleTier()}
-              audience={selectedAudience()}
-            />
-
-            <SoloSingleKnobSwapsPlate swaps={selectedSwaps()} onSelectConfig={selectConfig} />
-
-            <SoloDeepDiagnosticsPlate
-              config={sel()}
-              audience={selectedAudience()}
-              audienceStudyLabel={data().audienceStudyLabel}
-              archetypeFinalistId={selectedArchetypeFinalistId()}
-              ablations={selectedAblations()}
-              hasStallRotary={hasStallRotary()}
-              onSelectConfig={selectConfig}
-            />
-
-            <Show when={selectedRulesMode()}>
-              {(mode) => (
-                <>
-                  <SoloRulesModeCard
-                    mode={mode()}
-                    headerAction={
-                      <a
-                        href={paths.reports('solo-rules')}
-                        class="mono"
-                        style={{ 'font-size': '11px' }}
-                      >
-                        Full Report →
-                      </a>
-                    }
-                  />
-                  <SoloEvaluatedVariationsPlate id="solo-evaluated-variations" mode={mode()} />
-                  <SoloUpcomingVariationsPlate id="solo-upcoming-variations" mode={mode()} />
-                </>
-              )}
-            </Show>
-          </>
-        )}
+                <SoloEvaluatedVariationsPlate id="solo-evaluated-variations" mode={mode()} />
+                <SoloUpcomingVariationsPlate id="solo-upcoming-variations" mode={mode()} />
+              </>
+            )}
+          </Show>
+        </>
       </Show>
     </PageShell>
   );

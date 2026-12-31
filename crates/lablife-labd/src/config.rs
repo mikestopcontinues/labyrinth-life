@@ -45,6 +45,20 @@ pub struct LabdConfig {
     pub solo_dir: PathBuf,
     pub repo_root: PathBuf,
     pub static_dir: Option<PathBuf>,
+    pub solo_cosmo_host: Option<String>,
+}
+
+fn resolve_solo_cosmo_host(data_dir: &Path) -> Option<String> {
+    if let Ok(raw) = std::env::var("LABLIFE_SOLO_COSMO_HOST") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            return Some(trimmed.to_owned());
+        }
+    }
+    (data_dir == resolve_default_data_dir()).then(|| "cosmo".to_owned())
 }
 
 impl LabdConfig {
@@ -63,12 +77,14 @@ impl LabdConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| data_dir.clone(), PathBuf::from);
+        let solo_cosmo_host = resolve_solo_cosmo_host(&data_dir);
         Self {
             data_dir,
             audience_dir,
             solo_dir,
             repo_root,
             static_dir,
+            solo_cosmo_host,
         }
     }
 
@@ -80,6 +96,11 @@ impl LabdConfig {
     #[must_use]
     pub fn sweep_config_path(&self) -> PathBuf {
         self.data_dir.join("sweep-config.json")
+    }
+
+    #[must_use]
+    pub fn solo_sweep_config_path(&self) -> PathBuf {
+        self.data_dir.join("solo-sweep-config.json")
     }
 
     #[must_use]

@@ -437,6 +437,8 @@ const SoloBayesModeStatusSchema = v.object({
   appealDeltaSd: v.number(),
   inversionRate: v.optional(v.number()),
   meanHighMinusClb32: v.optional(v.number()),
+  activeCells: v.optional(v.number()),
+  enabled: v.optional(v.boolean()),
 });
 
 const SoloBayesParetoEntrySchema = v.object({
@@ -449,15 +451,19 @@ const SoloBayesParetoEntrySchema = v.object({
 });
 
 /** Mirrors `crates/lablife-solo-train/src/bayes/status.rs` `BayesStatusSnapshot`. */
-const SoloBayesStatusSchema = v.object({
+export const SoloBayesStatusSchema = v.object({
   runId: v.string(),
-  state: v.optional(v.picklist(['running', 'completed', 'stopped'])),
+  state: v.optional(v.picklist(['running', 'idle', 'completed', 'stopped'])),
   engineMode: v.optional(v.picklist(['heuristic', 'neural'])),
   deckMode: v.optional(v.string()),
   host: v.optional(v.string()),
   updatedAt: v.optional(v.string()),
   iteration: v.number(),
   totalCoherentCells: v.number(),
+  activeGridSize: v.optional(v.number()),
+  configUpdatedAt: v.nullish(v.string()),
+  enabledModes: v.optional(v.array(v.string())),
+  warning: v.nullish(v.string()),
   baseMpBgg: v.number(),
   soloVoterShare: v.number(),
   modes: v.array(SoloBayesModeStatusSchema),

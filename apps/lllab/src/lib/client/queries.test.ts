@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchRulesData: vi.fn(),
   fetchSoloData: vi.fn(),
   fetchSoloRulesReport: vi.fn(),
+  fetchSoloSweepConfig: vi.fn(),
   fetchSweepData: vi.fn(),
 }));
 
@@ -41,6 +42,7 @@ import {
   getRulesQuery,
   getSoloQuery,
   getSoloRulesReportQuery,
+  getSoloSweepConfigQuery,
   getSweepQuery,
 } from './queries';
 
@@ -51,7 +53,7 @@ describe('lllab router query bindings', () => {
     }
   });
 
-  it('registers stable unique cache keys for all 13 route queries', () => {
+  it('registers stable unique cache keys for all 14 route queries', () => {
     const keys = queryRegistrations.map((r) => r.key);
     expect(keys).toEqual([
       'lllab:manifest',
@@ -66,6 +68,7 @@ describe('lllab router query bindings', () => {
       'lllab:ablations',
       'lllab:solo',
       'lllab:solo-rules-report',
+      'lllab:solo-sweep-config',
       'lllab:page',
     ]);
     expect(new Set(keys).size).toBe(keys.length);
@@ -107,6 +110,7 @@ describe('lllab router query bindings', () => {
     apiMocks.fetchRulesData.mockResolvedValue({ ready: true });
     apiMocks.fetchIconStudioData.mockResolvedValue({ permutations: null });
     apiMocks.fetchSoloData.mockResolvedValue({ ready: true });
+    apiMocks.fetchSoloSweepConfig.mockResolvedValue({ configExists: false });
     apiMocks.fetchDynamicPage.mockResolvedValue({ spec: null });
 
     await getRulesQuery();
@@ -123,6 +127,11 @@ describe('lllab router query bindings', () => {
     await getSoloQuery('v7');
     expect(apiMocks.fetchSoloData).toHaveBeenNthCalledWith(1, null);
     expect(apiMocks.fetchSoloData).toHaveBeenNthCalledWith(2, 'v7');
+
+    await getSoloSweepConfigQuery();
+    await getSoloSweepConfigQuery('bayes-wave6');
+    expect(apiMocks.fetchSoloSweepConfig).toHaveBeenNthCalledWith(1, null);
+    expect(apiMocks.fetchSoloSweepConfig).toHaveBeenNthCalledWith(2, 'bayes-wave6');
 
     await getDynamicPageQuery('rules-v10-calibration');
     expect(apiMocks.fetchDynamicPage).toHaveBeenCalledWith('rules-v10-calibration');

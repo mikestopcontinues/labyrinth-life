@@ -16,6 +16,7 @@ import {
   getRulesQuery,
   getSoloQuery,
   getSoloRulesReportQuery,
+  getSoloSweepConfigQuery,
   getSweepQuery,
 } from '~/lib/client/queries';
 import { AblationSortKeySchema } from '~/lib/domain/ablations';
@@ -64,6 +65,8 @@ const SoloSearchSchema = v.object({
   db: v.optional(SoloDatasetKeySchema),
   archetype: v.optional(v.string()),
   config: v.optional(v.string()),
+  cell: v.optional(v.string()),
+  base: v.optional(v.string()),
 });
 
 const AblationsSearchSchema = v.object({
@@ -150,7 +153,9 @@ export const Router = createRouter({
       path: '/rules/solo/progress',
       search: SoloSearchSchema,
       preload: ({ location }) => {
-        void getSoloQuery(parseSoloDbSearch(location.search));
+        const db = parseSoloDbSearch(location.search);
+        void getSoloQuery(db);
+        void getSoloSweepConfigQuery(db);
       },
       component: lazy(() => import('./pages/SoloProgressPage')),
     },

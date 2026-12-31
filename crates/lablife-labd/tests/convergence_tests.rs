@@ -121,6 +121,7 @@ async fn overview_emits_release_convergence_on_minimal_and_full_fixtures() -> Te
         solo_dir: data.to_path_buf(),
         repo_root,
         static_dir: None,
+        solo_cosmo_host: None,
     };
 
     // 1. Minimal fixture: Multi Rules available, optional pillars cleanly unavailable.
@@ -414,6 +415,7 @@ async fn manifest_overview_screen_fingerprint_tracks_convergence_files() -> Test
         solo_dir: data.to_path_buf(),
         repo_root,
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
@@ -480,6 +482,7 @@ async fn overview_config_key_selects_candidate_and_falls_back_on_unknown_or_empt
         solo_dir: data.to_path_buf(),
         repo_root: repo_root.clone(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
@@ -523,6 +526,7 @@ async fn overview_config_key_selects_candidate_and_falls_back_on_unknown_or_empt
         solo_dir: empty_dir.path().to_path_buf(),
         repo_root,
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let empty_ov = load_overview_data_cached(&empty_cfg, &LabdCache::new(), None).await?;
     assert!(empty_ov["releaseConvergence"].is_null());
@@ -564,6 +568,7 @@ async fn missing_base_roles_abstains_from_zero_clip_readiness_credit() -> TestRe
         solo_dir: data.to_path_buf(),
         repo_root: data.to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let ov = load_overview_data_cached(&cfg, &LabdCache::new(), None).await?;
     let rc = &ov["releaseConvergence"];

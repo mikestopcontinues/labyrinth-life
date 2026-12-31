@@ -67,6 +67,17 @@ import {
   type SoloDatasetPayload,
   type SoloRulesReport,
 } from '~/lib/domain/soloSchemas';
+import {
+  SaveSoloSweepConfigResponseSchema,
+  SoloCosmoSyncResponseSchema,
+  SoloSweepConfigPayloadSchema,
+  SoloTunerResponseSchema,
+  type SaveSoloSweepConfigResponse,
+  type SoloCosmoSyncResponse,
+  type SoloSweepConfig,
+  type SoloSweepConfigPayload,
+  type SoloTunerResponse,
+} from '~/lib/domain/soloTunerSchemas';
 import type { SweepConfig } from '~/lib/domain/sweep';
 
 export type {
@@ -363,6 +374,51 @@ export function fetchSoloData(dataset: SoloDatasetKey | null = null): Promise<So
 
 export function fetchSoloRulesReport(): Promise<SoloRulesReport | null> {
   return apiJson('/api/solo/rules-report', NullableSoloRulesReportSchema);
+}
+
+export interface SoloTunerRequestInput {
+  readonly dataset?: SoloDatasetKey | null;
+  readonly modeId?: string;
+  readonly axes?: Readonly<Record<string, string>>;
+  readonly cellKey?: string;
+  readonly configId?: string;
+  readonly baselineCellKey?: string;
+  readonly baselineConfigId?: string;
+}
+
+export function evaluateSoloTuner(input: SoloTunerRequestInput): Promise<SoloTunerResponse> {
+  return apiJson('/api/solo/tuner', SoloTunerResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify({
+      dataset: input.dataset ?? undefined,
+      modeId: input.modeId,
+      axes: input.axes,
+      cellKey: input.cellKey,
+      configId: input.configId,
+      baselineCellKey: input.baselineCellKey,
+      baselineConfigId: input.baselineConfigId,
+    }),
+  });
+}
+
+export function fetchSoloSweepConfig(
+  dataset: SoloDatasetKey | null = null,
+): Promise<SoloSweepConfigPayload> {
+  const qs = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
+  return apiJson(`/api/solo/sweep-config${qs}`, SoloSweepConfigPayloadSchema);
+}
+
+export function saveSoloSweepConfig(config: SoloSweepConfig): Promise<SaveSoloSweepConfigResponse> {
+  return apiJson('/api/solo/sweep-config', SaveSoloSweepConfigResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(config),
+  });
+}
+
+export function syncSoloFromCosmo(): Promise<SoloCosmoSyncResponse> {
+  return apiJson('/api/solo/sync-cosmo', SoloCosmoSyncResponseSchema, {
+    method: 'POST',
+  });
 }
 
 export function fetchAblationsData(): Promise<AblationsPayload> {

@@ -7,6 +7,7 @@ use crate::api::icon::CachedIconIndex;
 use crate::config::LabdConfig;
 use crate::error::LabdResult;
 use crate::solo::overlay::SoloAudienceOverlay;
+use crate::solo::tuner::{SoloSurrogateCacheKey, SoloSurrogateSession};
 use crate::solo::{SoloDatasetDbSnap, WaveArchRaw};
 use axum::body::Bytes;
 use lablife_audience::{BggCqrModelV3, parse_and_validate_cqr_model_v3};
@@ -335,6 +336,7 @@ pub struct LabdCache {
     solo_waves: StdMutex<SoloWaveCacheMap>,
     solo_datasets: StdMutex<SoloDatasetCacheMap>,
     solo_response_bytes: StdMutex<SoloResponseCacheMap>,
+    solo_surrogate: StdMutex<Option<(SoloSurrogateCacheKey, Arc<SoloSurrogateSession>)>>,
 }
 
 impl LabdCache {
@@ -482,6 +484,25 @@ impl LabdCache {
         val: Arc<SoloDatasetDbSnap>,
     ) {
         lock_unpoison(&self.solo_datasets).insert(db_path, (stamp, val));
+    }
+
+    #[must_use]
+    pub fn get_solo_surrogate(
+        &self,
+        key: &SoloSurrogateCacheKey,
+    ) -> Option<Arc<SoloSurrogateSession>> {
+        lock_unpoison(&self.solo_surrogate)
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| Arc::clone(v))
+    }
+
+    pub fn set_solo_surrogate(
+        &self,
+        key: SoloSurrogateCacheKey,
+        session: Arc<SoloSurrogateSession>,
+    ) {
+        *lock_unpoison(&self.solo_surrogate) = Some((key, session));
     }
 }
 

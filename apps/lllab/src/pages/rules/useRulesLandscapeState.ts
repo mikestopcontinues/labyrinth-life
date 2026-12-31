@@ -75,6 +75,7 @@ export function useRulesLandscapeState() {
   const [requireGatePass, setRequireGatePass] = createSignal(DEFAULT_ELIGIBILITY.requireGatePass);
   const [hydrated, setHydrated] = createSignal(false);
   const [stepBackDepth, setStepBackDepth] = createSignal(0);
+  const [previousRecord, setPreviousRecord] = createSignal<JointRecord | null>(null);
   const [neighborhoodRecords, setNeighborhoodRecords] = createSignal<readonly JointRecord[]>([]);
   const [neighborhoodDetails, setNeighborhoodDetails] = createSignal<
     Record<string, JointConfigDetail>
@@ -516,6 +517,7 @@ export function useRulesLandscapeState() {
   function selectKey(next: string) {
     const cur = activeKey();
     if (!next || next === cur || !isResolvableKey(next)) return;
+    setPreviousRecord(selectedRecord());
     setNeighborhoodPending(needsNeighborhoodFetch(next));
     setStepBackDepth((d) => d + 1);
     setSearchParams({ key: next, targets: undefined }, { replace: false, scroll: false });
@@ -573,6 +575,7 @@ export function useRulesLandscapeState() {
     filter,
     index,
     selectedRecord,
+    previousRecord,
     baselineRecord,
     detailFor,
     detailLoadError,

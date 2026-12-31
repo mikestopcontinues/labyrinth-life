@@ -3,6 +3,7 @@ import { render } from '@solidjs/web';
 import { createSignal, flush, Loading } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SoloDatasetKey, SoloDatasetPayload } from '~/lib/domain/solo';
+import type { SoloSweepConfigPayload } from '~/lib/domain/soloTunerSchemas';
 
 const [mockParams, setMockParams] = createSignal<{
   db?: SoloDatasetKey;
@@ -11,11 +12,16 @@ const [mockParams, setMockParams] = createSignal<{
 }>({});
 
 const mockGetSoloQuery = vi.fn<(dataset: SoloDatasetKey | null) => Promise<SoloDatasetPayload>>();
+const mockGetSoloSweepConfigQuery =
+  vi.fn<(dataset: SoloDatasetKey | null) => Promise<SoloSweepConfigPayload>>();
+const mockSaveSoloSweepConfig = vi.fn();
+const mockSyncSoloFromCosmo = vi.fn();
 
 vi.mock('@solidjs/router', async (importOriginal) => {
   const actual = await importOriginal<typeof SolidRouter>();
   return {
     ...actual,
+    revalidate: vi.fn(),
     useNavigate: () => vi.fn(),
     useSearchParams: () => [
       {
@@ -45,7 +51,18 @@ vi.mock('@solidjs/router', async (importOriginal) => {
 });
 
 vi.mock('~/lib/client/queries', () => ({
-  getSoloQuery: (dataset: SoloDatasetKey | null) => mockGetSoloQuery(dataset),
+  getSoloQuery: Object.assign((dataset: SoloDatasetKey | null) => mockGetSoloQuery(dataset), {
+    key: 'lllab:solo',
+  }),
+  getSoloSweepConfigQuery: Object.assign(
+    (dataset: SoloDatasetKey | null) => mockGetSoloSweepConfigQuery(dataset),
+    { key: 'lllab:solo-sweep-config' },
+  ),
+}));
+
+vi.mock('~/lib/client/api', () => ({
+  saveSoloSweepConfig: (cfg: unknown) => mockSaveSoloSweepConfig(cfg),
+  syncSoloFromCosmo: () => mockSyncSoloFromCosmo(),
 }));
 
 vi.mock('./solo/SoloFrontierPlate', () => ({
@@ -57,6 +74,92 @@ vi.mock('./solo/SoloCalibrationPlate', () => ({
 }));
 
 import SoloProgressPage from './SoloProgressPage';
+
+function makeSweepPayload(): SoloSweepConfigPayload {
+  return {
+    configExists: true,
+    configError: null,
+    cosmoHost: 'cosmo',
+    activeGridSize: 4,
+    totalCoherentCells: 4,
+    modeActiveCells: { 'patron-tour': 3, 'shadow-hunt': 1 },
+    status: null,
+    spaceMeta: {
+      sharedAxes: ['deck_size'],
+      totalCoherentCells: 4,
+      modes: [
+        {
+          modeId: 'patron-tour',
+          label: 'The Grand Tour',
+          shortDescription: 'Stage photo commissions inside a Patron sightline.',
+          totalCoherentCells: 3,
+          axes: [
+            {
+              name: 'motion',
+              label: 'Patron motion',
+              group: 'Mode Rules',
+              description: 'Motion style',
+              options: [
+                { value: 'wandering', label: 'Wandering', hint: 'Steps along arrow' },
+                { value: 'rotate-60', label: 'Rotate 60°', hint: 'Sweeps in place' },
+              ],
+            },
+            {
+              name: 'diva_selfie',
+              label: 'Diva selfie',
+              group: 'Threat & Pace',
+              description: 'Discard matching commission',
+              options: [
+                { value: 'false', label: 'Off', hint: 'Keep commissions' },
+                { value: 'true', label: 'Diva selfie', hint: 'Discard matching' },
+              ],
+            },
+          ],
+          forbiddenPairs: [['motion', 'rotate-60', 'diva_selfie', 'true']],
+          interactions: [],
+        },
+        {
+          modeId: 'shadow-hunt',
+          label: 'Shadow Hunt',
+          shortDescription: 'Evade the stalking Hunter.',
+          totalCoherentCells: 1,
+          axes: [
+            {
+              name: 'deck_size',
+              label: 'Deck clock size',
+              group: 'Shared',
+              description: 'Draw deck size',
+              options: [{ value: '28', label: '28 cards', hint: 'Balanced' }],
+            },
+          ],
+          forbiddenPairs: [],
+          interactions: [],
+        },
+      ],
+    },
+    config: {
+      schemaVersion: 1,
+      updatedAt: '2026-12-30T16:00:00Z',
+      updatedBy: 'test',
+      enabledModes: ['patron-tour', 'shadow-hunt'],
+      modes: {
+        'patron-tour': {
+          motion: ['wandering', 'rotate-60'],
+          diva_selfie: ['false', 'true'],
+        },
+        'shadow-hunt': {
+          deck_size: ['28'],
+        },
+      },
+      sampler: {
+        screenBudget: 12,
+        promoteBudget: 4,
+        minPerModeScreen: 1,
+        frontierAlpha: 0.65,
+      },
+    },
+  };
+}
 
 function makePayload(
   dataset: SoloDatasetKey,
@@ -152,22 +255,30 @@ function settleAsync(remaining = 6): Promise<void> {
 beforeEach(() => {
   setMockParams({});
   mockGetSoloQuery.mockReset();
+  mockGetSoloSweepConfigQuery.mockReset();
+  mockSaveSoloSweepConfig.mockReset();
+  mockSyncSoloFromCosmo.mockReset();
+  mockGetSoloSweepConfigQuery.mockResolvedValue(makeSweepPayload());
 });
 
 afterEach(() => {
   while (disposers.length > 0) disposers.pop()?.();
 });
 
-describe('SoloProgressPage Wave-6 deckMode and dataset switching', () => {
-  it('shows Per-Seed badge on bayes-wave6, updates atomically on bayes switch, and hides status on v7', async () => {
+describe('SoloProgressPage Wave-6 parity and continuous sweep toggles', () => {
+  it('shows Per-Seed badge on bayes-wave6, hides All Tested Configs, updates atomically, and hides status on v7', async () => {
     const w6Payload = makePayload('bayes-wave6', 'bx/w6-per-seed', {
       runId: 'w6-r1',
-      state: 'running',
+      state: 'idle',
       engineMode: 'neural',
       deckMode: 'per-seed',
       host: 'cosmo',
       iteration: 7,
       totalCoherentCells: 120,
+      activeGridSize: 4,
+      configUpdatedAt: null,
+      enabledModes: ['patron-tour', 'shadow-hunt'],
+      warning: null,
       baseMpBgg: 7.4,
       soloVoterShare: 0.22,
       modes: [],
@@ -219,33 +330,102 @@ describe('SoloProgressPage Wave-6 deckMode and dataset switching', () => {
 
     await settleAsync();
 
-    // Initial Wave-6 view displays Per-Seed badge, iteration 7, and Wave-6 row.
+    // All Tested Configs sheet must be removed completely.
+    expect(host.textContent).not.toContain('All Tested Configs');
+    expect(host.textContent).toContain('Explorer Budget & Balance');
+
+    // Initial Wave-6 view displays Per-Seed badge, Idle · Grid Complete sync badge, and iteration 7.
     const statusPlate = () => host.querySelector('#solo-bayes-status');
     expect(statusPlate()?.textContent).toContain('Per-Seed');
     expect(statusPlate()?.textContent).toContain('7');
-    expect(host.textContent).toContain('w6-per-seed');
+    expect(host.textContent).toContain('Idle · Grid Complete');
 
-    // Switch to legacy bayes: while promise is in flight, createDeferred holds previous snapshot atomically.
+    // Switch to legacy bayes: createDeferred holds previous snapshot atomically.
     const select = host.querySelector('#solo-progress-dataset-select') as HTMLSelectElement;
     select.value = 'bayes';
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await settleAsync();
     expect(statusPlate()?.textContent).toContain('Per-Seed');
-    expect(host.textContent).toContain('w6-per-seed');
 
-    // Resolve legacy bayes: rows and bayesStatus commit together; Per-Seed badge disappears cleanly.
+    // Resolve legacy bayes: status updates together and Per-Seed badge disappears cleanly.
     resolveLegacy(legacyPayload);
     await settleAsync();
     expect(statusPlate()?.textContent).toContain('3');
     expect(statusPlate()?.textContent).not.toContain('Per-Seed');
-    expect(host.textContent).toContain('legacy-canonical');
-    expect(host.textContent).not.toContain('w6-per-seed');
 
     // Switch to v7: Bayes status plate hides entirely.
     select.value = 'v7';
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await settleAsync();
     expect(statusPlate()).toBeNull();
-    expect(host.textContent).toContain('anchor');
+  });
+
+  it('toggles modes, validates forbidden-pair wipeouts, and saves valid sweep config updates', async () => {
+    mockGetSoloQuery.mockResolvedValue(makePayload('bayes-wave6', 'bx/w6-1', null));
+    mockSaveSoloSweepConfig.mockResolvedValue({
+      ok: true,
+      config: makeSweepPayload().config,
+      activeGridSize: 3,
+      totalCoherentCells: 4,
+      modeActiveCells: { 'patron-tour': 3, 'shadow-hunt': 0 },
+      cosmoSynced: true,
+      cosmoError: null,
+    });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const dispose = render(
+      () => (
+        <Loading fallback={<div>loading</div>}>
+          <SoloProgressPage />
+        </Loading>
+      ),
+      host,
+    );
+    disposers.push(() => {
+      dispose();
+      host.remove();
+    });
+
+    await settleAsync();
+
+    const saveBtn = () =>
+      [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Save & Apply to Cosmo'),
+      ) as HTMLButtonElement;
+    expect(saveBtn().disabled).toBe(true);
+
+    // Toggle Shadow Hunt off -> 3 active cells remain, Save becomes enabled.
+    const shToggle = host.querySelector(
+      'input[aria-label="Enable Shadow Hunt in continuous testing"]',
+    ) as HTMLInputElement;
+    shToggle.click();
+    flush();
+    expect(host.textContent).toContain('Paused');
+    expect(host.textContent).toContain('3');
+    expect(saveBtn().disabled).toBe(false);
+
+    // Deselect Wandering + Off -> leaves Rotate 60° + Diva selfie (forbidden pair wipeout!).
+    const buttons = [...host.querySelectorAll('button[role="checkbox"]')];
+    buttons
+      .find((b) => b.textContent?.includes('Wandering'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    buttons
+      .find((b) => b.textContent?.includes('Off'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flush();
+    expect(host.textContent).toContain('0 compatible combinations');
+    expect(saveBtn().disabled).toBe(true);
+
+    // Re-enable Wandering -> valid grid returns, Save invokes saveSoloSweepConfig cleanly.
+    buttons
+      .find((b) => b.textContent?.includes('Wandering'))
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flush();
+    expect(saveBtn().disabled).toBe(false);
+    saveBtn().click();
+    await settleAsync();
+    expect(mockSaveSoloSweepConfig).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('pushed live to Cosmo');
   });
 });

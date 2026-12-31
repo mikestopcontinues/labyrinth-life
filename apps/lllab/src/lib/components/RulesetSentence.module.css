@@ -153,6 +153,59 @@
   letter-spacing: 0.04em;
 }
 
+.outcomeStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+  flex-wrap: wrap;
+  padding: 9px 0 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.outcomeMetric {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.outcomeValue {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.outcomeValue strong {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.outcomeCi {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.outcomeDelta {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.outcomeBadges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.outcomeRef {
+  font-size: 10.5px;
+  color: var(--ink-subtle);
+}
+
 .commandRow {
   display: flex;
   align-items: center;

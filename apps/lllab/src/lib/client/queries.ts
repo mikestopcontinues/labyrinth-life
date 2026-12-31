@@ -13,6 +13,7 @@ import {
   fetchRulesData,
   fetchSoloData,
   fetchSoloRulesReport,
+  fetchSoloSweepConfig,
   fetchSweepData,
 } from '~/lib/client/api';
 import type { SoloDatasetKey } from '~/lib/domain/solo';
@@ -46,5 +47,9 @@ export const getSoloQuery = query(
 export const getSoloRulesReportQuery = query(
   () => fetchSoloRulesReport(),
   'lllab:solo-rules-report',
+);
+export const getSoloSweepConfigQuery = query(
+  (dataset: SoloDatasetKey | null = null) => fetchSoloSweepConfig(dataset),
+  'lllab:solo-sweep-config',
 );
 export const getDynamicPageQuery = query((slug: string) => fetchDynamicPage(slug), 'lllab:page');

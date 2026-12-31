@@ -94,6 +94,7 @@ async fn wave6_discovery_stem_sidecar_isolation_and_livesync() -> TestResult {
         solo_dir: data.to_path_buf(),
         repo_root: data.to_path_buf(),
         static_dir: None,
+        solo_cosmo_host: None,
     };
     let cache = LabdCache::new();
 
