@@ -413,16 +413,8 @@ pub fn apply_target_overrides_pure(
     if let Some(cqr_bgg) = next_cqr_bgg {
         next_record.audience.cqr_bgg = Some(cqr_bgg);
     }
-    if let Some(cat_bgg) = record
-        .audience
-        .extra
-        .get("cqrCatalogBgg")
-        .and_then(Value::as_f64)
-    {
-        next_record.audience.extra.insert(
-            "cqrCatalogBgg".to_owned(),
-            Value::from(round3((cat_bgg + d_bgg).clamp(3.0, 9.5))),
-        );
+    if let Some(cat_bgg) = record.audience.cqr_catalog_bgg {
+        next_record.audience.cqr_catalog_bgg = Some(round3((cat_bgg + d_bgg).clamp(3.0, 9.5)));
     }
     if let Some(c80) = record.audience.cqr80 {
         next_record.audience.cqr80 = Some([

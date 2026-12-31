@@ -887,21 +887,22 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
     let base_rs = try_build_ruleset_from_axes(&base_axes).expect("base ruleset");
     let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin sum ruleset");
     let twin_min_rs = try_build_ruleset_from_axes(&twin_min_axes).expect("twin min ruleset");
-    let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, &populated_slices);
-    let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, &populated_slices);
-    let twin_min_poll =
-        lablife_audience::predict_bgg_player_count_poll(&twin_min_rs, &populated_slices);
-    assert_eq!(base_poll.len(), 4);
-    for poll in [&twin_poll, &twin_min_poll] {
-        assert_eq!(poll.len(), 4);
-        for (got, want) in poll.iter().zip(base_poll.iter()) {
-            assert_eq!(got.p, want.p);
-            assert_eq!(got.min, want.min);
-            assert_eq!(got.wait_sec, want.wait_sec);
-            assert_eq!(got.best, want.best);
-            assert_eq!(got.rec, want.rec);
-            assert_eq!(got.not_rec, want.not_rec);
-            assert_eq!(got.verdict, want.verdict);
+    for slices in [&populated_slices[..], &[][..]] {
+        let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, slices);
+        let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, slices);
+        let twin_min_poll = lablife_audience::predict_bgg_player_count_poll(&twin_min_rs, slices);
+        assert_eq!(base_poll.len(), 4);
+        for poll in [&twin_poll, &twin_min_poll] {
+            assert_eq!(poll.len(), 4);
+            for (got, want) in poll.iter().zip(base_poll.iter()) {
+                assert_eq!(got.p, want.p);
+                assert_eq!(got.min, want.min);
+                assert_eq!(got.wait_sec, want.wait_sec);
+                assert_eq!(got.best, want.best);
+                assert_eq!(got.rec, want.rec);
+                assert_eq!(got.not_rec, want.not_rec);
+                assert_eq!(got.verdict, want.verdict);
+            }
         }
     }
 }

@@ -6062,6 +6062,7 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
             social_46p: Some(7.4),
             play_time_min: Some(30.0),
             cqr_bgg: Some(7.6),
+            cqr_catalog_bgg: Some(7.55),
             cqr80: Some([7.2, 8.0]),
             cqr90: Some([7.0, 8.2]),
             prob_bgg750: Some(0.6),
@@ -6096,6 +6097,7 @@ async fn role_health_rater_summary_and_target_overrides_http_contracts() {
     assert_eq!(applied.active_targets, Some([20, 20, 18, 16]));
     assert!(applied.record.ai.eb5.unwrap() < 85.0);
     assert!(applied.record.audience.cqr_bgg.unwrap() < 7.6);
+    assert!(applied.record.audience.cqr_catalog_bgg.unwrap() < 7.55);
     assert!(applied.record.audience.prob_bgg750.unwrap() < 0.6);
 
     // 3. HTTP end-to-end tests for /api/roles/studio initialDeckHealth, POST /api/roles/health,
