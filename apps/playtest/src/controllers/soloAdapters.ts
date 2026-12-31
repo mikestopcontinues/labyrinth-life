@@ -99,7 +99,7 @@ const toSoloTilePos = (pos: WireSoloState['explorer']['pos']): TilePos => ({
  * Resolves the authoritative solo active mover for board lighting, hide-set
  * filtering, route filament origin, and active chevron/lift rendering.
  */
-export const resolveSoloActiveMover = (state: WireSoloState): ActiveMoverDescriptor | null => {
+const resolveSoloActiveMover = (state: WireSoloState): ActiveMoverDescriptor | null => {
   if (state.phase.kind === 'move') {
     const actor = state.phase.actor;
     const exp = resolveSoloActorExplorer(state, actor);

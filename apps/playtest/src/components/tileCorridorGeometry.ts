@@ -19,7 +19,6 @@ export const HEX_GRID_R = STATIC_CARD_GEOMETRY.standard.frontStrokeCenterRadius;
  * within 0.3px of the rotation origin `(0, 0)`.
  */
 export const EXPLORER_DART_POINTS = '9.2,0 -5.8,-6.6 -2.6,0 -5.8,6.6';
-export const EXPLORER_PREVIEW_DART_POINTS = '10.0,0 -6.4,-7.0 -2.9,0 -6.4,7.0';
 
 type NonWallTileType = Exclude<TileType, 'wall'>;
 

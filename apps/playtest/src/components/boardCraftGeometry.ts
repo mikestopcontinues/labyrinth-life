@@ -97,7 +97,7 @@ export const computePieceParallaxOffset = (
   };
 };
 
-export interface ExtrudedWallFacet {
+interface ExtrudedWallFacet {
   readonly d: string;
   readonly fill: string;
   readonly depth: number;
