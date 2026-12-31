@@ -152,13 +152,14 @@ fn compute_wave_cqr_deltas(axes: &RulesetAxes) -> AudienceResult<WaveCqrDeltas> 
         other => return Err(invalid_axis("faith_mode", other)),
     }
 
-    // 7. 2P Twin Explorers (`in_box_best_2p` lift)
+    // 7. 2P Twin Explorers (mode-neutral; honest teach & two-handed bookkeeping overhead)
     match axes.two_player_mode.as_str() {
         "" | "standard" => {}
         "twin-explorers-min" | "twin-explorers-sum" => {
             d.is_twin_2p = true;
             d.teach_min += 0.18;
-            d.agency += 0.010;
+            d.ap_tax += 0.012;
+            d.legib_tax += 0.012;
         }
         other => return Err(invalid_axis("two_player_mode", other)),
     }

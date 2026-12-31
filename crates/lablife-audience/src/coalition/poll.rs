@@ -1,5 +1,5 @@
 use super::{BggPlayerCountPollRow, PlayerCountTelemetrySlice, round4};
-use lablife_core::{CommandMode, RulesetConfig, TurnOrderMode, TwoPlayerMode};
+use lablife_core::{CommandMode, RulesetConfig, TurnOrderMode};
 
 /// Projects the BGG community 2P–5P player-count poll (`best` / `recommended` / `not_recommended`)
 /// from per-player-count game duration, turn wait time, skill lift, and sudden-death telemetry.
@@ -33,14 +33,7 @@ pub fn predict_bgg_player_count_poll(
             let downtime_penalty = ((f64::from(mean_wait_sec) - 125.0) / 110.0).clamp(0.0, 1.0);
             let duration_penalty = ((f64::from(estimated_minutes) - 35.0) / 45.0).clamp(0.0, 1.0);
             let sd_deadlock_penalty = (1.8 * sd_rate + 3.0 * dl_rate).clamp(0.0, 1.0);
-            let two_player_solitaire_tax = if p_count == 2 {
-                match ruleset.two_player_mode {
-                    TwoPlayerMode::Standard => 0.11,
-                    TwoPlayerMode::TwinExplorersMin | TwoPlayerMode::TwinExplorersSum => 0.04,
-                }
-            } else {
-                0.0
-            };
+            let two_player_solitaire_tax = if p_count == 2 { 0.03 } else { 0.0 };
             let crowd_chaos_tax = if p_count >= 5 {
                 0.12 * ((p_count - 4) as f64)
                     * if ruleset.command_mode == CommandMode::PositionalOnly {

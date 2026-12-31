@@ -732,7 +732,7 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         "expected positive net OpenMarket BGG lift on fixed telemetry, got {mkt_delta:+.4}"
     );
 
-    // 3. Twin Explorers lifts 2P in-box desirability (`in_box_best_2p` index in DENSE_FEATURE_SPECS)
+    // 3. Twin Explorers receives no unearned 2P CQR gift on identical telemetry.
     let mut twin_axes = base_axes.clone();
     twin_axes.two_player_mode = "twin-explorers-sum".into();
     let (twin_out, twin_dbg) =
@@ -742,12 +742,17 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         .position(|(name, _)| *name == "in_box_best_2p")
         .expect("in_box_best_2p feature");
     assert!(
-        twin_dbg.dense76[best_2p_idx] > base_dbg.dense76[best_2p_idx] + 0.03,
-        "expected Twin Explorers to lift in_box_best_2p ({} vs {})",
+        twin_dbg.dense76[best_2p_idx] <= base_dbg.dense76[best_2p_idx] + 0.001,
+        "Twin Explorers must not receive an unearned in_box_best_2p gift ({} vs {})",
         twin_dbg.dense76[best_2p_idx],
         base_dbg.dense76[best_2p_idx]
     );
-    assert!(twin_out.cqr_bgg >= base_out.cqr_bgg);
+    assert!(
+        twin_out.cqr_bgg <= base_out.cqr_bgg,
+        "Twin Explorers ({}) must not beat Standard 2P ({}) on identical telemetry",
+        twin_out.cqr_bgg,
+        base_out.cqr_bgg
+    );
 
     // 4. Coherence guards: dual-sanctuary, OpenMarket+Crossroads3, Creativity=BoardOrMarket+BlindDeck
     let mut luck_sanc = base_axes.clone();
@@ -814,18 +819,15 @@ fn cqr_v3_wave_b_and_1_to_5p_calibration_invariants() {
         Err(AudienceError::InvalidAxisCombination(_))
     ));
 
-    // Twin Explorers should lift the 2P poll approval relative to standard 2P
+    // Standard and Twin Explorers produce identical 2P poll results on identical telemetry.
     let base_rs = try_build_ruleset_from_axes(&base_axes).expect("base ruleset");
     let twin_rs = try_build_ruleset_from_axes(&twin_axes).expect("twin ruleset");
     let base_poll = lablife_audience::predict_bgg_player_count_poll(&base_rs, &[]);
     let twin_poll = lablife_audience::predict_bgg_player_count_poll(&twin_rs, &[]);
     assert_eq!(base_poll.len(), 4);
-    assert!(
-        twin_poll[0].best > base_poll[0].best,
-        "expected Twin Explorers to lift 2P best% ({} vs {})",
-        twin_poll[0].best,
-        base_poll[0].best
-    );
+    assert_eq!(twin_poll[0].best, base_poll[0].best);
+    assert_eq!(twin_poll[0].rec, base_poll[0].rec);
+    assert_eq!(twin_poll[0].not_rec, base_poll[0].not_rec);
 }
 
 #[test]

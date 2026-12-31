@@ -87,11 +87,7 @@ fn compute_seat_curves(p: &AxisProjections<'_>, pacing: &PacingSummary) -> SeatC
         let downtime_pen = ((wait_sec - 120.0) / 110.0).clamp(0.0, 1.0);
         let duration_pen = ((seat_min - 45.0) / 40.0).clamp(0.0, 1.0);
         let sd_pen = (1.85 * pacing.sd_frac).clamp(0.0, 1.0);
-        let two_p_solitaire = if p_count == 2 {
-            (if p.wave.is_twin_2p { 0.02f64 } else { 0.10f64 } - 0.35 * p.fresh_spatial).max(0.0)
-        } else {
-            0.0
-        };
+        let two_p_solitaire = if p_count == 2 { 0.02f64 } else { 0.0 };
         let crowd_chaos = if p_count >= 5 {
             0.115 * ((p_count - 4) as f64) * p.cmd_crowd_factor
                 + p.steps_chaos * ((p_count - 4) as f64)
