@@ -2,6 +2,7 @@ import { THEME_CATALOG } from '@lablife/contract';
 import * as v from 'valibot';
 
 export const SoloDatasetKeySchema = v.picklist([
+  'bayes-wave65',
   'bayes-wave6',
   'bayes',
   'v7b-cosmo',
@@ -25,6 +26,10 @@ export type SoloDatasetKey = v.InferOutput<typeof SoloDatasetKeySchema>;
 export const SOLO_DATASET_META: Readonly<
   Record<SoloDatasetKey, { readonly filename: string; readonly label: string }>
 > = {
+  'bayes-wave65': {
+    filename: 'solo-bayes-wave65.sqlite',
+    label: 'Wave 6.5 · Extended Space & v3.5 Metrics',
+  },
   'bayes-wave6': {
     filename: 'solo-bayes-wave6.sqlite',
     label: 'Wave 6 · Per-Seed Cross-Mode Bayes',
@@ -50,9 +55,9 @@ export const SOLO_DATASET_META: Readonly<
   phase0: { filename: 'solo-sweep.sqlite', label: 'Sweep · solo-sweep.sqlite' },
 };
 
-/** True for cross-mode Bayes explorer datasets (`bayes-wave6` and legacy `bayes`). */
+/** True for cross-mode Bayes explorer datasets (`bayes-wave65`, `bayes-wave6`, and legacy `bayes`). */
 export function isSoloBayesDataset(dataset: SoloDatasetKey | undefined): boolean {
-  return dataset === 'bayes-wave6' || dataset === 'bayes';
+  return dataset === 'bayes-wave65' || dataset === 'bayes-wave6' || dataset === 'bayes';
 }
 
 /** Formats a Bayes status `deckMode` wire string into a concise display label. */

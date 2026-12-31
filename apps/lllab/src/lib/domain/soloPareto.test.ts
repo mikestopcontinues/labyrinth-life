@@ -258,7 +258,8 @@ describe('soloPareto domain helpers', () => {
     });
   });
 
-  it('parses bayes-wave6 and legacy bayes status schemas and formats deckMode labels', () => {
+  it('parses bayes-wave65, bayes-wave6, and legacy bayes status schemas and formats deckMode labels', () => {
+    expect(isSoloBayesDataset('bayes-wave65')).toBe(true);
     expect(isSoloBayesDataset('bayes-wave6')).toBe(true);
     expect(isSoloBayesDataset('bayes')).toBe(true);
     expect(isSoloBayesDataset('v7')).toBe(false);

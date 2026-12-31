@@ -7,8 +7,7 @@ set -eu
 COSMO_HOST="${COSMO_HOST:-cosmo}"
 LOCAL_DATA_DIR="${LLLAB_SOLO_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lablife}"
 REMOTE_DATA_DIR_OVERRIDE="${COSMO_SOLO_DATA_DIR:-}"
-DB_NAME="solo-bayes-wave6.sqlite"
-STATUS_NAME="solo-bayes-wave6-status.json"
+DB_STEM="${SOLO_BAYES_DB_STEM:-}"
 
 for tool in ssh mktemp; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -16,6 +15,23 @@ for tool in ssh mktemp; do
     exit 1
   fi
 done
+
+if [ -z "$DB_STEM" ]; then
+  DB_STEM="$(
+    ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$COSMO_HOST" sh -s -- "$REMOTE_DATA_DIR_OVERRIDE" <<'REMOTE_DETECT_EOF'
+set -eu
+DATA_DIR="${1:-${XDG_DATA_HOME:-$HOME/.local/share}/lablife}"
+if [ -f "$DATA_DIR/solo-bayes-wave65.sqlite" ]; then
+  printf 'solo-bayes-wave65\n'
+else
+  printf 'solo-bayes-wave6\n'
+fi
+REMOTE_DETECT_EOF
+  )"
+fi
+
+DB_NAME="${DB_STEM}.sqlite"
+STATUS_NAME="${DB_STEM}-status.json"
 
 mkdir -p "$LOCAL_DATA_DIR"
 
