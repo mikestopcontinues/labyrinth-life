@@ -29,7 +29,7 @@ const COSMO_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 #[must_use]
 pub fn build_remote_push_cmd(expected_len: usize) -> String {
     format!(
-        "sh -c 'set -eu; D=\"${{COSMO_SOLO_DATA_DIR:-${{XDG_DATA_HOME:-$HOME/.local/share}}/lablife}}\"; mkdir -p \"$D\"; T=$(mktemp \"$D/.solo-sweep-config.json.tmp.XXXXXX\"); trap \"rm -f \\\"$T\\\"\" EXIT INT TERM; cat > \"$T\"; [ \"$(wc -c < \"$T\" | tr -d \"[:space:]\")\" -eq {expected_len} ]; mv -f \"$T\" \"$D/solo-sweep-config.json\"; trap - EXIT INT TERM'"
+        "sh -c 'set -eu; D=\"${{COSMO_SOLO_DATA_DIR:-${{XDG_DATA_HOME:-$HOME/.local/share}}/lablife}}\"; mkdir -p \"$D\"; T=$(mktemp \"$D/.solo-sweep-config.json.tmp.XXXXXX\"); trap \"rm -f -- \\\"\\$T\\\"\" EXIT INT TERM; cat > \"$T\"; [ \"$(wc -c < \"$T\" | tr -d \"[:space:]\")\" -eq {expected_len} ]; mv -f \"$T\" \"$D/solo-sweep-config.json\"; trap - EXIT INT TERM'"
     )
 }
 
@@ -210,34 +210,59 @@ pub fn build_cosmo_push_ssh_command(host: &str, expected_len: usize) -> LabdResu
     Ok(cmd)
 }
 
+#[cfg(unix)]
+async fn send_pgid_signal(pgid: u32, sig: &str) {
+    let neg_pgid = format!("-{pgid}");
+    let _ = Command::new("kill")
+        .args([sig, "--", &neg_pgid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+#[cfg(unix)]
+async fn pgid_is_alive(pgid: u32) -> bool {
+    let neg_pgid = format!("-{pgid}");
+    Command::new("kill")
+        .args(["-0", "--", &neg_pgid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(unix)]
+async fn wait_for_pgid_gone(pgid: u32, max_wait: Duration) {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    let mut ticks = 0u32;
+    while pgid_is_alive(pgid).await {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        ticks += 1;
+        if ticks.is_multiple_of(8) {
+            send_pgid_signal(pgid, "-KILL").await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn kill_process_group_and_wait(child: &mut Child, pid: Option<u32>, grace: Duration) {
     #[cfg(unix)]
     if let Some(pgid) = pid {
-        let neg_pgid = format!("-{pgid}");
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &neg_pgid])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        if tokio::time::timeout(grace, child.wait()).await.is_ok() {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &neg_pgid])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
-            return;
+        send_pgid_signal(pgid, "-TERM").await;
+        let child_reaped = matches!(tokio::time::timeout(grace, child.wait()).await, Ok(Ok(_)));
+        if !child_reaped || pgid_is_alive(pgid).await {
+            send_pgid_signal(pgid, "-KILL").await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            wait_for_pgid_gone(pgid, Duration::from_secs(3)).await;
         }
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &neg_pgid])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        return;
     }
     #[cfg(not(unix))]
     let _ = (pid, grace);
@@ -461,6 +486,12 @@ pub(super) async fn run_script_supervised(
                 let _ = done_tx.send(SupervisorOutcome::TimedOut);
             }
             SelectOutcome::Finished(out_buf, err_buf, Ok(status)) => {
+                #[cfg(unix)]
+                if let Some(pgid) = pid
+                    && pgid_is_alive(pgid).await
+                {
+                    kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
+                }
                 let _ = done_tx.send(SupervisorOutcome::Exited {
                     status,
                     out_buf,
@@ -468,6 +499,12 @@ pub(super) async fn run_script_supervised(
                 });
             }
             SelectOutcome::Finished(_, _, Err(e)) => {
+                #[cfg(unix)]
+                if let Some(pgid) = pid
+                    && pgid_is_alive(pgid).await
+                {
+                    kill_process_group_and_wait(&mut child, pid, Duration::from_millis(500)).await;
+                }
                 let _ = done_tx.send(SupervisorOutcome::WaitError(e.to_string()));
             }
         }

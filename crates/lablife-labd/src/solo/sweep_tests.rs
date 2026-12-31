@@ -1,5 +1,5 @@
 //! Unit & regression tests for atomic byte-verified SSH push commands and detached
-//! process-group teardown on caller future drop.
+//! process-group teardown on caller future drop and timeout.
 
 use super::{build_remote_push_cmd, run_script_supervised};
 use std::error::Error;
@@ -75,6 +75,16 @@ async fn remote_push_cmd_enforces_exact_byte_count_and_cleans_up_temp_files() ->
     assert!(trunc_res.is_err(), "truncated stdin must fail non-zero");
     assert_eq!(fs::read(&target)?, updated);
     assert_eq!(leftover_temp_files(tmp.path())?, Vec::<String>::new());
+
+    // (d) Literal `$` in COSMO_SOLO_DATA_DIR still cleans up temp file on failure.
+    let dollar_dir = tmp.path().join("dir$literal");
+    fs::create_dir_all(&dollar_dir)?;
+    let dollar_fail = run_push_cmd(&dollar_dir, updated.len(), truncated).await;
+    assert!(
+        dollar_fail.is_err(),
+        "truncated stdin in dir$literal must fail"
+    );
+    assert_eq!(leftover_temp_files(&dollar_dir)?, Vec::<String>::new());
     Ok(())
 }
 
@@ -92,33 +102,28 @@ async fn wait_for_pid_file(pid_file: &Path) -> Result<u32, Box<dyn Error>> {
 }
 
 #[cfg(unix)]
-async fn is_process_alive(pid: u32) -> bool {
-    let Ok(out) = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "stat="])
+async fn kill_zero_succeeds(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .status()
         .await
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    !stat.is_empty() && !stat.starts_with('Z')
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn dropping_supervised_sync_kills_descendants_before_releasing_lock() -> TestResult {
+async fn dropping_supervised_sync_kills_term_resistant_descendant_before_releasing_lock()
+-> TestResult {
     let tmp = tempdir()?;
     let pid_file = tmp.path().join("grandchild.pid");
     let script_path = tmp.path().join("spawn_grandchild.sh");
     fs::write(
         &script_path,
         format!(
-            "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nwait\n",
+            "#!/bin/sh\nsh -c \"trap '' TERM; exec sleep 30\" &\necho $! > \"{}\"\nwait\n",
             pid_file.display()
         ),
     )?;
@@ -136,32 +141,59 @@ async fn dropping_supervised_sync_kills_descendants_before_releasing_lock() -> T
         pid = wait_for_pid_file(&pid_file) => pid?,
     };
     assert!(
-        is_process_alive(child_pid).await,
-        "grandchild should be live before drop"
+        kill_zero_succeeds(child_pid).await,
+        "TERM-resistant descendant should be live before drop"
     );
 
     // Simulate HTTP client disconnect by dropping the future mid-execution.
     drop(fut);
 
-    // Acquiring the mutex proves the detached supervisor finished group teardown & wait.
-    let reacquired = tokio::time::timeout(Duration::from_secs(5), lock.lock()).await;
+    // Zero post-lock retry loop: mutex must only release AFTER the kernel reports descendant gone.
+    let reacquired = tokio::time::timeout(Duration::from_secs(6), lock.lock()).await;
     assert!(
         reacquired.is_ok(),
         "supervisor must release solo_sync_lock after teardown"
     );
-    drop(reacquired);
-
-    let mut dead = false;
-    for _ in 0..50 {
-        if !is_process_alive(child_pid).await {
-            dead = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     assert!(
-        dead,
-        "descendant pid {child_pid} still alive after supervised drop"
+        !kill_zero_succeeds(child_pid).await,
+        "TERM-resistant descendant pid {child_pid} still alive immediately after lock reacquisition"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervised_sync_timeout_kills_term_resistant_descendant_before_releasing_lock()
+-> TestResult {
+    let tmp = tempdir()?;
+    let pid_file = tmp.path().join("timeout_grandchild.pid");
+    let script_path = tmp.path().join("spawn_timeout_grandchild.sh");
+    fs::write(
+        &script_path,
+        format!(
+            "#!/bin/sh\nsh -c \"trap '' TERM; exec sleep 30\" &\necho $! > \"{}\"\nwait\n",
+            pid_file.display()
+        ),
+    )?;
+
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let guard = Arc::clone(&lock).lock_owned().await;
+    let mut cmd = Command::new("sh");
+    cmd.arg(&script_path);
+
+    let res = run_script_supervised(cmd, Duration::from_millis(200), guard).await;
+    assert!(res.is_err(), "expected timeout error");
+    let child_pid = wait_for_pid_file(&pid_file).await?;
+
+    // Wait on lock so we observe the post-supervisor state immediately (zero sleep loop).
+    let reacquired = tokio::time::timeout(Duration::from_secs(6), lock.lock()).await;
+    assert!(
+        reacquired.is_ok(),
+        "supervisor must release solo_sync_lock after timeout teardown"
+    );
+    assert!(
+        !kill_zero_succeeds(child_pid).await,
+        "TERM-resistant descendant pid {child_pid} still alive immediately after timeout return"
     );
     Ok(())
 }
