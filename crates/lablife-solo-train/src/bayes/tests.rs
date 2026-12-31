@@ -638,13 +638,32 @@ fn twin_and_patron_symmetric_ablations_and_wave65_extremes_play_cleanly() {
             .iter()
             .any(|a| a.kind == "no-collision")
     );
-    // Panorama Patron Tour must receive `no-panorama`.
+    // Panorama Patron Tour emits `no-panorama` only when cap >= 3 (cap=2 == StrictSightline).
     let patron = champs
         .iter()
         .find(|c| c.archetype.key() == MODE_PATRON_TOUR)
         .expect("patron champ");
     assert!(
         signature_ablations_for(patron)
+            .iter()
+            .any(|a| a.kind == "no-panorama")
+    );
+    let mut patron_p2 = patron.clone();
+    if let SoloArchetypeConfig::PatronTour { scoring, .. } = &mut patron_p2.archetype {
+        *scoring = PatronScoring::DistanceScaled { cap: 2 };
+    }
+    assert!(
+        !signature_ablations_for(&patron_p2)
+            .iter()
+            .any(|a| a.kind == "no-panorama"),
+        "panorama-2 equals StrictSightline and must not emit no-panorama"
+    );
+    let mut patron_p4 = patron.clone();
+    if let SoloArchetypeConfig::PatronTour { scoring, .. } = &mut patron_p4.archetype {
+        *scoring = PatronScoring::DistanceScaled { cap: 4 };
+    }
+    assert!(
+        signature_ablations_for(&patron_p4)
             .iter()
             .any(|a| a.kind == "no-panorama")
     );
@@ -672,6 +691,51 @@ fn twin_and_patron_symmetric_ablations_and_wave65_extremes_play_cleanly() {
 }
 
 #[test]
+fn reconstruct_from_snapshot_rejects_mismatched_score_version_notes() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let make_row = |notes: &str| lablife_store::solo::SoloDatasetConfigRow {
+        config_id: "cfg-1".into(),
+        archetype: MODE_SHADOW_HUNT.into(),
+        label: "bx/shadow-test".into(),
+        is_control: false,
+        config_json: "{}".into(),
+        total: 80.0,
+        sk: 80.0,
+        dr: 80.0,
+        tn: 80.0,
+        ae: 80.0,
+        sf: 80.0,
+        mn: 80.0,
+        pass_phase0: true,
+        notes: notes.into(),
+    };
+    for bad in [
+        "v3-stabilized: SK(gated)+DR(Q_cons+entropy)+TN+AE+SF+MN",
+        "v2-screen: 4-pillar(SK+DR+TN[clb32-only]+AE)/0.80",
+        "v3.5-rebalanced-extra: missing colon delimiter",
+        "",
+    ] {
+        let err = reconstruct_from_snapshot(&space, &[make_row(bad)], &[], 7.40, 0.22)
+            .expect_err("mismatched version must fail closed")
+            .to_string();
+        assert!(
+            err.contains("incompatible score version") && err.contains("solo-bayes-wave65.sqlite"),
+            "unexpected error for `{bad}`: {err}"
+        );
+    }
+    for ok in [
+        "v3.5-screen: 4-pillar(SK+DR[tight-knees+w3]+TN[clb32-only]+AE[u90])/0.80",
+        "v3.5-rebalanced: SK(gated)+DR(tight-knees+w3)+TN(dual-band)+AE(u90)+SF(soft)+MN(EB-JSD)",
+    ] {
+        assert!(
+            reconstruct_from_snapshot(&space, &[make_row(ok)], &[], 7.40, 0.22).is_ok(),
+            "expected `{ok}` to be accepted"
+        );
+    }
+}
+
+#[test]
+#[ignore = "slow diagnostic probe; run with -- --ignored"]
 fn twin_mn_probe_measures_before_and_after_synergy_and_collision_ablations() {
     let space = build_solo_multi_mode_space().expect("space");
     let cards = build_canonical_cards(SoloDeckMode::Canonical)

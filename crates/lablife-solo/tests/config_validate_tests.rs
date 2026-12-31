@@ -1,6 +1,6 @@
 use lablife_solo::config::{
     CharmCommandTreatment, ClockCoupling, HunterMotion, RivalBoardMode, SoloArchetypeConfig,
-    SoloConfig, StalkerBountyMode, UsurperObsession,
+    SoloConfig, StalkerBountyMode, TwinCollisionRule, UsurperObsession,
 };
 
 #[test]
@@ -119,6 +119,21 @@ fn the_other_you_validation_guards_enforce_bounds_and_persona_reserve() {
             "{label}: got {err}"
         );
     }
+
+    // `TwinCollisionRule::None` is strictly reserved for `is_control = true` ablation configs.
+    let mut non_ctrl_none = SoloConfig::other_you_baseline();
+    non_ctrl_none.is_control = false;
+    if let SoloArchetypeConfig::TheOtherYou { collision_rule, .. } = &mut non_ctrl_none.archetype {
+        *collision_rule = TwinCollisionRule::None;
+    }
+    let err = non_ctrl_none
+        .validate()
+        .expect_err("non-control TwinCollisionRule::None must fail")
+        .to_string();
+    assert!(err.contains("is_control"), "got: {err}");
+    let mut ctrl_none = non_ctrl_none;
+    ctrl_none.is_control = true;
+    assert!(ctrl_none.validate().is_ok());
 
     for bad_steps in [0u8, 6u8] {
         let mut cfg = SoloConfig::other_you_baseline();

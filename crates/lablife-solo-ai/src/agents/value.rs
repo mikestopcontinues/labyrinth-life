@@ -413,7 +413,9 @@ pub fn evaluate_state_lexicographic(state: &SoloState) -> f32 {
                     if (cm & comm_mask) != 0 {
                         ray_matches += 1;
                         min_d = min_d.min(hex_distance(state.explorer.pos.coord, c));
-                        if matches!(scoring, PatronScoring::DistanceScaled { .. }) && ri >= 2 {
+                        if matches!(scoring, PatronScoring::DistanceScaled { cap } if *cap >= 3)
+                            && ri >= 2
+                        {
                             score += 0.02;
                         }
                         if taste_comm_mask != 0 && (cm & taste_comm_mask) != 0 {

@@ -10,7 +10,11 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 const CONFIRM_DIRS: [&str; 2] = ["solo-confirm-v1-per-seed", "solo-confirm-v1"];
-const BAYES_STATUS_FILES: [&str; 2] = ["solo-bayes-wave6-status.json", "solo-bayes-status.json"];
+const BAYES_STATUS_FILES: [&str; 3] = [
+    "solo-bayes-wave65-status.json",
+    "solo-bayes-wave6-status.json",
+    "solo-bayes-status.json",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConvergenceSoloStamps {

@@ -366,7 +366,7 @@ pub fn signature_ablations_for(cfg: &SoloConfig) -> Vec<BayesAblationSpec> {
                     ablated: c,
                 });
             }
-            if matches!(scoring, PatronScoring::DistanceScaled { .. }) {
+            if matches!(scoring, PatronScoring::DistanceScaled { cap } if *cap >= 3) {
                 let mut c = cfg.clone();
                 c.label = format!("{}#no-panorama", cfg.label);
                 c.is_control = true;

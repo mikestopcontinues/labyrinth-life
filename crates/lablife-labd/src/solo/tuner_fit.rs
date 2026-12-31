@@ -96,7 +96,7 @@ pub struct SoloSurrogateSession {
     pub global_bests: SoloJumpTargets,
 }
 
-/// Builds and caches the canonical Wave-6 `MultiModeFactorSpace` (`18,288` coherent cells).
+/// Builds and caches the canonical Wave-6.5 `MultiModeFactorSpace` (`43,200` coherent cells).
 pub fn try_canonical_wave6_multi_mode_space() -> LabdResult<&'static MultiModeFactorSpace> {
     static SPACE: OnceLock<Result<MultiModeFactorSpace, String>> = OnceLock::new();
     let res = SPACE.get_or_init(|| {

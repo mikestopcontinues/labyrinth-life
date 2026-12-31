@@ -1,6 +1,6 @@
 use super::{
     CharmCommandTreatment, ClockCoupling, HunterMotion, RivalBoardMode, SoloArchetypeConfig,
-    SoloConfig, StalkerBountyMode, UsurperObsession,
+    SoloConfig, StalkerBountyMode, TwinCollisionRule, UsurperObsession,
 };
 use crate::error::SoloError;
 
@@ -48,10 +48,16 @@ impl SoloConfig {
                 goal_quota_each,
                 lives,
                 follow_steps,
+                collision_rule,
                 mentor_persona,
                 muse_on_bank,
                 ..
             } => {
+                if *collision_rule == TwinCollisionRule::None && !self.is_control {
+                    return Err(invalid_cfg(
+                        "TwinCollisionRule::None is reserved for is_control ablation configs",
+                    ));
+                }
                 if *goal_entries_to_bank == 0 || *goal_quota_each == 0 || *lives == 0 {
                     return Err(invalid_cfg(
                         "TheOtherYou entries, quota, and lives must be >= 1",

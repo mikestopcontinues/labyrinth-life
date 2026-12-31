@@ -294,6 +294,11 @@ fn compute_ae_pillar(best: &SoloEvalSummary) -> f32 {
     (uniq_score + stall_rot_score + raw_rot_hinge + noprog_score).clamp(0.0, 100.0)
 }
 
+/// Single-source version prefixes stamped into `solo_scores.notes` so resumed Bayes runs fail
+/// closed instead of mixing incompatible score scales across waves.
+pub const SOLO_SCORE_VERSION_PREFIX: &str = "v3.5-rebalanced";
+pub const SOLO_SCREEN_SCORE_VERSION_PREFIX: &str = "v3.5-screen";
+
 /// Stage A (`Screen`) solo score over `(Rnd, Grd, Clb32)` only — omits weak 0-sim `Pol` and
 /// drops the `[55%, 85%]` expert-band win-rate penalty so `Clb32` is scored strictly on the
 /// `[22%, 55%]` human accessibility band (55 pts in `TN`), renormalized over the 4 measured
@@ -330,7 +335,9 @@ pub fn compute_solo_screen_score(
         sf: 0.0,
         mn: 0.0,
         pass_phase0,
-        notes: "v2-screen: 4-pillar(SK+DR+TN[clb32-only]+AE)/0.80 [no pol; SF/MN pending]".into(),
+        notes: format!(
+            "{SOLO_SCREEN_SCORE_VERSION_PREFIX}: 4-pillar(SK+DR[tight-knees+w3]+TN[clb32-only]+AE[u90])/0.80 [no pol; SF/MN pending]"
+        ),
     }
 }
 
@@ -434,12 +441,13 @@ pub fn compute_solo_score(
         && clb.win_rate >= 0.20
         && rnd.win_rate <= 0.18;
     let notes = if orc.is_some() && !ablations.is_empty() {
-        "v3.5-rebalanced: SK(gated)+DR(tight-knees+w3)+TN(dual-band)+AE(u90)+SF(soft)+MN(EB-JSD)"
-            .into()
+        format!(
+            "{SOLO_SCORE_VERSION_PREFIX}: SK(gated)+DR(tight-knees+w3)+TN(dual-band)+AE(u90)+SF(soft)+MN(EB-JSD)"
+        )
     } else if !ablations.is_empty() {
-        "v3.5-rebalanced: SK+DR+TN+AE+MN(EB-JSD) [matched-oracle pending]".into()
+        format!("{SOLO_SCORE_VERSION_PREFIX}: SK+DR+TN+AE+MN(EB-JSD) [matched-oracle pending]")
     } else {
-        "v3.5-rebalanced: preliminary [ablations & matched-oracle pending]".into()
+        format!("{SOLO_SCORE_VERSION_PREFIX}: preliminary [ablations & matched-oracle pending]")
     };
 
     SoloScoreBreakdown {

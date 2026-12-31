@@ -11,7 +11,10 @@ use lablife_lab::surrogate::{
     EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeObservation,
 };
 use lablife_solo::config::SoloConfig;
-use lablife_solo_ai::{SoloEvalSummary, SoloScoreBreakdown, compute_solo_screen_score};
+use lablife_solo_ai::{
+    SOLO_SCORE_VERSION_PREFIX, SOLO_SCREEN_SCORE_VERSION_PREFIX, SoloEvalSummary,
+    SoloScoreBreakdown, compute_solo_screen_score,
+};
 use lablife_store::solo::{SoloDatasetConfigRow, SoloDatasetEvalRow, SoloEvalRow};
 use std::collections::{BTreeMap, HashMap};
 
@@ -138,6 +141,34 @@ fn dataset_eval_to_summary(row: &SoloDatasetConfigRow, ev: &SoloDatasetEvalRow) 
     }
 }
 
+fn is_compatible_score_notes(notes: &str) -> bool {
+    let trimmed = notes.trim();
+    trimmed
+        .strip_prefix(SOLO_SCORE_VERSION_PREFIX)
+        .is_some_and(|rest| rest.starts_with(':'))
+        || trimmed
+            .strip_prefix(SOLO_SCREEN_SCORE_VERSION_PREFIX)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Fails closed when resuming a SQLite DB whose existing `solo_scores.notes` rows were scored
+/// under an older or mismatched scoring formula, preventing silent `Screen`/`High` scale mixing.
+pub fn ensure_compatible_score_versions(configs: &[SoloDatasetConfigRow]) -> Result<()> {
+    for row in configs {
+        if row.is_control {
+            continue;
+        }
+        if !is_compatible_score_notes(&row.notes) {
+            anyhow::bail!(
+                "refusing to resume DB with incompatible score version on `{}` (notes={:?}); expected `{SOLO_SCREEN_SCORE_VERSION_PREFIX}:...` or `{SOLO_SCORE_VERSION_PREFIX}:...` — start a fresh Wave-6.5 DB (e.g., solo-bayes-wave65.sqlite) instead of mixing score versions",
+                row.label,
+                row.notes
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Reconstructs `MultiModeObservation`s and `EvaluatedCellRecord`s from an existing SQLite
 /// snapshot on resume.
 ///
@@ -155,6 +186,7 @@ pub fn reconstruct_from_snapshot(
     Vec<MultiModeObservation>,
     HashMap<MultiModeCellId, EvaluatedCellRecord>,
 )> {
+    ensure_compatible_score_versions(configs)?;
     let mut evals_by_cfg: HashMap<&str, HashMap<&str, &SoloDatasetEvalRow>> = HashMap::new();
     for ev in evals {
         evals_by_cfg

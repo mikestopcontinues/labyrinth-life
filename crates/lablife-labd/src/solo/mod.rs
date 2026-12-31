@@ -42,6 +42,11 @@ pub const SOLO_RULES_REPORT_FILENAME: &str = "solo-rules-report.json";
 
 const SOLO_DATASETS: &[(&str, &str, &str)] = &[
     (
+        "bayes-wave65",
+        "solo-bayes-wave65.sqlite",
+        "Wave 6.5 · Extended Space & v3.5 Metrics",
+    ),
+    (
         "bayes-wave6",
         "solo-bayes-wave6.sqlite",
         "Wave 6 · Per-Seed Cross-Mode Bayes",
