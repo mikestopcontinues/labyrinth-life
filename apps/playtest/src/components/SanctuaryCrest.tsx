@@ -1,3 +1,4 @@
+import type { EdgeIdx } from '@lablife/engine';
 import { Show } from 'solid-js';
 import {
   ROLE_HEX_PATH,
@@ -9,17 +10,20 @@ import {
 
 export interface SanctuaryCrestProps {
   readonly isAnchor: boolean;
+  readonly rotation: EdgeIdx;
 }
 
 /**
  * Integrated Sanctuary protection mark designed directly into the card's
  * Role Hexagon: a whisper-thin cobalt inner rim around the Role Hex edge and,
- * on the anchor card, a tailored cobalt-and-white faceted shield crest nestled
- * cleanly inside the Role Hex top crown (zero hovering circular badge).
+ * on the anchor card, a tailored cobalt-and-white faceted shield crest rotated
+ * with the card so it always nests cleanly inside the Role Hex top crown above
+ * line 1 of that card's role title across all 6 orientations.
  */
 export function SanctuaryCrest(props: SanctuaryCrestProps) {
+  const rotDeg = () => props.rotation * 60;
   return (
-    <>
+    <g transform={rotDeg() !== 0 ? `rotate(${rotDeg()})` : undefined}>
       {/* Subtle whisper-thin cobalt rim hugging the card's own Role Hexagon */}
       <path
         d={ROLE_HEX_PATH}
@@ -62,6 +66,6 @@ export function SanctuaryCrest(props: SanctuaryCrestProps) {
         />
         <path d={SANCTUARY_SHIELD_GLYPH} fill="#ffffff" />
       </Show>
-    </>
+    </g>
   );
 }

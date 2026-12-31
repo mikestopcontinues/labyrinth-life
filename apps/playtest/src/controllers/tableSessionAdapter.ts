@@ -6,6 +6,7 @@ import {
   type CreateGameOptions,
   type EngineError,
   type ExplorerState,
+  type Facing,
   type GameAction,
   type GameEvent,
   type GameState,
@@ -66,6 +67,18 @@ type TableBoardPlayerView = Pick<
 >;
 
 /**
+ * Explicit active mover descriptor (used when a solo entity such as a partner,
+ * hunter, rival, or patron moves instead of a player entry in `state.players`).
+ */
+export interface ActiveMoverDescriptor {
+  readonly playerId: number | null;
+  readonly entityId?: string;
+  readonly pos: TilePos;
+  readonly facing: Facing;
+  readonly color: string;
+}
+
+/**
  * Narrow board state contract consumed by `HexBoard` and `computeShieldVisuals`.
  * Keeps board rendering independent of multiplayer-only fields (hands, draw piles, scores).
  */
@@ -74,10 +87,12 @@ export type TableBoardViewState = {
   readonly cardsById: Readonly<Record<number, TableCardView>>;
   readonly players: readonly TableBoardPlayerView[];
   readonly activePlayerIndex: number;
+  readonly activeMover?: ActiveMoverDescriptor | null;
   readonly ruleset: RulesetConfig;
   readonly phase:
     | { readonly kind: 'setup-explorer'; readonly playerIndex: number }
-    | { readonly kind: Exclude<string, 'setup-explorer'> };
+    | { readonly kind: 'move'; readonly move: { readonly targetPlayerId: number } }
+    | { readonly kind: Exclude<string, 'setup-explorer' | 'move'> };
   readonly turn: number;
 };
 

@@ -21,6 +21,7 @@ import {
   type SoloPresetId,
   type TilePos,
 } from '@lablife/engine';
+import { SOLO_TOKEN_COLORS } from '../components/boardCraftGeometry';
 import type {
   SoloBoardEntities,
   SoloEntityToken,
@@ -31,6 +32,7 @@ import { toEdgeIdx } from '../search';
 import { collectUniqueStealthDests, resolveSoloActorExplorer } from './soloPowerHelpers';
 import { computeMoveStepHighlights } from './stagingHelpers';
 import type {
+  ActiveMoverDescriptor,
   TableBoardViewState,
   TableCardView,
   TableHandPlayerView,
@@ -87,29 +89,102 @@ const SOLO_BASE_RULESET: RulesetConfig = createRuleset({
   name: '1P Solo',
 });
 
+const toSoloTilePos = (pos: WireSoloState['explorer']['pos']): TilePos => ({
+  cardKey: parseSafeCoordKey(pos.cardKey),
+  worldEdge: toEdgeIdx(pos.worldEdge),
+  portal: pos.portal,
+});
+
+/**
+ * Resolves the authoritative solo active mover for board lighting, hide-set
+ * filtering, route filament origin, and active chevron/lift rendering.
+ */
+export const resolveSoloActiveMover = (state: WireSoloState): ActiveMoverDescriptor | null => {
+  if (state.phase.kind === 'move') {
+    const actor = state.phase.actor;
+    const exp = resolveSoloActorExplorer(state, actor);
+    if (!exp) return null;
+    const pos = toSoloTilePos(exp.pos);
+    switch (actor.kind) {
+      case 'primary':
+        return {
+          playerId: 0,
+          pos,
+          facing: exp.facing,
+          color: CANONICAL_SEAT_COLORS[0]!,
+        };
+      case 'partner':
+        return {
+          playerId: null,
+          entityId: 'partner-0',
+          pos,
+          facing: exp.facing,
+          color: SOLO_TOKEN_COLORS.partner,
+        };
+      case 'hunter':
+        return {
+          playerId: null,
+          entityId: `hunter-${String(actor.index)}`,
+          pos,
+          facing: exp.facing,
+          color: SOLO_TOKEN_COLORS.hunter,
+        };
+      case 'rival':
+        return {
+          playerId: null,
+          entityId: 'rival-0',
+          pos,
+          facing: exp.facing,
+          color: SOLO_TOKEN_COLORS.rival,
+        };
+      case 'patron':
+        return {
+          playerId: null,
+          entityId: 'patron-0',
+          pos,
+          facing: exp.facing,
+          color: SOLO_TOKEN_COLORS.patron,
+        };
+      default: {
+        const exhaustive: never = actor;
+        return exhaustive;
+      }
+    }
+  }
+  if (state.mode.archetype === 'the-other-you' && !state.mode.leadIsA) {
+    return {
+      playerId: null,
+      entityId: 'partner-0',
+      pos: toSoloTilePos(state.mode.partner.pos),
+      facing: state.mode.partner.facing,
+      color: SOLO_TOKEN_COLORS.partner,
+    };
+  }
+  return null;
+};
+
 export const toSoloBoardViewState = (state: WireSoloState): TableBoardViewState => {
   const cardsById = normalizeCardsById(state.cardsById);
   const board = normalizeBoard(state.board);
-  const activeActor = state.phase.kind === 'move' && state.phase.actor.kind === 'partner' ? 1 : 0;
 
   return {
     board,
     cardsById,
-    activePlayerIndex: activeActor,
+    activePlayerIndex: 0,
+    activeMover: resolveSoloActiveMover(state),
     turn: state.turn,
     ruleset: SOLO_BASE_RULESET,
-    phase: { kind: state.phase.kind },
+    phase:
+      state.phase.kind === 'move'
+        ? { kind: 'move', move: { targetPlayerId: 0 } }
+        : { kind: state.phase.kind },
     players: [
       {
         id: 0,
         name: 'You',
         color: CANONICAL_SEAT_COLORS[0]!,
         explorer: {
-          pos: {
-            cardKey: parseSafeCoordKey(state.explorer.pos.cardKey),
-            worldEdge: toEdgeIdx(state.explorer.pos.worldEdge),
-            portal: state.explorer.pos.portal,
-          },
+          pos: toSoloTilePos(state.explorer.pos),
           facing: state.explorer.facing,
         },
         perimeterShieldUntilTurn: 0,

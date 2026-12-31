@@ -72,7 +72,7 @@ describe('SanctuaryCrest', () => {
               roleSpin={card0.roleSpin}
               sharedClipPrefix="sc"
             />
-            <SanctuaryCrest isAnchor={true} />
+            <SanctuaryCrest isAnchor={true} rotation={0} />
           </g>
           <g transform="translate(145 83.72)" data-test-neighbor="true">
             <CardSvgGroup
@@ -82,7 +82,7 @@ describe('SanctuaryCrest', () => {
               roleSpin={card1.roleSpin}
               sharedClipPrefix="sc"
             />
-            <SanctuaryCrest isAnchor={false} />
+            <SanctuaryCrest isAnchor={false} rotation={0} />
           </g>
         </svg>
       ),
@@ -100,5 +100,38 @@ describe('SanctuaryCrest', () => {
     expect(anchorGroup?.querySelector('path[fill="#ffffff"]')).not.toBeNull();
     expect(neighborGroup?.querySelector('path[stroke-dasharray="4.5 3.5"]')).not.toBeNull();
     expect(anchorGroup?.querySelector('circle')).toBeNull();
+  });
+
+  it('rotates with the card Role Hexagon across all 6 orientations (0..5)', () => {
+    const rotations = [0, 1, 2, 3, 4, 5] as const;
+    const host = document.createElement('div');
+    document.body.append(host);
+    const dispose = render(
+      () => (
+        <svg viewBox="-120 -110 240 220" xmlns="http://www.w3.org/2000/svg">
+          {rotations.map((rot) => (
+            <g data-test-rot={String(rot)}>
+              <SanctuaryCrest isAnchor={true} rotation={rot} />
+            </g>
+          ))}
+        </svg>
+      ),
+      host,
+    );
+    disposers.push(() => {
+      dispose();
+      host.remove();
+    });
+    flush();
+
+    for (const rot of rotations) {
+      const inner = host.querySelector(`[data-test-rot="${String(rot)}"] > g`);
+      expect(inner).not.toBeNull();
+      if (rot === 0) {
+        expect(inner?.getAttribute('transform')).toBeNull();
+      } else {
+        expect(inner?.getAttribute('transform')).toBe(`rotate(${String(rot * 60)})`);
+      }
+    }
   });
 });

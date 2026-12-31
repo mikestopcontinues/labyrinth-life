@@ -1,6 +1,9 @@
-import type { CoordKey } from '@lablife/engine';
+import type { CoordKey, Facing, TilePos } from '@lablife/engine';
 import { STANDARD_CARD_LAYOUT } from '@lablife/contract';
-import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
+import type {
+  ActiveMoverDescriptor,
+  TableBoardViewState,
+} from '../controllers/tableSessionAdapter';
 import type { TileHighlight } from './HexBoardTileHighlights';
 import { resolveSteppingStoneWorld } from './tileCorridorGeometry';
 
@@ -16,6 +19,14 @@ export const ROLE_HEX_PATH = STANDARD_CARD_LAYOUT.roleHexPath;
 /** Heritage cobalt ink for the integrated Role-Hex Sanctuary crest & rim. */
 export const SANCTUARY_COBALT = '#1e56a0';
 export const SANCTUARY_COBALT_DEEP = '#163f78';
+
+/** Canonical Solo entity pawn colors shared across adapters, highlights, and 2.5D rendering. */
+export const SOLO_TOKEN_COLORS = {
+  hunter: '#1f2328',
+  rival: '#d98b1e',
+  patron: '#7c3aed',
+  partner: '#2d7dd2',
+} as const;
 
 /**
  * Tailored faceted shield crest matching the exact ±30° top roof slope of
@@ -219,7 +230,59 @@ export interface RouteFilament {
   readonly label?: string;
 }
 
+export interface ResolvedActiveMover {
+  /** Player ID whose explorer is moving (never hidden; gets active chevron + lift), or null for solo NPC/partner tokens. */
+  readonly playerId: number | null;
+  /** Solo entity token ID (`partner-0`, `hunter-0`, `rival-0`, `patron-0`) when a solo entity is moving. */
+  readonly entityId: string | null;
+  /** Seat or token color driving rim lighting, route filaments, and previews. */
+  readonly color: string;
+  /** World-space stepping-stone origin for route filaments, if currently on the board. */
+  readonly pos: TilePos | null;
+  readonly facing: Facing | null;
+}
+
+/**
+ * Single authoritative mover resolver shared across hide-set filtering, route
+ * filament origins, active chevron halos/lifts, and highlight seat colors.
+ * Handles MP Command moves (`phase.move.targetPlayerId`), setup seat phases,
+ * and explicit solo entity movers (`partner`, `hunter`, `rival`, `patron`).
+ */
+export const resolveActiveMover = (
+  state: Pick<TableBoardViewState, 'players' | 'activePlayerIndex' | 'phase' | 'activeMover'>,
+  explicitMover?: ActiveMoverDescriptor | null,
+): ResolvedActiveMover => {
+  const override = explicitMover !== undefined ? explicitMover : state.activeMover;
+  if (override) {
+    return {
+      playerId: override.playerId,
+      entityId: override.entityId ?? null,
+      color: override.color,
+      pos: override.pos,
+      facing: override.facing,
+    };
+  }
+  const moverPlayerId =
+    state.phase.kind === 'move' && 'move' in state.phase
+      ? state.phase.move.targetPlayerId
+      : 'playerIndex' in state.phase && typeof state.phase.playerIndex === 'number'
+        ? state.phase.playerIndex
+        : state.activePlayerIndex;
+  const player =
+    state.players.find((p) => p.id === moverPlayerId) ??
+    state.players.find((p) => p.id === state.activePlayerIndex) ??
+    state.players[0];
+  return {
+    playerId: player?.id ?? null,
+    entityId: null,
+    color: player?.color ?? '#154d66',
+    pos: player?.explorer?.pos ?? null,
+    facing: player?.explorer?.facing ?? null,
+  };
+};
+
 export interface BoardInteractionHighlights {
+  readonly activeMover: ResolvedActiveMover;
   readonly isPlacementMode: boolean;
   readonly isMovementMode: boolean;
   readonly eligibleCardKeys: ReadonlySet<CoordKey>;
@@ -232,10 +295,15 @@ export interface BoardInteractionHighlights {
  * active `tileHighlights` so placement and movement stay pure and uncluttered.
  */
 export const computeBoardInteractionHighlights = (
-  state: Pick<TableBoardViewState, 'board' | 'cardsById' | 'players' | 'activePlayerIndex'>,
+  state: Pick<
+    TableBoardViewState,
+    'board' | 'cardsById' | 'players' | 'activePlayerIndex' | 'phase' | 'activeMover'
+  >,
   tileHighlights: readonly TileHighlight[],
   isChoiceWithCardPlacement = false,
+  explicitMover?: ResolvedActiveMover,
 ): BoardInteractionHighlights => {
+  const activeMover = explicitMover ?? resolveActiveMover(state);
   const isPlacementMode = tileHighlights.some((h) => h.kind === 'explorer-start');
   const isMovementMode =
     !isChoiceWithCardPlacement &&
@@ -252,7 +320,7 @@ export const computeBoardInteractionHighlights = (
   const hiddenExplorerIds = new Set<number>();
   if (isMovementMode) {
     for (const p of state.players) {
-      if (!p.explorer || p.id === state.activePlayerIndex) continue;
+      if (!p.explorer || p.id === activeMover.playerId) continue;
       if (eligibleCardKeys.has(p.explorer.pos.cardKey)) {
         hiddenExplorerIds.add(p.id);
       }
@@ -260,35 +328,33 @@ export const computeBoardInteractionHighlights = (
   }
 
   const routeFilaments: RouteFilament[] = [];
-  if (isMovementMode) {
-    const activeExp = state.players[state.activePlayerIndex]?.explorer;
-    if (activeExp) {
-      const originStone = resolveSteppingStoneWorld(
-        state.board,
-        state.cardsById,
-        activeExp.pos,
-        activeExp.facing,
-      );
-      if (originStone) {
-        for (const h of tileHighlights) {
-          if (h.kind === 'explorer-start' || h.kind === 'stealth') continue;
-          const destStone = resolveSteppingStoneWorld(state.board, state.cardsById, h.pos);
-          if (!destStone) continue;
-          routeFilaments.push({
-            id: `${h.pos.cardKey}:${h.pos.worldEdge}:${h.pos.portal}`,
-            x1: originStone.cx,
-            y1: originStone.cy,
-            x2: destStone.cx,
-            y2: destStone.cy,
-            kind: h.kind,
-            label: h.label,
-          });
-        }
+  if (isMovementMode && activeMover.pos && activeMover.facing) {
+    const originStone = resolveSteppingStoneWorld(
+      state.board,
+      state.cardsById,
+      activeMover.pos,
+      activeMover.facing,
+    );
+    if (originStone) {
+      for (const h of tileHighlights) {
+        if (h.kind === 'explorer-start' || h.kind === 'stealth') continue;
+        const destStone = resolveSteppingStoneWorld(state.board, state.cardsById, h.pos);
+        if (!destStone) continue;
+        routeFilaments.push({
+          id: `${h.pos.cardKey}:${h.pos.worldEdge}:${h.pos.portal}`,
+          x1: originStone.cx,
+          y1: originStone.cy,
+          x2: destStone.cx,
+          y2: destStone.cy,
+          kind: h.kind,
+          label: h.label,
+        });
       }
     }
   }
 
   return {
+    activeMover,
     isPlacementMode,
     isMovementMode,
     eligibleCardKeys,

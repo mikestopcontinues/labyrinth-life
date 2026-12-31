@@ -440,13 +440,23 @@ export function FloatingHandDock(props: FloatingHandDockProps) {
                       blurbOverrides={props.blurbOverrides}
                       class={liftedStyles.liftedSvg}
                     />
-                    <svg
-                      class={liftedStyles.hexFrameOverlay}
-                      viewBox="-106 -94 212 188"
-                      aria-hidden="true"
-                    >
-                      <path d={OUTER_HEX_PATH} class={liftedStyles.liftedHaloPath} />
-                      <path d={OUTER_HEX_PATH} class={liftedStyles.liftedStrokePath} />
+                    <svg class={liftedStyles.hexFrameOverlay} viewBox="-106 -94 212 188">
+                      <path
+                        d={OUTER_HEX_PATH}
+                        aria-hidden="true"
+                        class={liftedStyles.liftedHaloPath}
+                      />
+                      <path
+                        d={OUTER_HEX_PATH}
+                        aria-hidden="true"
+                        class={liftedStyles.liftedStrokePath}
+                      />
+                      <path
+                        d={OUTER_HEX_PATH}
+                        class={liftedStyles.liftedHitPath}
+                        data-lifted-card-body="true"
+                        onClick={(e) => e.stopPropagation()}
+                      />
                     </svg>
                   </div>
                 </div>

@@ -272,4 +272,68 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(siblingListener).not.toHaveBeenCalled();
   });
+
+  it('keeps lifted card open when tapping its hex body at 60deg rotation, docks on backdrop click, and allows Place on Maze', () => {
+    const state = createGame({
+      seed: 'hand-dock-hit-test',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#0f9aa8' },
+      ],
+    });
+    const player = toHandPlayerView(state.players[0]!);
+    const [selectedId, setSelectedId] = createSignal<number | null>(player.hand[0] ?? null);
+    const [rotation, setRotation] = createSignal<EdgeIdx>(1); // 60deg rotated flat-top hex
+
+    const host = mount(() => (
+      <FloatingHandDock
+        player={player}
+        cardsById={state.cardsById}
+        selectedHandCardId={selectedId()}
+        selectedRotation={rotation()}
+        interactionResetKey="s1|1|0|play-card"
+        canLift={true}
+        elevated={false}
+        isReplayMode={false}
+        titleOverrides={{}}
+        blurbOverrides={{}}
+        onSelectHandCard={(id) => setSelectedId(id)}
+        onRotate={(delta) => setRotation((prev) => ((prev + delta + 6) % 6) as EdgeIdx)}
+        onInspectCard={vi.fn()}
+      />
+    ));
+
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flush();
+
+    const liftedRegion = host.querySelector<HTMLElement>('[aria-label^="Selected card:"]');
+    expect(liftedRegion).not.toBeNull();
+    expect(liftedRegion?.innerHTML).toContain('--lifted-rot: 60deg');
+
+    // Clicking or pointerdown on the hex body must NOT dock or close the lifted card
+    const cardBody = host.querySelector<SVGPathElement>('[data-lifted-card-body="true"]');
+    expect(cardBody).not.toBeNull();
+    cardBody?.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+    cardBody?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).toBeNull();
+
+    // Clicking the backdrop outside the card docks it cleanly
+    liftedRegion?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
+    const chip = host.querySelector<HTMLElement>('[aria-label="Selected card ready to place"]');
+    expect(chip).not.toBeNull();
+
+    // Reopen rotated 60deg and confirm "Place on Maze" still docks with rotation preserved
+    chip?.querySelector<HTMLButtonElement>('button')?.click();
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]')?.click();
+    flush();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Selected card ready to place"]')).not.toBeNull();
+    expect(rotation()).toBe(1);
+  });
 });

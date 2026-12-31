@@ -98,6 +98,7 @@ describe('hexBoardGeometry', () => {
       ...base,
       turn: 3,
       activePlayerIndex: 1,
+      phase: { kind: 'play-card', isGreedBonus: false, greedDepth: 0 },
       board,
       players: [
         {

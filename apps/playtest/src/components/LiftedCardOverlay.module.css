@@ -90,6 +90,11 @@
     opacity: 1;
   }
 
+  .liftedHitPath {
+    fill: transparent;
+    pointer-events: all;
+  }
+
   .liftedToolbar {
     pointer-events: auto;
     position: relative;

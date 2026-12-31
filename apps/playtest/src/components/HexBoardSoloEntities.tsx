@@ -3,6 +3,7 @@ import { coordKey, hexToPixel, type CoordKey, type HexCoord } from '@lablife/eng
 import { For, Show } from 'solid-js';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import { toEdgeIdx } from '../search';
+import { SOLO_TOKEN_COLORS } from './boardCraftGeometry';
 import { ExplorerPiece25D } from './ExplorerPiece25D';
 import { HEX_GRID_R, resolveSteppingStoneWorld } from './tileCorridorGeometry';
 
@@ -88,22 +89,7 @@ const resolveTokenPos = (
   return st ? { x: st.cx, y: st.cy, angleDeg: st.angleDeg } : null;
 };
 
-const tokenColor = (token: SoloEntityToken): string => {
-  switch (token.kind) {
-    case 'hunter':
-      return '#1f2328';
-    case 'rival':
-      return '#d98b1e';
-    case 'patron':
-      return '#7c3aed';
-    case 'partner':
-      return '#2d7dd2';
-    default: {
-      const exhaustive: never = token;
-      return String(exhaustive);
-    }
-  }
-};
+const tokenColor = (token: SoloEntityToken): string => SOLO_TOKEN_COLORS[token.kind];
 
 const isTokenStunned = (token: SoloEntityToken): boolean =>
   (token.kind === 'hunter' || token.kind === 'rival') && token.stunned;
@@ -112,6 +98,7 @@ export interface HexBoardSoloEntitiesProps {
   readonly board: TableBoardViewState['board'];
   readonly cardsById: TableBoardViewState['cardsById'];
   readonly entities: SoloBoardEntities | null | undefined;
+  readonly activeEntityId?: string | null;
   readonly worldToScreen?: (wx: number, wy: number) => { readonly x: number; readonly y: number };
   readonly viewport?: { readonly w: number; readonly h: number };
 }
@@ -174,11 +161,17 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                 <Show when={pt()}>
                   {(p) => {
                     const scr = () => toScreen(p().x, p().y);
-                    const isActivePartner = () => token.kind === 'partner' && Boolean(token.active);
+                    const isActiveToken = () =>
+                      props.activeEntityId !== undefined
+                        ? token.id === props.activeEntityId
+                        : token.kind === 'partner' && Boolean(token.active);
                     return (
                       <g
                         data-solo-token={token.kind}
-                        data-solo-partner-active={isActivePartner() ? 'true' : undefined}
+                        data-solo-token-active={isActiveToken() ? 'true' : undefined}
+                        data-solo-partner-active={
+                          token.kind === 'partner' && isActiveToken() ? 'true' : undefined
+                        }
                         opacity={isTokenStunned(token) ? '0.62' : '1'}
                       >
                         <ExplorerPiece25D
@@ -186,7 +179,7 @@ export function HexBoardSoloEntities(props: HexBoardSoloEntitiesProps) {
                           y={p().y}
                           angleDeg={p().angleDeg}
                           color={tokenColor(token)}
-                          isActive={isActivePartner()}
+                          isActive={isActiveToken()}
                           screenX={scr().x}
                           screenY={scr().y}
                           vpW={vp().w}

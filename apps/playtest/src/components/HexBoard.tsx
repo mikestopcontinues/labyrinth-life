@@ -19,6 +19,7 @@ import { getCardRolePrintText } from '../rulesetCardCopy';
 import { computeShieldVisuals } from '../shieldVisuals';
 import {
   computeBoardInteractionHighlights,
+  resolveActiveMover,
   SANCTUARY_COBALT,
   SHARED_HEX_BORDER_PATH,
 } from './boardCraftGeometry';
@@ -142,21 +143,15 @@ export function HexBoard(props: HexBoardProps) {
     stagedOverlay: () => props.stagedOverlay,
   });
 
-  const activeActorPlayer = createMemo(
-    () =>
-      props.state.players[
-        'playerIndex' in props.state.phase && typeof props.state.phase.playerIndex === 'number'
-          ? props.state.phase.playerIndex
-          : props.state.activePlayerIndex
-      ],
-  );
-  const activeSeatColor = createMemo(() => activeActorPlayer()?.color ?? '#154d66');
+  const activeMover = createMemo(() => resolveActiveMover(props.state));
+  const activeSeatColor = () => activeMover().color;
 
   const interaction = createMemo(() =>
     computeBoardInteractionHighlights(
       props.state,
       props.tileHighlights,
       props.placementSlots.length > 0,
+      activeMover(),
     ),
   );
 
@@ -165,11 +160,11 @@ export function HexBoard(props: HexBoardProps) {
   );
 
   const explorerGeometryById = createMemo(() =>
-    computeExplorerGeometryMap(props.state, shieldVisuals()),
+    computeExplorerGeometryMap(props.state, shieldVisuals(), activeMover()),
   );
 
   const orderedExplorerIds = createMemo<number[]>(() => {
-    const activeId = props.state.activePlayerIndex;
+    const activeId = activeMover().playerId;
     const ids = props.state.players.filter((p) => p.explorer !== null).map((p) => p.id);
     ids.sort((a, b) => (a === activeId ? 1 : b === activeId ? -1 : a - b));
     return ids;
@@ -504,7 +499,10 @@ export function HexBoard(props: HexBoardProps) {
                               />
                             }
                           >
-                            <SanctuaryCrest isAnchor={sh().isAnchor} />
+                            <SanctuaryCrest
+                              isAnchor={sh().isAnchor}
+                              rotation={props.state.board[key]?.rotation ?? 0}
+                            />
                           </Show>
                         </g>
                       );
@@ -582,6 +580,7 @@ export function HexBoard(props: HexBoardProps) {
             board={props.state.board}
             cardsById={props.state.cardsById}
             entities={props.soloEntities}
+            activeEntityId={activeMover().entityId}
             worldToScreen={camera.worldToScreen}
             viewport={camera.viewport()}
           />

@@ -16,7 +16,7 @@ import {
 import { CARD_INNER_R } from '@lablife/ui';
 import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
 import type { computeShieldVisuals } from '../shieldVisuals';
-
+import { resolveActiveMover, type ResolvedActiveMover } from './boardCraftGeometry';
 import {
   computePortalAngleDeg,
   HEX_GRID_R,
@@ -97,9 +97,14 @@ export interface ExplorerGeometry {
 }
 
 export const computeExplorerGeometryMap = (
-  state: Pick<TableBoardViewState, 'board' | 'cardsById' | 'players' | 'activePlayerIndex'>,
+  state: Pick<
+    TableBoardViewState,
+    'board' | 'cardsById' | 'players' | 'activePlayerIndex' | 'phase' | 'activeMover'
+  >,
   shieldVisuals: ReturnType<typeof computeShieldVisuals>,
+  explicitMover?: ResolvedActiveMover,
 ): ReadonlyMap<number, ExplorerGeometry> => {
+  const mover = explicitMover ?? resolveActiveMover(state);
   const groups = new Map<string, number[]>();
   for (const p of state.players) {
     if (!p.explorer) continue;
@@ -141,7 +146,7 @@ export const computeExplorerGeometryMap = (
       y: baseY + Math.sin(perpRad) * offset,
       angleDeg,
       color: p.color,
-      isActive: p.id === state.activePlayerIndex,
+      isActive: p.id === mover.playerId,
       isShielded: Boolean(badges.get(p.id)?.isExplorerShielded),
     });
   }
