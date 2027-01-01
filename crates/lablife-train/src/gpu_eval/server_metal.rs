@@ -7,7 +7,9 @@ use super::slab_queue::{
     DispatchedSlabSlice, F16SlabQueue, METAL_COALESCE_US, METAL_IMMEDIATE_B, METAL_OVERLAP_MIN_B,
     SlabRoute,
 };
-use crate::metal_eval::{MetalF16SlabSlice, MetalFastNetEngine, MetalFlatOutputs, MetalInFlight};
+use crate::metal_eval::{
+    METAL_NUM_SLOTS, MetalF16SlabSlice, MetalFastNetEngine, MetalFlatOutputs, MetalInFlight,
+};
 use anyhow::{Result, bail};
 use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_ai::fast_net::FastNet;
@@ -17,17 +19,22 @@ use std::time::{Duration, Instant};
 
 pub(super) struct PendingMetalBatch {
     model_id: usize,
-    slot_idx: usize,
     b_len: usize,
     inflight: MetalInFlight,
     routes: Vec<SlabRoute>,
 }
 
-/// Pipelined double-buffered Apple Silicon Metal FP16 Packed-Token backend.
+/// Pipelined triple-buffered Apple Silicon Metal FP16 Packed-Token backend.
+///
+/// Keeps per-slot `MTLCommandQueue`s (`METAL_NUM_SLOTS = 3`) unchanged so GPU execution ordering
+/// matches the production-verified kernel schedule while overlapping CPU packing of slot `k+2`
+/// with up to two executing/queued GPU slots.
 pub(super) struct MetalFp16Backend {
     engines: Vec<MetalFastNetEngine>,
     queues: Vec<F16SlabQueue>,
     next_slot_by_model: Vec<usize>,
+    batch_scratch: Vec<DispatchedSlabSlice>,
+    route_pool: Vec<Vec<SlabRoute>>,
 }
 
 impl MetalFp16Backend {
@@ -58,6 +65,8 @@ impl MetalFp16Backend {
                 .map(|_| F16SlabQueue::with_capacity(256))
                 .collect(),
             next_slot_by_model: vec![0; n_models],
+            batch_scratch: Vec::with_capacity(32),
+            route_pool: Vec::with_capacity(METAL_NUM_SLOTS + 2),
         }))
     }
 
@@ -122,30 +131,41 @@ fn submit_metal_batch(
     engine: &MetalFastNetEngine,
     model_id: usize,
     slot_idx: usize,
-    batch: Vec<DispatchedSlabSlice>,
+    batch: &mut Vec<DispatchedSlabSlice>,
+    route_pool: &mut Vec<Vec<SlabRoute>>,
     ctx: &mut ServerContext<'_, ActiveSubmission>,
 ) -> Result<PendingMetalBatch> {
     let t_pack = Instant::now();
     let slices: Vec<MetalF16SlabSlice<'_>> =
         batch.iter().map(|s| s.slab.slice(s.start, s.end)).collect();
-    let inflight = engine.submit_slot_f16_slabs(slot_idx, &slices)?;
+    let inflight_res = engine.submit_slot_f16_slabs(slot_idx, &slices);
     let mut b_len = 0usize;
-    let routes: Vec<SlabRoute> = batch
-        .iter()
-        .map(|s| {
-            let count = s.end - s.start;
-            b_len += count;
-            SlabRoute {
-                sub_id: s.sub_id,
-                start: s.start,
-                count,
-            }
-        })
-        .collect();
+    let mut routes = route_pool.pop().unwrap_or_else(|| Vec::with_capacity(32));
+    routes.clear();
+    for s in batch.iter() {
+        let count = s.end - s.start;
+        b_len += count;
+        routes.push(SlabRoute {
+            sub_id: s.sub_id,
+            start: s.start,
+            count,
+        });
+    }
     drop(slices);
+    let inflight = match inflight_res {
+        Ok(f) => f,
+        Err(err) => {
+            batch.clear();
+            if route_pool.len() < METAL_NUM_SLOTS + 2 {
+                routes.clear();
+                route_pool.push(routes);
+            }
+            return Err(err);
+        }
+    };
     // Recycle completed slabs back to their originating worker via ActiveSubmission -> WorkerReply
     // so steady-state execution does ZERO cross-thread `LARGE` free()/madvise() on the Metal thread!
-    for s in batch {
+    for s in batch.drain(..) {
         if s.end == s.slab.len()
             && let Ok(mut slab) = Rc::try_unwrap(s.slab)
             && let Some(active) = ctx.subs[s.sub_id].as_mut()
@@ -159,7 +179,6 @@ fn submit_metal_batch(
         .fetch_add(t_pack.elapsed().as_micros() as u64, Ordering::Relaxed);
     Ok(PendingMetalBatch {
         model_id,
-        slot_idx,
         b_len,
         inflight,
         routes,
@@ -169,18 +188,19 @@ fn submit_metal_batch(
 fn finish_metal_batch(
     engine: &MetalFastNetEngine,
     pending: PendingMetalBatch,
+    route_pool: &mut Vec<Vec<SlabRoute>>,
     ctx: &mut ServerContext<'_, ActiveSubmission>,
 ) -> Result<()> {
     let t_wait = Instant::now();
     let b_len = pending.b_len as u64;
-    let routes = pending.routes;
+    let mut routes = pending.routes;
     let (gpu_us, total_tokens, kb_counts) =
         engine.finish_slot_with_slices(pending.inflight, |v_slice, l_slice, tok_lens| {
             let gpu_us = t_wait.elapsed().as_micros() as u64;
             let mut kb_counts = [0u64; NUM_K_BUCKETS];
             let mut b_off = 0usize;
             let mut t_off = 0usize;
-            for route in routes {
+            for route in routes.drain(..) {
                 let route_b_end = b_off + route.count;
                 let mut route_tokens = 0usize;
                 for &k in &tok_lens[b_off..route_b_end] {
@@ -264,6 +284,9 @@ fn finish_metal_batch(
             debug_assert_eq!(t_off, l_slice.len());
             (gpu_us, l_slice.len() as u64, kb_counts)
         })?;
+    if route_pool.len() < METAL_NUM_SLOTS + 2 {
+        route_pool.push(routes);
+    }
     ctx.metrics.total_leaves.fetch_add(b_len, Ordering::Relaxed);
     ctx.metrics
         .total_tokens
@@ -325,31 +348,54 @@ impl BatchEvalBackend for MetalFp16Backend {
         Duration::from_micros(METAL_COALESCE_US)
     }
 
-    fn can_overlap(&self, live_fibers: usize, shutting_down: bool) -> bool {
-        let overlap_thresh = if live_fibers > 0 {
-            METAL_OVERLAP_MIN_B.min((live_fibers / 3).max(1))
+    fn max_in_flight(&self) -> usize {
+        METAL_NUM_SLOTS
+    }
+
+    fn can_overlap(&self, live_fibers: usize, in_flight_len: usize, shutting_down: bool) -> bool {
+        if shutting_down {
+            return self.best_model_queue().is_some();
+        }
+        // When 1 batch is executing, overlap as soon as `METAL_OVERLAP_MIN_B` (512, already on
+        // 64x64 GEMM tiles) is queued. Once 2 batches are queued, wait for a full
+        // `METAL_IMMEDIATE_B` (1024) batch before occupying the 3rd slot.
+        let base = if in_flight_len >= 2 {
+            METAL_IMMEDIATE_B
         } else {
             METAL_OVERLAP_MIN_B
         };
+        let overlap_thresh = if live_fibers > 0 {
+            base.min((live_fibers / 3).max(1))
+        } else {
+            base
+        };
         self.best_model_queue()
-            .is_some_and(|m| self.queues[m].total_leaves() >= overlap_thresh || shutting_down)
+            .is_some_and(|m| self.queues[m].total_leaves() >= overlap_thresh)
     }
 
     fn submit_next(
         &mut self,
         ctx: &mut ServerContext<'_, Self::Sub>,
-        prev_in_flight: Option<&Self::InFlight>,
+        _prev_in_flight: Option<&Self::InFlight>,
     ) -> Result<Option<Self::InFlight>> {
         let Some(next_m) = self.best_model_queue() else {
             return Ok(None);
         };
-        let next_slot = match prev_in_flight {
-            Some(prev) if next_m == prev.model_id => 1 - prev.slot_idx,
-            _ => self.next_slot_by_model[next_m],
+        let hint = self.next_slot_by_model[next_m];
+        let Some(next_slot) = self.engines[next_m].next_free_slot(hint) else {
+            bail!("no free Metal ring slot available for model {next_m}");
         };
-        self.next_slot_by_model[next_m] = 1 - next_slot;
-        let batch = self.queues[next_m].pop_batch();
-        submit_metal_batch(&self.engines[next_m], next_m, next_slot, batch, ctx).map(Some)
+        self.next_slot_by_model[next_m] = (next_slot + 1) % METAL_NUM_SLOTS;
+        self.queues[next_m].pop_batch_into(&mut self.batch_scratch);
+        submit_metal_batch(
+            &self.engines[next_m],
+            next_m,
+            next_slot,
+            &mut self.batch_scratch,
+            &mut self.route_pool,
+            ctx,
+        )
+        .map(Some)
     }
 
     fn finish_batch(
@@ -357,6 +403,11 @@ impl BatchEvalBackend for MetalFp16Backend {
         pending: Self::InFlight,
         ctx: &mut ServerContext<'_, Self::Sub>,
     ) -> Result<()> {
-        finish_metal_batch(&self.engines[pending.model_id], pending, ctx)
+        finish_metal_batch(
+            &self.engines[pending.model_id],
+            pending,
+            &mut self.route_pool,
+            ctx,
+        )
     }
 }

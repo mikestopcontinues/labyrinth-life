@@ -1,4 +1,6 @@
-use super::buffers::{MetalF16SlabSlice, MetalFlatOutputs, MetalInFlight, MetalLeafInput};
+use super::buffers::{
+    METAL_NUM_SLOTS, MetalF16SlabSlice, MetalFlatOutputs, MetalInFlight, MetalLeafInput,
+};
 use super::dedup::BatchRuleDedup;
 use super::engine_init::MetalFastNetEngine;
 use super::pack::{
@@ -12,6 +14,20 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl MetalFastNetEngine {
+    /// Returns the first non-busy ring slot starting at `hint`, or `None` if all
+    /// `METAL_NUM_SLOTS` slots are currently in flight.
+    #[must_use]
+    pub fn next_free_slot(&self, hint: usize) -> Option<usize> {
+        let start = hint % METAL_NUM_SLOTS;
+        for off in 0..METAL_NUM_SLOTS {
+            let idx = (start + off) % METAL_NUM_SLOTS;
+            if !self.slot_busy[idx].load(Ordering::Acquire) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
     /// Bulk-copies worker-prepacked FP16 slabs into `slots[slot_idx]` and commits ONE asynchronous
     /// concurrent Metal command buffer. Zero per-leaf `f32 -> f16` conversion on the Metal thread
     /// and zero GPU `prep_*` kernel launches!
@@ -20,7 +36,10 @@ impl MetalFastNetEngine {
         slot_idx: usize,
         slices: &[MetalF16SlabSlice<'_>],
     ) -> Result<MetalInFlight> {
-        assert!(slot_idx < 2, "invalid Metal slot_idx {slot_idx}");
+        assert!(
+            slot_idx < METAL_NUM_SLOTS,
+            "invalid Metal slot_idx {slot_idx}"
+        );
         let mut b = 0usize;
         let mut total_tokens = 0usize;
         for s in slices {
@@ -139,7 +158,10 @@ impl MetalFastNetEngine {
         slot_idx: usize,
         items: &[MetalLeafInput<'_>],
     ) -> Result<MetalInFlight> {
-        assert!(slot_idx < 2, "invalid Metal slot_idx {slot_idx}");
+        assert!(
+            slot_idx < METAL_NUM_SLOTS,
+            "invalid Metal slot_idx {slot_idx}"
+        );
         let b = items.len();
         assert!(b > 0 && b <= METAL_MAX_B, "Metal batch B={b} out of bounds");
         let total_tokens: usize = items.iter().map(|it| it.actions.len()).sum();

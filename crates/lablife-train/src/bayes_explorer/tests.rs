@@ -401,6 +401,20 @@ fn loop5_model_name_and_adaptive_cadence_behave_as_expected() {
 }
 
 #[test]
+fn host_aware_workers_and_prep_threads_preserve_headroom() {
+    assert_eq!(super::default_bayes_workers(4), 8);
+    assert_eq!(super::default_bayes_workers(8), 8);
+    assert_eq!(super::default_bayes_workers(12), 10);
+    assert_eq!(super::default_bayes_workers(14), 12);
+    assert_eq!(super::default_bayes_workers(32), 12);
+
+    assert_eq!(super::recommended_prep_threads(12, 10), 2);
+    assert_eq!(super::recommended_prep_threads(12, 8), 4);
+    assert_eq!(super::recommended_prep_threads(8, 8), 2);
+    assert_eq!(super::recommended_prep_threads(16, 8), 4);
+}
+
+#[test]
 fn pruned_scout_detects_off_peak_sym_scouts_without_false_positives() {
     let mk_cell = |ec_n, curve_sym_n, curve_ec_n, p_ok, curve_max_p_ok| PosteriorCell {
         n: ec_n,

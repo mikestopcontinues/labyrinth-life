@@ -1,6 +1,6 @@
 use super::buffers::{
-    MetalPipelines, MetalResBlock, MetalSlot, MetalWeights, build_pipeline, upload_all_film_f16,
-    upload_layernorm, upload_linear_f16, upload_slice_private,
+    METAL_NUM_SLOTS, MetalPipelines, MetalResBlock, MetalSlot, MetalWeights, build_pipeline,
+    upload_all_film_f16, upload_layernorm, upload_linear_f16, upload_slice_private,
 };
 use crate::trainer_guards::validate_fast_net_finite;
 use anyhow::{Result, anyhow, bail};
@@ -21,13 +21,14 @@ use std::sync::atomic::AtomicBool;
 
 const MSL_SOURCE: &str = include_str!("shaders.metal");
 
-/// Native Apple Silicon Metal FP16 Packed-Token Inference Engine with 2 RAII-guarded ping-pong slots.
+/// Native Apple Silicon Metal FP16 Packed-Token Inference Engine with `METAL_NUM_SLOTS`
+/// (3) RAII-guarded ring-buffer slots.
 pub struct MetalFastNetEngine {
-    pub(super) queues: [Retained<ProtocolObject<dyn MTLCommandQueue>>; 2],
+    pub(super) queues: [Retained<ProtocolObject<dyn MTLCommandQueue>>; METAL_NUM_SLOTS],
     pub(super) pipelines: MetalPipelines,
     pub(super) weights: MetalWeights,
-    pub(super) slots: [MetalSlot; 2],
-    pub(super) slot_busy: Arc<[AtomicBool; 2]>,
+    pub(super) slots: [MetalSlot; METAL_NUM_SLOTS],
+    pub(super) slot_busy: Arc<[AtomicBool; METAL_NUM_SLOTS]>,
 }
 
 fn validate_fast_net_dims(net: &FastNet) -> Result<()> {
@@ -133,6 +134,9 @@ impl MetalFastNetEngine {
                 return Ok(None);
             };
             let Some(queue1) = device.newCommandQueue() else {
+                return Ok(None);
+            };
+            let Some(queue2) = device.newCommandQueue() else {
                 return Ok(None);
             };
 
@@ -264,10 +268,14 @@ impl MetalFastNetEngine {
             }
             drop(staging_keepalive);
 
-            let slots = [MetalSlot::new(&device)?, MetalSlot::new(&device)?];
-            let slot_busy = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+            let slots = [
+                MetalSlot::new(&device)?,
+                MetalSlot::new(&device)?,
+                MetalSlot::new(&device)?,
+            ];
+            let slot_busy = Arc::new(std::array::from_fn(|_| AtomicBool::new(false)));
             Ok(Some(Self {
-                queues: [queue0, queue1],
+                queues: [queue0, queue1, queue2],
                 pipelines,
                 weights,
                 slots,

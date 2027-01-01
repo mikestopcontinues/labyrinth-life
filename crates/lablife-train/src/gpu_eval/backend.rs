@@ -1,5 +1,6 @@
 use super::protocol::{ServerAliveGuard, SharedMetrics};
 use anyhow::Result;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -76,8 +77,21 @@ pub(super) trait BatchEvalBackend {
     /// Coalescing timeout window before dispatching a partial batch (`Duration::ZERO` skips wait).
     fn coalesce_window(&self) -> Duration;
 
-    /// Returns `true` when launching the next batch while `prev` executes is worthwhile.
-    fn can_overlap(&self, _live_fibers: usize, _shutting_down: bool) -> bool {
+    /// Maximum number of batches allowed in flight simultaneously (including any newly submitted
+    /// batch overlapping the oldest batch inside `finish_batch`). Default `1` disables overlap;
+    /// `2` enables double-buffering; `3` enables triple-buffering.
+    fn max_in_flight(&self) -> usize {
+        1
+    }
+
+    /// Returns `true` when launching the next batch while `in_flight_len` batches are already
+    /// executing is worthwhile.
+    fn can_overlap(
+        &self,
+        _live_fibers: usize,
+        _in_flight_len: usize,
+        _shutting_down: bool,
+    ) -> bool {
         false
     }
 
@@ -98,8 +112,8 @@ pub(super) trait BatchEvalBackend {
     ) -> Result<()>;
 }
 
-/// Runs the unified intake, coalescing, optional double-buffered overlap, and graceful drain loop
-/// for any [`BatchEvalBackend`].
+/// Runs the unified intake, coalescing, optional multi-slot pipelined overlap, and graceful drain
+/// loop for any [`BatchEvalBackend`].
 pub(super) fn run_backend_loop<B: BatchEvalBackend>(
     rx: &mpsc::Receiver<B::Msg>,
     backend: &mut B,
@@ -108,7 +122,8 @@ pub(super) fn run_backend_loop<B: BatchEvalBackend>(
     let _alive_guard = ServerAliveGuard(metrics);
     let mut ctx = ServerContext::new(metrics, backend.submission_capacity());
     let mut shutting_down = false;
-    let mut in_flight: Option<B::InFlight> = None;
+    let max_in_flight = backend.max_in_flight().max(1);
+    let mut in_flight: VecDeque<B::InFlight> = VecDeque::with_capacity(max_in_flight);
 
     loop {
         while let Ok(msg) = rx.try_recv() {
@@ -118,7 +133,7 @@ pub(super) fn run_backend_loop<B: BatchEvalBackend>(
         }
 
         if backend.queued_leaves() == 0 {
-            if let Some(prev) = in_flight.take() {
+            if let Some(prev) = in_flight.pop_front() {
                 if let Err(err) = backend.finish_batch(prev, &mut ctx) {
                     eprintln!("[{}] ERROR finishing batch: {err:#}", backend.log_tag());
                     break;
@@ -150,28 +165,31 @@ pub(super) fn run_backend_loop<B: BatchEvalBackend>(
             }
         }
 
-        if let Some(prev) = in_flight.take() {
+        if !in_flight.is_empty() {
             let live = metrics.active_fibers.load(Ordering::Relaxed);
-            let next_pending = if backend.can_overlap(live, shutting_down) {
-                match backend.submit_next(&mut ctx, Some(&prev)) {
-                    Ok(p) => p,
+            if in_flight.len() < max_in_flight
+                && backend.can_overlap(live, in_flight.len(), shutting_down)
+            {
+                match backend.submit_next(&mut ctx, in_flight.back()) {
+                    Ok(Some(next_pending)) => {
+                        in_flight.push_back(next_pending);
+                        if in_flight.len() < max_in_flight {
+                            continue;
+                        }
+                    }
+                    Ok(None) => {}
                     Err(err) => {
                         eprintln!("[{}] ERROR submitting batch: {err:#}", backend.log_tag());
-                        let _ = backend.finish_batch(prev, &mut ctx);
                         break;
                     }
                 }
-            } else {
-                None
-            };
-            if let Err(err) = backend.finish_batch(prev, &mut ctx) {
+            }
+            if let Some(prev) = in_flight.pop_front()
+                && let Err(err) = backend.finish_batch(prev, &mut ctx)
+            {
                 eprintln!("[{}] ERROR finishing batch: {err:#}", backend.log_tag());
-                if let Some(np) = next_pending {
-                    let _ = backend.finish_batch(np, &mut ctx);
-                }
                 break;
             }
-            in_flight = next_pending;
             continue;
         }
 
@@ -215,7 +233,8 @@ pub(super) fn run_backend_loop<B: BatchEvalBackend>(
 
         if backend.queued_leaves() > 0 {
             match backend.submit_next(&mut ctx, None) {
-                Ok(pending) => in_flight = pending,
+                Ok(Some(pending)) => in_flight.push_back(pending),
+                Ok(None) => {}
                 Err(err) => {
                     eprintln!("[{}] ERROR submitting batch: {err:#}", backend.log_tag());
                     break;
@@ -224,12 +243,158 @@ pub(super) fn run_backend_loop<B: BatchEvalBackend>(
         }
     }
 
-    if let Some(prev) = in_flight.take()
-        && let Err(err) = backend.finish_batch(prev, &mut ctx)
-    {
-        eprintln!(
-            "[{}] ERROR draining in-flight batch: {err:#}",
-            backend.log_tag()
+    while let Some(prev) = in_flight.pop_front() {
+        if let Err(err) = backend.finish_batch(prev, &mut ctx) {
+            eprintln!(
+                "[{}] ERROR draining in-flight batch: {err:#}",
+                backend.log_tag()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+
+    struct FakePipelinedBackend {
+        queue: VecDeque<usize>,
+        next_slot: usize,
+        max_slots: usize,
+        active_now: usize,
+        peak_in_flight: usize,
+        submitted: Vec<(usize, usize)>,
+        finished: Vec<(usize, usize)>,
+        fail_on_submit_id: Option<usize>,
+    }
+
+    impl BatchEvalBackend for FakePipelinedBackend {
+        type Msg = Option<usize>;
+        type Sub = ();
+        type InFlight = (usize, usize);
+
+        fn log_tag(&self) -> &'static str {
+            "fake"
+        }
+
+        fn enqueue(&mut self, msg: Self::Msg, _ctx: &mut ServerContext<'_, Self::Sub>) -> bool {
+            if let Some(id) = msg {
+                self.queue.push_back(id);
+                false
+            } else {
+                true
+            }
+        }
+
+        fn queued_leaves(&self) -> usize {
+            self.queue.len()
+        }
+
+        fn ready_immediate(&self, _live_fibers: usize) -> bool {
+            true
+        }
+
+        fn coalesce_window(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn max_in_flight(&self) -> usize {
+            self.max_slots
+        }
+
+        fn can_overlap(
+            &self,
+            _live_fibers: usize,
+            _in_flight_len: usize,
+            _shutting_down: bool,
+        ) -> bool {
+            !self.queue.is_empty()
+        }
+
+        fn submit_next(
+            &mut self,
+            _ctx: &mut ServerContext<'_, Self::Sub>,
+            _prev_in_flight: Option<&Self::InFlight>,
+        ) -> Result<Option<Self::InFlight>> {
+            let Some(id) = self.queue.pop_front() else {
+                return Ok(None);
+            };
+            if self.fail_on_submit_id == Some(id) {
+                bail!("injected submit failure on {id}");
+            }
+            let slot = self.next_slot;
+            self.next_slot = (self.next_slot + 1) % self.max_slots;
+            self.active_now += 1;
+            self.peak_in_flight = self.peak_in_flight.max(self.active_now);
+            self.submitted.push((id, slot));
+            Ok(Some((id, slot)))
+        }
+
+        fn finish_batch(
+            &mut self,
+            pending: Self::InFlight,
+            _ctx: &mut ServerContext<'_, Self::Sub>,
+        ) -> Result<()> {
+            self.active_now -= 1;
+            self.finished.push(pending);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backend_loop_triple_buffers_fifo_and_drains_on_shutdown() {
+        let (tx, rx) = mpsc::channel();
+        for id in 0..6 {
+            tx.send(Some(id)).expect("send item");
+        }
+        tx.send(None).expect("send shutdown");
+        let metrics = SharedMetrics::default();
+        let mut backend = FakePipelinedBackend {
+            queue: VecDeque::new(),
+            next_slot: 0,
+            max_slots: 3,
+            active_now: 0,
+            peak_in_flight: 0,
+            submitted: Vec::new(),
+            finished: Vec::new(),
+            fail_on_submit_id: None,
+        };
+
+        run_backend_loop(&rx, &mut backend, &metrics);
+
+        assert_eq!(backend.peak_in_flight, 3);
+        assert_eq!(backend.active_now, 0);
+        assert_eq!(backend.submitted, backend.finished);
+        assert_eq!(
+            backend.finished,
+            vec![(0, 0), (1, 1), (2, 2), (3, 0), (4, 1), (5, 2)]
         );
+    }
+
+    #[test]
+    fn backend_loop_drains_all_in_flight_batches_on_submit_error() {
+        let (tx, rx) = mpsc::channel();
+        for id in 0..4 {
+            tx.send(Some(id)).expect("send item");
+        }
+        tx.send(None).expect("send shutdown");
+        let metrics = SharedMetrics::default();
+        let mut backend = FakePipelinedBackend {
+            queue: VecDeque::new(),
+            next_slot: 0,
+            max_slots: 3,
+            active_now: 0,
+            peak_in_flight: 0,
+            submitted: Vec::new(),
+            finished: Vec::new(),
+            fail_on_submit_id: Some(2),
+        };
+
+        run_backend_loop(&rx, &mut backend, &metrics);
+
+        assert_eq!(backend.active_now, 0);
+        assert_eq!(backend.submitted, vec![(0, 0), (1, 1)]);
+        assert_eq!(backend.finished, vec![(0, 0), (1, 1)]);
     }
 }

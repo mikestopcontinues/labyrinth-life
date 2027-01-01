@@ -1,8 +1,8 @@
 use super::bgg::compute_bgg_gradients;
 use super::snapshot_meta::compute_and_publish;
 use super::types::{
-    BayesExploreCliConfig, BggGradVec, ConvergencePoint, PubCmd, PubRequest, SnapshotCtx,
-    SnapshotPlan, lookup_manifest_model_info, record_cell,
+    BayesExploreCliConfig, BggGradVec, ConvergencePoint, PubRequest, SnapshotCtx, SnapshotPlan,
+    lookup_manifest_model_info, record_cell,
 };
 use crate::bayes_worker::CellOutput;
 use crate::explorer_publish::PublishTracker;
@@ -11,7 +11,93 @@ use lablife_audience::{AvatarCohortDeck, BggCqrModelV3};
 use lablife_lab::surrogate::BoardId;
 use lablife_store::mp::SweepSqliteWriter;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+
+struct MailboxState {
+    pending: Option<PubRequest>,
+    shutdown: bool,
+}
+
+/// Bounded single-slot latest-wins coalescing mailbox for background SQLite publishes.
+///
+/// Guarantees at most one queued snapshot in memory regardless of GPU burst rate while
+/// preserving chronological `delta_cells` across any coalesced requests and draining the
+/// final queued snapshot before shutting down.
+struct PublishMailbox {
+    state: Mutex<MailboxState>,
+    cv: Condvar,
+    disconnected: AtomicBool,
+}
+
+impl PublishMailbox {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(MailboxState {
+                pending: None,
+                shutdown: false,
+            }),
+            cv: Condvar::new(),
+            disconnected: AtomicBool::new(false),
+        }
+    }
+
+    /// Enqueues `req`, coalescing into any unstarted pending request by prepending older deltas.
+    /// Returns `Ok(true)` when coalesced onto a pending request, `Ok(false)` when placed empty.
+    fn push(&self, mut req: PubRequest) -> Result<bool> {
+        if self.disconnected.load(Ordering::Acquire) {
+            return Err(anyhow!("publisher thread disconnected"));
+        }
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.shutdown || self.disconnected.load(Ordering::Acquire) {
+            return Err(anyhow!("publisher mailbox closed"));
+        }
+        let coalesced = if let Some(mut prev) = guard.pending.take() {
+            prev.delta_cells.append(&mut req.delta_cells);
+            req.delta_cells = prev.delta_cells;
+            true
+        } else {
+            false
+        };
+        guard.pending = Some(req);
+        self.cv.notify_one();
+        Ok(coalesced)
+    }
+
+    /// Waits for the next publish request. Always drains any pending request before returning `None`.
+    fn pop(&self) -> Option<PubRequest> {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(req) = guard.pending.take() {
+                return Some(req);
+            }
+            if guard.shutdown {
+                return None;
+            }
+            guard = self.cv.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn shutdown(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.shutdown = true;
+        self.cv.notify_all();
+    }
+
+    fn mark_disconnected(&self) {
+        self.disconnected.store(true, Ordering::Release);
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.shutdown = true;
+        self.cv.notify_all();
+    }
+}
+
+struct DisconnectGuard(Arc<PublishMailbox>);
+impl Drop for DisconnectGuard {
+    fn drop(&mut self) {
+        self.0.mark_disconnected();
+    }
+}
 
 pub(super) struct PublisherThreadInit {
     pub(super) cfg: BayesExploreCliConfig,
@@ -30,9 +116,18 @@ pub(super) struct PublisherThreadInit {
 
 /// Handle to the dedicated non-blocking background SQLite/surrogate publisher thread.
 pub(super) struct PublisherHandle {
-    tx: mpsc::Sender<PubCmd>,
+    mailbox: Arc<PublishMailbox>,
     rx: mpsc::Receiver<Result<SnapshotPlan>>,
-    join: std::thread::JoinHandle<()>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PublisherHandle {
+    fn drop(&mut self) {
+        self.mailbox.shutdown();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
 }
 
 impl PublisherHandle {
@@ -40,11 +135,13 @@ impl PublisherHandle {
     /// `SweepSqliteWriter`, `prep_pool`, and delta-updated `measured` map so the Metal GPU pipeline
     /// NEVER stalls waiting on surrogate refits or SQLite commits!
     pub(super) fn spawn(init: PublisherThreadInit) -> Result<Self> {
-        let (tx, pub_rx) = mpsc::channel::<PubCmd>();
+        let mailbox = Arc::new(PublishMailbox::new());
+        let bg_mailbox = Arc::clone(&mailbox);
         let (plan_tx, rx) = mpsc::channel::<Result<SnapshotPlan>>();
         let join = std::thread::Builder::new()
             .name("labyrinth-bayes-publisher".to_owned())
             .spawn(move || {
+                let _disconnect_guard = DisconnectGuard(Arc::clone(&bg_mailbox));
                 let PublisherThreadInit {
                     cfg: cfg_bg,
                     sweep_cfg_json: sweep_cfg_json_bg,
@@ -91,90 +188,87 @@ impl PublisherHandle {
                         return;
                     }
                     let mut last_grad_key = initial_grad_key;
-                    while let Ok(cmd) = pub_rx.recv() {
-                        match cmd {
-                            PubCmd::Shutdown => break,
-                            PubCmd::Publish(req) => {
-                                let PubRequest {
-                                    status,
-                                    sweep_cfg,
-                                    space,
-                                    board_weights,
-                                    delta_cells,
-                                    iteration,
-                                    total_games,
-                                    total_leaves,
-                                    last_evals_per_sec,
-                                    last_games_per_sec,
-                                    last_batch_summary,
-                                    last_config_warning,
-                                    mechanic_totals,
-                                } = *req;
-                                let grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
-                                if grad_key != last_grad_key {
-                                    match compute_bgg_gradients(
-                                        &space,
-                                        &cohort_deck,
-                                        cqr_model.as_deref(),
-                                    ) {
-                                        Ok(g) => {
-                                            bgg_grad_by_p = g;
-                                            last_grad_key = grad_key;
-                                        }
-                                        Err(e) => {
-                                            let _ = plan_tx.send(Err(e));
-                                            break;
-                                        }
-                                    }
+                    while let Some(req) = bg_mailbox.pop() {
+                        let PubRequest {
+                            status,
+                            sweep_cfg,
+                            space,
+                            board_weights,
+                            delta_cells,
+                            iteration,
+                            total_games,
+                            total_leaves,
+                            last_evals_per_sec,
+                            last_games_per_sec,
+                            last_batch_summary,
+                            last_config_warning,
+                            mechanic_totals,
+                        } = req;
+                        let grad_key = (sweep_cfg.updated_at.clone(), space.total_configs);
+                        if grad_key != last_grad_key {
+                            match compute_bgg_gradients(&space, &cohort_deck, cqr_model.as_deref())
+                            {
+                                Ok(g) => {
+                                    bgg_grad_by_p = g;
+                                    last_grad_key = grad_key;
                                 }
-                                for c in delta_cells {
-                                    record_cell(&mut measured, c);
-                                }
-                                let ctx = SnapshotCtx {
-                                    status,
-                                    cfg: &cfg_bg,
-                                    sweep_cfg: &sweep_cfg,
-                                    space: &space,
-                                    board_weights: &board_weights,
-                                    measured: &measured,
-                                    cohort_deck: &cohort_deck,
-                                    cohort_ids: &cohort_ids,
-                                    cqr_model: cqr_model.as_deref(),
-                                    bgg_grad_by_p: &bgg_grad_by_p,
-                                    raw_other_loops: &raw_other_loops,
-                                    iteration,
-                                    total_games,
-                                    total_leaves,
-                                    last_evals_per_sec,
-                                    last_games_per_sec,
-                                    last_batch_summary: &last_batch_summary,
-                                    last_config_warning: last_config_warning.as_deref(),
-                                    mechanic_totals: mechanic_totals.as_ref(),
-                                };
-                                let res = compute_and_publish(
-                                    &prep_pool,
-                                    &ctx,
-                                    &mut carry_over_by_board,
-                                    &mut sqlite_writer,
-                                    &mut convergence_history,
-                                )
-                                .await;
-                                if plan_tx.send(res).is_err() {
+                                Err(e) => {
+                                    let _ = plan_tx.send(Err(e));
                                     break;
                                 }
                             }
+                        }
+                        for c in delta_cells {
+                            record_cell(&mut measured, c);
+                        }
+                        let ctx = SnapshotCtx {
+                            status,
+                            cfg: &cfg_bg,
+                            sweep_cfg: &sweep_cfg,
+                            space: &space,
+                            board_weights: &board_weights,
+                            measured: &measured,
+                            cohort_deck: &cohort_deck,
+                            cohort_ids: &cohort_ids,
+                            cqr_model: cqr_model.as_deref(),
+                            bgg_grad_by_p: &bgg_grad_by_p,
+                            raw_other_loops: &raw_other_loops,
+                            iteration,
+                            total_games,
+                            total_leaves,
+                            last_evals_per_sec,
+                            last_games_per_sec,
+                            last_batch_summary: &last_batch_summary,
+                            last_config_warning: last_config_warning.as_deref(),
+                            mechanic_totals: mechanic_totals.as_ref(),
+                        };
+                        let res = compute_and_publish(
+                            &prep_pool,
+                            &ctx,
+                            &mut carry_over_by_board,
+                            &mut sqlite_writer,
+                            &mut convergence_history,
+                        )
+                        .await;
+                        if plan_tx.send(res).is_err() {
+                            break;
                         }
                     }
                     sqlite_writer.close(true).await;
                 });
             })
             .context("spawn background publisher thread")?;
-        Ok(Self { tx, rx, join })
+        Ok(Self {
+            mailbox,
+            rx,
+            join: Some(join),
+        })
     }
 
     pub(super) fn publish_startup(&self, req: PubRequest) -> Result<SnapshotPlan> {
-        self.tx
-            .send(PubCmd::Publish(Box::new(req)))
+        let _ = self
+            .mailbox
+            .push(req)
             .map_err(|_| anyhow!("publisher thread exited unexpectedly on startup"))?;
         self.rx
             .recv()
@@ -234,8 +328,9 @@ impl PublisherHandle {
         pub_tracker: &mut PublishTracker,
         context_label: &str,
     ) -> Result<SnapshotPlan> {
-        self.tx
-            .send(PubCmd::Publish(Box::new(req)))
+        let _ = self
+            .mailbox
+            .push(req)
             .map_err(|_| anyhow!("publisher thread exited {context_label}"))?;
         match self
             .rx
@@ -254,13 +349,15 @@ impl PublisherHandle {
     }
 
     pub(super) fn fire_bg(&self, req: PubRequest) -> Result<()> {
-        self.tx
-            .send(PubCmd::Publish(Box::new(req)))
-            .map_err(|_| anyhow!("publisher thread exited unexpectedly"))
+        let _ = self
+            .mailbox
+            .push(req)
+            .map_err(|_| anyhow!("publisher thread exited unexpectedly"))?;
+        Ok(())
     }
 
     pub(super) fn finish_and_join(
-        self,
+        mut self,
         pub_tracker: &mut PublishTracker,
         last_published_status: &mut &'static str,
         final_status: &'static str,
@@ -292,10 +389,7 @@ impl PublisherHandle {
             || (final_status != "running" && *last_published_status != final_status)
         {
             let delta_cells = pub_tracker.begin_publish();
-            if let Err(err) = self
-                .tx
-                .send(PubCmd::Publish(Box::new(make_final_req(delta_cells))))
-            {
+            if let Err(err) = self.mailbox.push(make_final_req(delta_cells)) {
                 eprintln!("[rust-bayes-explore] ERROR: failed to send final sync publish ({err})");
             } else {
                 match self.rx.recv() {
@@ -312,7 +406,165 @@ impl PublisherHandle {
                 }
             }
         }
-        let _ = self.tx.send(PubCmd::Shutdown);
-        let _ = self.join.join();
+        self.mailbox.shutdown();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bayes_worker::CellUncertaintySummary;
+    use crate::rules_lab::{RawCellAccumulator, RulesLabAxes, build_rules_lab_row};
+    use lablife_lab::surrogate::{
+        CartesianSpace, SweepAxesConfig, SweepConfig, SweepConstraints, SweepSamplerConfig,
+        TargetRangeConfig,
+    };
+
+    fn mk_req(iter: u64, status: &'static str, keys: &[&str]) -> PubRequest {
+        let sweep_cfg = SweepConfig {
+            schema_version: 4,
+            updated_at: "2026-12-31T00:00:00Z".to_owned(),
+            updated_by: None,
+            axes: SweepAxesConfig {
+                board: vec!["open".to_owned()],
+                hazard_move: vec!["ricochet".to_owned()],
+                fresh_hex: vec!["off".to_owned()],
+                goal_swap: vec!["blind-top".to_owned()],
+                sanctuary_slot: vec!["none".to_owned()],
+                sanctuary_mode: Vec::new(),
+                luck: vec!["draw2-keep3".to_owned()],
+                philosophy_mode: vec!["discard-blind-top".to_owned()],
+                command: vec!["canon5".to_owned()],
+                stealth_mode: vec!["white-only".to_owned()],
+                charm_mode: vec!["flip-only".to_owned()],
+                chapters_mode: vec!["off".to_owned()],
+                side_hustle_mode: vec!["off".to_owned()],
+                greed_reinvention: vec!["off".to_owned()],
+            },
+            target_range: TargetRangeConfig {
+                min: 12,
+                max: 28,
+                coarse_step: 4,
+            },
+            constraints: SweepConstraints {
+                require_coherent: true,
+            },
+            sampler: SweepSamplerConfig {
+                max_cell_n: 60,
+                frontier_alpha: 0.5,
+                open_weight: 0.5,
+                batch_games: 60,
+            },
+        };
+        let space = CartesianSpace::from_sweep_config(sweep_cfg.clone()).expect("space");
+        let ax = RulesLabAxes::canonical_baseline();
+        let delta_cells = keys
+            .iter()
+            .map(|k| {
+                let acc = RawCellAccumulator::new((*k).to_owned(), 4, 18);
+                let row = build_rules_lab_row(
+                    13,
+                    k,
+                    k,
+                    &ax,
+                    4,
+                    18,
+                    12,
+                    acc.sym.finalize(),
+                    None,
+                    None,
+                    None,
+                );
+                CellOutput {
+                    cell_key: (*k).to_owned(),
+                    row,
+                    uncertainty: CellUncertaintySummary {
+                        key: (*k).to_owned(),
+                        players: 4,
+                        target: 18,
+                        games_per_match: 12,
+                        sym_games: 12,
+                        ec_games: 0,
+                        cp_games: 0,
+                        pol0_games: 0,
+                        ec_block_count: 0,
+                        ec_gap_se: None,
+                        cp_block_count: 0,
+                        cp_gap_se: None,
+                        ec_margin_mean: None,
+                        ec_margin_se: None,
+                        ec_gap_margin_corr: None,
+                        cp_margin_mean: None,
+                        cp_margin_se: None,
+                        cp_gap_margin_corr: None,
+                        pol0_means: None,
+                        sym_by_deal: Vec::new(),
+                        pol0_by_deal: Vec::new(),
+                        turns_se: None,
+                        late_lc_se: None,
+                        close_2nd_se: None,
+                        ru_margin_se: None,
+                        kl_se: None,
+                        q_spread_se: None,
+                        dead_ends_se: None,
+                        voids_se: None,
+                        sd_count: 0,
+                        draw_count: 0,
+                        sd_or_draw_count: Some(0),
+                        vvl_tot: 0,
+                        ded_tot: 0,
+                        mv_tot: 0,
+                        unclamp_tot: 0,
+                        scoring_turn_tot: 0,
+                        pturn_tot: 0,
+                        max_fizzle_num: 0,
+                        max_fizzle_den: 0,
+                    },
+                }
+            })
+            .collect();
+        PubRequest {
+            status,
+            sweep_cfg,
+            space,
+            board_weights: HashMap::new(),
+            delta_cells,
+            iteration: iter,
+            total_games: iter * 100,
+            total_leaves: iter * 1000,
+            last_evals_per_sec: 0.0,
+            last_games_per_sec: 0.0,
+            last_batch_summary: format!("iter {iter}"),
+            last_config_warning: None,
+            mechanic_totals: None,
+        }
+    }
+
+    #[test]
+    fn publish_mailbox_coalesces_latest_wins_preserves_deltas_and_drains_on_shutdown() {
+        let mb = PublishMailbox::new();
+        assert!(!mb.push(mk_req(1, "running", &["a", "b"])).expect("push 1"));
+        assert!(mb.push(mk_req(2, "running", &["c"])).expect("push 2"));
+        assert!(mb.push(mk_req(3, "complete", &["d", "e"])).expect("push 3"));
+
+        mb.shutdown();
+        assert!(
+            mb.push(mk_req(4, "complete", &["f"])).is_err(),
+            "push after shutdown must fail"
+        );
+
+        let merged = mb.pop().expect("shutdown must drain pending snapshot");
+        assert_eq!(merged.iteration, 3);
+        assert_eq!(merged.status, "complete");
+        let keys: Vec<&str> = merged
+            .delta_cells
+            .iter()
+            .map(|c| c.cell_key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["a", "b", "c", "d", "e"]);
+        assert!(mb.pop().is_none());
     }
 }

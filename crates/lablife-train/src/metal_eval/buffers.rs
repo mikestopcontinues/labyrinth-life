@@ -144,7 +144,11 @@ pub struct MetalFlatOutputs {
     pub tok_lens: Vec<u16>,
 }
 
-/// Non-blocking RAII handle for an in-flight Metal FP16 command buffer executing on one ping-pong slot.
+/// Number of independent ring-buffer slots per `MetalFastNetEngine` (triple-buffered so CPU
+/// packing of slot `k+2` overlaps GPU execution of slots `k` and `k+1`).
+pub const METAL_NUM_SLOTS: usize = 3;
+
+/// Non-blocking RAII handle for an in-flight Metal FP16 command buffer executing on one ring slot.
 /// Enforces exclusive slot ownership: if dropped early (e.g. during panic unwind), waits for GPU
 /// completion before releasing `slot_busy[slot_idx]`, preventing any CPU/GPU `StorageModeShared` race!
 pub struct MetalInFlight {
@@ -153,7 +157,7 @@ pub struct MetalInFlight {
     pub(super) t_count: usize,
     pub(super) tok_lens: Vec<usize>,
     pub(super) cmd_buf: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-    pub(super) slot_busy: Arc<[AtomicBool; 2]>,
+    pub(super) slot_busy: Arc<[AtomicBool; METAL_NUM_SLOTS]>,
     pub(super) completed: bool,
 }
 
