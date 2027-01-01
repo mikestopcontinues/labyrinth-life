@@ -15,14 +15,25 @@ export {
   type PowerThemeMeta,
   type TileType,
 } from '@lablife/contract';
-export { PowerPill, SeatDot, type PowerPillProps, type SeatDotProps } from './badges';
-export {
-  CardSvg,
-  CardSvgGroup,
-  type CardHighlight,
-  type CardSvgGroupProps,
-  type CardSvgProps,
-} from './CardSvg';
-export { CornerPentagon, type CornerPentagonProps } from './CornerPentagon';
-export { Dialog, DialogCloseButton, DialogTitle, type DialogProps } from './Dialog';
-export { svgButtonProps, type SvgButtonAttrs, type SvgButtonPropsOptions } from './svgButtonProps';
+export { default as CardSvg } from './CardSvg.svelte';
+export { default as CardSvgGroup } from './CardSvgGroup.svelte';
+export { default as CornerPentagon } from './CornerPentagon.svelte';
+export { default as Dialog } from './Dialog.svelte';
+export { default as DialogCloseButton } from './DialogCloseButton.svelte';
+export { default as DialogTitle } from './DialogTitle.svelte';
+export { default as PowerPill } from './PowerPill.svelte';
+export { default as SeatDot } from './SeatDot.svelte';
+export { svgButtonAttrs } from './svgButtonAttrs';
+export type {
+  CardHighlight,
+  CardSvgGroupProps,
+  CardSvgProps,
+  CornerPentagonProps,
+  DialogCloseButtonProps,
+  DialogProps,
+  DialogTitleProps,
+  PowerPillProps,
+  SeatDotProps,
+  SvgButtonAttrs,
+  SvgButtonPropsOptions,
+} from './types';

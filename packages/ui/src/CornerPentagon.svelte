@@ -1,9 +1,10 @@
 <script lang="ts">
   import { CANONICAL_INK_COLOR, getPowerThemeMeta, STANDARD_CARD_LAYOUT } from '@lablife/contract';
-  import styles from '../CornerPentagon.module.css';
+  import styles from './CornerPentagon.module.css';
   import type { CornerPentagonProps } from './types';
 
   const FONT = 'Avenir, "Century Gothic", sans-serif';
+  const TEXT_SEP = ' ';
   const layout = STANDARD_CARD_LAYOUT;
 
   let {
@@ -52,6 +53,7 @@
     >
       {titleText}
     </text>
+    {TEXT_SEP}
     <text
       x="0"
       y={layout.powerBlurbBaselineY}

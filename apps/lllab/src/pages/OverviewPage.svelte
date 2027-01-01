@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
+  import { HUE_PAIRED_ORDER } from '@lablife/ui';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import * as v from 'valibot';
   import { useConfigDetails } from '~/lib/client/configDetails.svelte';

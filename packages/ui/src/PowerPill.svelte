@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getPowerThemeMeta } from '@lablife/contract';
-  import styles from '../badges.module.css';
+  import styles from './badges.module.css';
   import type { PowerPillProps } from './types';
 
   let { power, label, size = 'md', title, class: className = '' }: PowerPillProps = $props();

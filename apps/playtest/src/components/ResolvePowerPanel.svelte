@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { RulesetSpec } from '@lablife/contract';
   import type { CoordKey, GameAction, GameState, PowerName } from '@lablife/engine';
-  import { PowerPill } from '@lablife/ui/svelte';
+  import { PowerPill } from '@lablife/ui';
   import { getActivePowerCopy } from '../rulesetCardCopy';
   import PowerOptionButton from './PowerOptionButton.svelte';
   import styles from './TurnPromptPill.module.css';

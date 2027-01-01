@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui/svelte';
+  import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui';
   import Check from '@lucide/svelte/icons/check';
   import X from '@lucide/svelte/icons/x';
   import {

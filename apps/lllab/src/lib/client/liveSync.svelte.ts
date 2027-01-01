@@ -14,7 +14,7 @@ const ManifestPingSchema = v.object({
   updatedAt: v.nullable(v.string()),
 });
 
-export type SyncStatus = 'synced' | 'checking' | 'updated' | 'offline';
+type SyncStatus = 'synced' | 'checking' | 'updated' | 'offline';
 
 export interface LiveSyncController {
   readonly fingerprint: string;
@@ -188,8 +188,9 @@ export function createLiveSyncController(): LiveSyncController {
   };
 }
 
-export const [getLiveSyncContext, setLiveSyncContext, hasLiveSyncContext] =
-  createContext<LiveSyncController>();
+const [getLiveSyncContext, setLiveSyncContextInternal] = createContext<LiveSyncController>();
+
+export { setLiveSyncContextInternal as setLiveSyncContext };
 
 export function useLiveSync(): LiveSyncController {
   return getLiveSyncContext();

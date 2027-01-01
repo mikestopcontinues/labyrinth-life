@@ -1,5 +1,5 @@
 import { AxeBuilder } from '@axe-core/playwright';
-import { expect, type Page } from '@playwright/test';
+import { type Page } from '@playwright/test';
 
 export interface AxeViolationSummary {
   id: string;
@@ -30,15 +30,4 @@ export async function collectAxeViolations(page: Page): Promise<AxeViolationSumm
     help: v.help,
     nodes: v.nodes.map((n) => ({ target: n.target, summary: n.failureSummary })),
   }));
-}
-
-/**
- * Asserts zero WCAG 2.1 A/AA violations on the current page.
- */
-export async function expectNoAxeViolations(page: Page, contextLabel: string): Promise<void> {
-  const summary = await collectAxeViolations(page);
-  expect(
-    summary,
-    `Axe violations on ${contextLabel}:\n${JSON.stringify(summary, null, 2)}`,
-  ).toEqual([]);
 }

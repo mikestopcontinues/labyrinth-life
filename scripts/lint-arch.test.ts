@@ -525,12 +525,19 @@ describe('lint-arch WASM input-hash freshness', () => {
 });
 
 describe('lint-arch TS stack policy guardrails', () => {
-  test('isDisallowedTsPackage detects zod, tailwindcss, @tailwindcss/*, sass, less', () => {
+  test('isDisallowedTsPackage detects zod, tailwindcss, @tailwindcss/*, sass, less, and retired Solid/jsdom packages', () => {
     expect(isDisallowedTsPackage('zod')).toBe(true);
     expect(isDisallowedTsPackage('tailwindcss')).toBe(true);
     expect(isDisallowedTsPackage('@tailwindcss/vite')).toBe(true);
     expect(isDisallowedTsPackage('sass')).toBe(true);
     expect(isDisallowedTsPackage('less')).toBe(true);
+    expect(isDisallowedTsPackage('solid-js')).toBe(true);
+    expect(isDisallowedTsPackage('@solidjs/web')).toBe(true);
+    expect(isDisallowedTsPackage('@solidjs/router')).toBe(true);
+    expect(isDisallowedTsPackage('@solidjs/vite-plugin')).toBe(true);
+    expect(isDisallowedTsPackage('@kobalte/core')).toBe(true);
+    expect(isDisallowedTsPackage('@lucide/solid')).toBe(true);
+    expect(isDisallowedTsPackage('jsdom')).toBe(true);
 
     expect(isDisallowedTsPackage('valibot')).toBe(false);
     expect(isDisallowedTsPackage('vite-plus')).toBe(false);
@@ -540,6 +547,7 @@ describe('lint-arch TS stack policy guardrails', () => {
     expect(isDisallowedTsPackage('runed')).toBe(false);
     expect(isDisallowedTsPackage('svelte-sonner')).toBe(false);
     expect(isDisallowedTsPackage('@lucide/svelte')).toBe(false);
+    expect(isDisallowedTsPackage('happy-dom')).toBe(false);
   });
 
   test('collectSizedFiles and checkHardcodedPaths cover .svelte and .svelte.ts while excluding test/d.ts files', () => {

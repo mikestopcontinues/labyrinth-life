@@ -13,7 +13,7 @@
     type PlayerConfig,
     type SoloPresetId,
   } from '@lablife/engine';
-  import { SeatDot } from '@lablife/ui/svelte';
+  import { SeatDot } from '@lablife/ui';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Check from '@lucide/svelte/icons/check';
   import Copy from '@lucide/svelte/icons/copy';

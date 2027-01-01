@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Dialog as BitsDialog } from 'bits-ui';
-  import styles from '../Dialog.module.css';
+  import styles from './Dialog.module.css';
   import type { DialogProps } from './types';
 
   let {

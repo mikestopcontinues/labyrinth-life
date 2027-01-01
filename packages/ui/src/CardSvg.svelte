@@ -1,5 +1,5 @@
 <script lang="ts">
-  import styles from '../CardSvg.module.css';
+  import styles from './CardSvg.module.css';
   import CardSvgGroup from './CardSvgGroup.svelte';
   import { svgButtonAttrs } from './svgButtonAttrs';
   import type { CardSvgProps } from './types';

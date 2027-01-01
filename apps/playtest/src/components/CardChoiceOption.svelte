@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CardDef } from '@lablife/engine';
-  import { CardSvg, OUTER_HEX_PATH } from '@lablife/ui/svelte';
+  import { CardSvg, OUTER_HEX_PATH } from '@lablife/ui';
   import { getCardRolePrintText } from '../rulesetCardCopy';
   import styles from './TurnPromptPill.module.css';
 

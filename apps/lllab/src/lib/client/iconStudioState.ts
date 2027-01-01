@@ -1,4 +1,4 @@
-import { CANONICAL_POWER_META } from '@lablife/ui/svelte';
+import { CANONICAL_POWER_META } from '@lablife/ui';
 import * as v from 'valibot';
 import type { IconCandidate, RankedIconSet } from '~/lib/domain/apiSchemas';
 

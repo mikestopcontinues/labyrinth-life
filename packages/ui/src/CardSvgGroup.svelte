@@ -7,7 +7,7 @@
     getStaticCardCorridorPaths,
     STANDARD_CARD_LAYOUT,
   } from '@lablife/contract';
-  import styles from '../CardSvg.module.css';
+  import styles from './CardSvg.module.css';
   import { svgButtonAttrs } from './svgButtonAttrs';
   import type { CardHighlight, CardSvgGroupProps } from './types';
 

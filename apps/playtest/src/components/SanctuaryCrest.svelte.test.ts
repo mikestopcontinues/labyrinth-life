@@ -1,6 +1,6 @@
 import { STANDARD_CARD_LAYOUT } from '@lablife/contract';
 import { CANONICAL_RULESET, createGame, PLAYER_COLORS, type GameState } from '@lablife/engine';
-import { CardSvgGroup } from '@lablife/ui/svelte';
+import { CardSvgGroup } from '@lablife/ui';
 import { flushSync, mount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getCardRolePrintText } from '../rulesetCardCopy';

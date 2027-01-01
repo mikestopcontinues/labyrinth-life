@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CANONICAL_POWER_META, CardSvg, EIGHT_SHOWCASE_PAIRS } from '@lablife/ui/svelte';
+  import { CANONICAL_POWER_META, CardSvg, EIGHT_SHOWCASE_PAIRS } from '@lablife/ui';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import type { OverviewPayload } from '~/lib/domain/apiSchemas';
   import { resolveDeckCorridors } from '~/lib/domain/deckTiles';

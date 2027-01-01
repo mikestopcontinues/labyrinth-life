@@ -1,6 +1,6 @@
 <script lang="ts">
   import { CANONICAL_SEAT_COLORS } from '@lablife/contract';
-  import styles from '../badges.module.css';
+  import styles from './badges.module.css';
   import type { SeatDotProps } from './types';
 
   let {

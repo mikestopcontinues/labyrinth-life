@@ -269,7 +269,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-const DISALLOWED_TS_PACKAGES = new Set(['zod', 'tailwindcss', 'sass', 'less']);
+const DISALLOWED_TS_PACKAGES = new Set([
+  'zod',
+  'tailwindcss',
+  'sass',
+  'less',
+  'solid-js',
+  '@kobalte/core',
+  '@lucide/solid',
+  'jsdom',
+]);
 const DISALLOWED_CSS_PREPROCESSOR_EXTS = ['.scss', '.sass', '.less'] as const;
 const DEP_SECTIONS = [
   'dependencies',
@@ -279,7 +288,11 @@ const DEP_SECTIONS = [
 ] as const;
 
 export function isDisallowedTsPackage(pkgName: string): boolean {
-  return DISALLOWED_TS_PACKAGES.has(pkgName) || pkgName.startsWith('@tailwindcss/');
+  return (
+    DISALLOWED_TS_PACKAGES.has(pkgName) ||
+    pkgName.startsWith('@tailwindcss/') ||
+    pkgName.startsWith('@solidjs/')
+  );
 }
 
 function collectWorkspacePackageJsonPaths(repoRoot: string): string[] {
@@ -314,7 +327,7 @@ export function checkDisallowedTsStack(repoRoot: string): string[] {
       for (const depName of Object.keys(deps)) {
         if (isDisallowedTsPackage(depName)) {
           violations.push(
-            `[ts-stack] Disallowed package "${depName}" in ${relPkg} (${section}); use Valibot and native CSS Modules instead.`,
+            `[ts-stack] Disallowed package "${depName}" in ${relPkg} (${section}); use Valibot, native CSS Modules, Svelte 5 / bits-ui / @lucide/svelte, and happy-dom instead.`,
           );
         }
       }

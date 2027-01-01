@@ -6,7 +6,7 @@
     VOID_PENALTY,
     type RulesetSpec,
   } from '@lablife/contract';
-  import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui/svelte';
+  import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui';
   import X from '@lucide/svelte/icons/x';
   import styles from './HowToPlayModal.module.css';
   import ui from './ui.module.css';

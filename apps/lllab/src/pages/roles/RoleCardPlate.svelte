@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CardSvg } from '@lablife/ui/svelte';
+  import { CardSvg } from '@lablife/ui';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import {

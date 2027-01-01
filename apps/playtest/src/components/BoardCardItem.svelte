@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CoordKey, PlacedCard } from '@lablife/engine';
-  import { CardSvgGroup, STANDARD_CARD_LAYOUT, svgButtonAttrs } from '@lablife/ui/svelte';
+  import { CardSvgGroup, STANDARD_CARD_LAYOUT, svgButtonAttrs } from '@lablife/ui';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
   import { getCardRolePrintText } from '../rulesetCardCopy';
   import { SHARED_HEX_BORDER_PATH } from './boardCraftGeometry';

@@ -1,5 +1,5 @@
 import { goto } from '$app/navigation';
-import { HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
+import { HUE_PAIRED_ORDER } from '@lablife/ui';
 import * as v from 'valibot';
 import { AblationSortKeySchema } from '~/lib/domain/ablations';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
@@ -7,7 +7,7 @@ import { SoloDatasetKeySchema, type SoloDatasetKey } from '~/lib/domain/solo';
 
 const DELTA_METRIC_VALUES = ['eb5', 'cqrBgg', 'lossPct', 'teachMin', 'jointScore'] as const;
 
-export const RulesSearchSchema = v.object({
+const RulesSearchSchema = v.object({
   key: v.optional(v.string()),
   base: v.optional(v.string()),
   epoch: v.optional(v.picklist(['mp'])),
@@ -20,7 +20,7 @@ export const RulesSearchSchema = v.object({
 
 export type RulesSearch = v.InferOutput<typeof RulesSearchSchema>;
 
-export const RoleSearchSchema = v.object({
+const RoleSearchSchema = v.object({
   focus: v.optional(v.string()),
   filter: v.optional(
     v.picklist(['all', 'bottom15', 'queued', 'edited', 'unedited', 'top_classic']),
@@ -39,20 +39,20 @@ export const RoleSearchSchema = v.object({
 
 export type RoleSearch = v.InferOutput<typeof RoleSearchSchema>;
 
-export const RoleRateSearchSchema = v.object({
+const RoleRateSearchSchema = v.object({
   rater: v.optional(v.string()),
 });
 
 export type RoleRateSearch = v.InferOutput<typeof RoleRateSearchSchema>;
 
-export const IconSearchSchema = v.object({
+const IconSearchSchema = v.object({
   power: v.optional(v.string()),
   set: v.optional(v.string()),
 });
 
 export type IconSearch = v.InferOutput<typeof IconSearchSchema>;
 
-export const SoloSearchSchema = v.object({
+const SoloSearchSchema = v.object({
   db: v.optional(SoloDatasetKeySchema),
   archetype: v.optional(v.string()),
   config: v.optional(v.string()),
@@ -62,7 +62,7 @@ export const SoloSearchSchema = v.object({
 
 export type SoloSearch = v.InferOutput<typeof SoloSearchSchema>;
 
-export const AblationsSearchSchema = v.object({
+const AblationsSearchSchema = v.object({
   exp: v.optional(v.string()),
   variant: v.optional(v.string()),
   board: v.optional(v.string()),

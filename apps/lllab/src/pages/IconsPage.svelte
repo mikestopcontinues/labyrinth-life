@@ -1,7 +1,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { getPowerThemeMeta } from '@lablife/contract';
-  import { CANONICAL_POWER_META, CornerPentagon, HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
+  import { CANONICAL_POWER_META, CornerPentagon, HUE_PAIRED_ORDER } from '@lablife/ui';
   import Download from '@lucide/svelte/icons/download';
   import Eye from '@lucide/svelte/icons/eye';
   import { untrack } from 'svelte';

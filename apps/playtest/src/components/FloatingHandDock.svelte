@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getPowerThemeMeta } from '@lablife/contract';
   import type { EdgeIdx } from '@lablife/engine';
-  import { CardSvg, OUTER_HEX_PATH } from '@lablife/ui/svelte';
+  import { CardSvg, OUTER_HEX_PATH } from '@lablife/ui';
   import Eye from '@lucide/svelte/icons/eye';
   import MapPin from '@lucide/svelte/icons/map-pin';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';

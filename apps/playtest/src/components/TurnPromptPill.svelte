@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CoordKey, GameAction, GameState, PlayerState, StepOutcome } from '@lablife/engine';
-  import { SeatDot } from '@lablife/ui/svelte';
+  import { SeatDot } from '@lablife/ui';
   import type { PlayInteractionMode } from '../controllers/playSessionHelpers';
   import type { AiSpeed } from '../search';
   import CardChoiceOption from './CardChoiceOption.svelte';

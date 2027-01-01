@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tilePosEqual, type Facing, type TilePos } from '@lablife/engine';
-  import { svgButtonAttrs } from '@lablife/ui/svelte';
+  import { svgButtonAttrs } from '@lablife/ui';
   import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
   import type { RouteFilament } from './boardCraftGeometry';
   import styles from './HexBoard.module.css';

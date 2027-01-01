@@ -12,7 +12,7 @@
     type PowerName,
     type TilePos,
   } from '@lablife/engine';
-  import { CardSvgGroup, STANDARD_CARD_LAYOUT, svgButtonAttrs } from '@lablife/ui/svelte';
+  import { CardSvgGroup, STANDARD_CARD_LAYOUT, svgButtonAttrs } from '@lablife/ui';
   import { untrack } from 'svelte';
   import type { TableBoardViewState } from '../controllers/tableSessionAdapter';
   import { getCardRolePrintText } from '../rulesetCardCopy';

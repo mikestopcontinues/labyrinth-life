@@ -26,7 +26,7 @@ export interface RoleBaselineSnapshot {
   readonly topClassicIds: ReadonlySet<string>;
 }
 
-export function extractDimFiltersFromRecord(
+function extractDimFiltersFromRecord(
   params: Partial<Record<RoleDimensionKey, string | undefined>>,
 ): DimensionFilters {
   const out: DimensionFilters = {};

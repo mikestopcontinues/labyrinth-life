@@ -17,7 +17,9 @@ else
 fi
 
 # 1. Always run full web check, Svelte type-check, and architectural guardrails
-pnpm exec vp check
+pnpm --filter @lablife/playtest exec svelte-kit sync
+pnpm --filter @lablife/lllab exec svelte-kit sync
+pnpm exec vp check --deny-warnings
 pnpm svelte:check
 pnpm lint:arch
 

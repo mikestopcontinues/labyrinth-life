@@ -1,4 +1,3 @@
-import solid from '@solidjs/vite-plugin';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig, loadEnv } from 'vite-plus';
 
@@ -13,12 +12,10 @@ export default defineConfig({
   staged: {
     '*.{ts,tsx,js,jsx,mjs,cjs,css,json,jsonc,svelte}':
       'vp check --fix --no-error-on-unmatched-pattern',
-    'packages/{ui,contract}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
-    'packages/ui/tsconfig.json': "sh -c 'pnpm svelte:check' --",
-    'packages/ui/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
-    'apps/playtest/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
-    'apps/playtest/tsconfig.json': "sh -c 'pnpm svelte:check' --",
-    'apps/playtest/tsconfig.svelte.json': "sh -c 'pnpm svelte:check' --",
+    'packages/{ui,contract,engine}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'packages/{ui,contract,engine}/tsconfig*.json': "sh -c 'pnpm svelte:check' --",
+    'apps/{playtest,lllab}/**/*.{ts,svelte}': "sh -c 'pnpm svelte:check' --",
+    'apps/{playtest,lllab}/tsconfig*.json': "sh -c 'pnpm svelte:check' --",
   },
 
   fmt: {
@@ -53,12 +50,7 @@ export default defineConfig({
 
   lint: {
     plugins: ['typescript', 'unicorn', 'oxc', 'import', 'vitest'],
-    jsPlugins: [
-      './lint/labyrinth-plugin.js',
-      './lint/boundaries.js',
-      './lint/solid2-plugin.js',
-      './lint/svelte5-plugin.js',
-    ],
+    jsPlugins: ['./lint/labyrinth-plugin.js', './lint/boundaries.js', './lint/svelte5-plugin.js'],
     options: {
       typeAware: true,
       typeCheck: true,
@@ -112,41 +104,7 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: [
-          'apps/lllab/src/**/*.ts',
-          'apps/lllab/src/**/*.tsx',
-          'packages/ui/src/**/*.ts',
-          'packages/ui/src/**/*.tsx',
-        ],
-        rules: {
-          'solid2/no-module-scope-signal': 'error',
-          'solid2/no-removed-v1-api': 'error',
-          'solid2/split-create-effect': 'error',
-          'solid2/no-undefined-server-arg': 'error',
-          'solid2/no-lowercase-jsx-events': 'error',
-          'solid2/no-props-destructure': 'error',
-          'solid2/no-oncleanup-in-effect-apply': 'error',
-        },
-      },
-      {
-        files: ['**/*.svelte', '**/*.svelte.ts', 'packages/ui/src/svelte/**/*'],
-        rules: {
-          'solid2/no-module-scope-signal': 'off',
-          'solid2/no-removed-v1-api': 'off',
-          'solid2/split-create-effect': 'off',
-          'solid2/no-undefined-server-arg': 'off',
-          'solid2/no-lowercase-jsx-events': 'off',
-          'solid2/no-props-destructure': 'off',
-          'solid2/no-oncleanup-in-effect-apply': 'off',
-        },
-      },
-      {
-        files: [
-          'apps/playtest/src/**/*',
-          'packages/ui/src/svelte/**/*',
-          'apps/lllab/src/**/*.svelte',
-          'apps/lllab/src/**/*.svelte.ts',
-        ],
+        files: ['packages/ui/src/**/*', 'apps/playtest/src/**/*', 'apps/lllab/src/**/*'],
         rules: {
           'svelte5/no-svelte4-legacy': 'error',
           'svelte5/no-pushstate-in-effect': 'error',
@@ -183,7 +141,6 @@ export default defineConfig({
           'vitest/require-mock-type-parameters': 'off',
           'vitest/no-conditional-expect': 'off',
           'typescript/no-unsafe-type-assertion': 'off',
-          'solid2/no-module-scope-signal': 'off',
         },
       },
       {
@@ -219,7 +176,6 @@ export default defineConfig({
           'packages/contract/src/**/*.ts',
           'packages/engine/src/**/*.ts',
           'packages/ui/src/**/*.ts',
-          'packages/ui/src/**/*.tsx',
           'apps/lllab/src/lib/domain/**/*.ts',
         ],
         rules: {
@@ -317,23 +273,8 @@ export default defineConfig({
             '**/*.{config,spec,mock}.*',
             'apps/lllab/**',
             'apps/playtest/**',
-            'packages/ui/src/svelte/**',
+            'packages/ui/**',
           ],
-        },
-      },
-      {
-        plugins: [solid()],
-        root: 'packages/ui',
-        resolve: {
-          tsconfigPaths: true,
-          conditions: ['browser', 'development'],
-        },
-        test: {
-          name: 'ui',
-          environment: 'jsdom',
-          clearMocks: true,
-          mockReset: true,
-          include: ['src/**/*.test.tsx'],
         },
       },
       {
@@ -344,11 +285,11 @@ export default defineConfig({
           conditions: ['browser'],
         },
         test: {
-          name: 'ui-svelte',
+          name: 'ui',
           environment: 'happy-dom',
           clearMocks: true,
           mockReset: true,
-          include: ['src/svelte/**/*.test.ts'],
+          include: ['src/**/*.test.ts'],
         },
       },
     ],

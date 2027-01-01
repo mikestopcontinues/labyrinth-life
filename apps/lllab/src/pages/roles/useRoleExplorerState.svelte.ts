@@ -24,7 +24,6 @@ import {
   computeBottom15Ids,
   computeLiveScorePoint,
   computeRoleFilterCounts,
-  extractDimFiltersFromRecord,
   isRoleSortStale,
   resolveHydratedRoleExplorerPatch,
   selectFilteredAndSortedRoles,
@@ -502,5 +501,3 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     queuedRolesSortedWeakest,
   };
 }
-
-export { extractDimFiltersFromRecord };

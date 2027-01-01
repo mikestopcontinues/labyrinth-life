@@ -8,7 +8,7 @@
     OUTER_HEX_PATH,
     PowerPill,
     SeatDot,
-  } from '@lablife/ui/svelte';
+  } from '@lablife/ui';
   import X from '@lucide/svelte/icons/x';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
   import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';

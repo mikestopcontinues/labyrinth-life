@@ -29,7 +29,7 @@ afterEach(() => {
   }
 });
 
-describe('@lablife/ui/svelte primitives', () => {
+describe('@lablife/ui primitives', () => {
   it('renders CardSvg with role lines, 6 power pentagons, icons, highlight ring, and stack badge', () => {
     const host = mountHost();
     const instance = mount(CardSvg, {
@@ -176,6 +176,7 @@ describe('@lablife/ui/svelte primitives', () => {
     const texts = [...fullHost.querySelectorAll('text')].map((t) => t.textContent?.trim());
     expect(texts[0]).toBe('GUSTO');
     expect(texts[1]).toBe('move again');
+    expect(fullHost.querySelector('svg')?.textContent).toContain('GUSTO move again');
     expect(fullHost.querySelectorAll('path')[0]?.getAttribute('stroke')).toBe('#1b5e7a');
 
     const compactHost = mountHost();

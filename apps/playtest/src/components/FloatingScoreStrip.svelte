@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getPowerThemeMeta, type RulesetSpec } from '@lablife/contract';
   import type { GameState, PowerName } from '@lablife/engine';
-  import { SeatDot } from '@lablife/ui/svelte';
+  import { SeatDot } from '@lablife/ui';
   import Shield from '@lucide/svelte/icons/shield';
   import { isCardKnownToPlayer } from '../playHelpers';
   import { getActivePowerCopy, isSanctuarySlot } from '../rulesetCardCopy';

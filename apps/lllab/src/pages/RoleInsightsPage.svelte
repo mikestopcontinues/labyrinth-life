@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { PowerPill } from '@lablife/ui/svelte';
+  import { PowerPill } from '@lablife/ui';
   import Keyboard from '@lucide/svelte/icons/keyboard';
   import { humanRoleRaterQuerySpec, useQuery } from '~/lib/client/queries.svelte';
   import {

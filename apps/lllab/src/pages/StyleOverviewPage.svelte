@@ -6,7 +6,7 @@
     CornerPentagon,
     EIGHT_SHOWCASE_PAIRS,
     HUE_PAIRED_ORDER,
-  } from '@lablife/ui/svelte';
+  } from '@lablife/ui';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import { untrack } from 'svelte';
   import * as v from 'valibot';

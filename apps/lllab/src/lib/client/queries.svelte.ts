@@ -22,12 +22,11 @@ import {
   resetQueryCache,
   revalidateQueries,
   useQuery,
-  type QueryResult,
   type QuerySpec,
 } from './queryCache.svelte';
 
-export { createQueryFamily, prefetchQuery, resetQueryCache, revalidateQueries, useQuery };
-export type { QueryResult, QuerySpec };
+export { prefetchQuery, resetQueryCache, revalidateQueries, useQuery };
+export type { QuerySpec };
 
 type ManifestData = Awaited<ReturnType<typeof fetchManifest>>;
 type OverviewData = Awaited<ReturnType<typeof fetchOverviewData>>;

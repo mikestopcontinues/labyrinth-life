@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RulesetSpec } from '@lablife/contract';
-  import { CardSvg, Dialog, PowerPill } from '@lablife/ui/svelte';
+  import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
   import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
   import styles from './InspectCardModal.module.css';

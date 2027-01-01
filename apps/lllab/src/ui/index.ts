@@ -24,14 +24,4 @@ export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as Select } from './Select.svelte';
 export { default as Stack } from './Stack.svelte';
 export { default as TableScroll } from './TableScroll.svelte';
-export { default as TextInput } from './TextInput.svelte';
-export type {
-  BadgeTone,
-  ButtonSize,
-  ButtonVariant,
-  DataTableColumn,
-  MetricTileTone,
-  PlateVariant,
-  SegmentedOption,
-  SelectOption,
-} from './types';
+export type { BadgeTone } from './types';

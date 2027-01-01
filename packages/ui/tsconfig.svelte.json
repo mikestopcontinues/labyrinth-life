@@ -6,8 +6,8 @@
   "contentMappers": [
     {
       "package": "@sveltejs/ts-content-mapper",
-      "include": ["src/svelte/**/*"]
+      "include": ["src/**/*"]
     }
   ],
-  "include": ["src/svelte/**/*.ts", "src/svelte/**/*.d.ts", "src/svelte/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.svelte"]
 }

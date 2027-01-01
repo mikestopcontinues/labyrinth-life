@@ -12,12 +12,7 @@
     type HexCoord,
     type SoloPresetId,
   } from '@lablife/engine';
-  import {
-    CARD_OUTER_R,
-    CardSvgGroup,
-    OUTER_HEX_PATH,
-    STANDARD_CARD_LAYOUT,
-  } from '@lablife/ui/svelte';
+  import { CARD_OUTER_R, CardSvgGroup, OUTER_HEX_PATH, STANDARD_CARD_LAYOUT } from '@lablife/ui';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import BookOpen from '@lucide/svelte/icons/book-open';
   import Play from '@lucide/svelte/icons/play';

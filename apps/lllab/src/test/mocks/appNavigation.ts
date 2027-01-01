@@ -3,7 +3,3 @@ export function goto(): Promise<void> {
 }
 
 export function afterNavigate(): void {}
-
-export function beforeNavigate(): void {}
-
-export function snapshot(): void {}

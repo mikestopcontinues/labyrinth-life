@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CardSvg } from '@lablife/ui/svelte';
+  import { CardSvg } from '@lablife/ui';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
