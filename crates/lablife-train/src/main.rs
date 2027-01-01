@@ -232,8 +232,8 @@ enum Commands {
         cohorts_path: PathBuf,
         #[arg(long, default_value_t = 30)]
         wave: u8,
-        #[arg(long, default_value_t = 8)]
-        workers: usize,
+        #[arg(long)]
+        workers: Option<usize>,
         #[arg(long, default_value_t = 160)]
         fibers_per_bank: usize,
         #[arg(long, default_value_t = 1_000_000)]
@@ -609,7 +609,8 @@ fn main() -> Result<()> {
                 sweep_status_path,
                 cohorts_path,
                 wave,
-                workers,
+                workers: workers
+                    .unwrap_or_else(lablife_train::bayes_explorer::system_default_bayes_workers),
                 fibers_per_bank,
                 max_iterations,
                 max_games,

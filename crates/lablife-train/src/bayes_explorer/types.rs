@@ -209,6 +209,45 @@ pub const fn adaptive_publish_cadence(measured_cells: usize) -> u64 {
     }
 }
 
+/// Host-aware default `--workers` for `bayes-explore`: reserves 2 cores for the Metal server,
+/// background publisher, and OS on `>= 12`-core hosts while preserving `8` on smaller hosts.
+#[inline]
+#[must_use]
+pub const fn default_bayes_workers(total_cores: usize) -> usize {
+    if total_cores >= 12 {
+        let target = total_cores.saturating_sub(2);
+        if target < 8 {
+            8
+        } else if target > 12 {
+            12
+        } else {
+            target
+        }
+    } else {
+        8
+    }
+}
+
+#[must_use]
+pub fn system_default_bayes_workers() -> usize {
+    let cores = std::thread::available_parallelism().map_or(8, usize::from);
+    default_bayes_workers(cores)
+}
+
+/// Sizes the background surrogate `prep_pool` to avoid starving Metal worker threads for P-cores.
+#[inline]
+#[must_use]
+pub const fn recommended_prep_threads(total_cores: usize, workers: usize) -> usize {
+    let headroom = total_cores.saturating_sub(workers);
+    if headroom < 2 {
+        2
+    } else if headroom > 4 {
+        4
+    } else {
+        headroom
+    }
+}
+
 #[inline]
 pub fn round_n(x: f64, mult: f64) -> f64 {
     (x * mult).round() / mult
@@ -352,11 +391,6 @@ pub struct PubRequest {
     pub last_batch_summary: String,
     pub last_config_warning: Option<String>,
     pub mechanic_totals: Option<MechanicActivationTotals>,
-}
-
-pub enum PubCmd {
-    Publish(Box<PubRequest>),
-    Shutdown,
 }
 
 /// Borrowed immutable snapshot inputs threaded cleanly across all focused snapshot stages.

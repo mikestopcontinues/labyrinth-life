@@ -6,7 +6,9 @@ use std::rc::Rc;
 pub(super) const METAL_DISPATCH_MAX_B: usize = 2048;
 pub(super) const METAL_DISPATCH_MAX_T: usize = 65_536;
 pub(super) const METAL_IMMEDIATE_B: usize = 1024;
-pub(super) const METAL_OVERLAP_MIN_B: usize = 768;
+/// Matches `LARGE_M_GEMM_THRESH = 512` in `metal_eval/encode_slot.rs` so overlapped launches
+/// stay on the fast `64x64` GEMM path while starting sooner than `768`.
+pub(super) const METAL_OVERLAP_MIN_B: usize = 512;
 pub(super) const METAL_COALESCE_US: u64 = 650;
 
 struct QueuedF16Slab {
@@ -66,10 +68,10 @@ impl F16SlabQueue {
         });
     }
 
-    pub(super) fn pop_batch(&mut self) -> Vec<DispatchedSlabSlice> {
+    pub(super) fn pop_batch_into(&mut self, out: &mut Vec<DispatchedSlabSlice>) {
+        out.clear();
         let max_b = METAL_DISPATCH_MAX_B.min(METAL_MAX_B);
         let max_t = METAL_DISPATCH_MAX_T.min(METAL_MAX_T);
-        let mut out = Vec::with_capacity(16);
         let mut b_acc = 0usize;
         let mut t_acc = 0usize;
 
@@ -119,6 +121,5 @@ impl F16SlabQueue {
                 break;
             }
         }
-        out
     }
 }

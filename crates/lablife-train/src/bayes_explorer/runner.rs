@@ -1,11 +1,12 @@
 use super::batch_builder::{InFlightBatch, build_batch_from_plan};
 use super::bgg::{compute_bgg_gradients, discover_and_load_cqr_model};
-use super::canaries::{MechanicActivationTotals, evaluate_canaries};
+use super::canaries::{MechanicActivationTotals, evaluate_batch_canaries};
 use super::publisher::{PublisherHandle, PublisherThreadInit};
 use super::snapshot_meta::{compute_and_publish, load_existing_loops_history};
 use super::types::{
     BayesExploreCliConfig, PubRequest, SnapshotCtx, adaptive_publish_cadence,
-    load_sweep_config_with_mtime, lookup_manifest_model_info, record_cell,
+    load_sweep_config_with_mtime, lookup_manifest_model_info, recommended_prep_threads,
+    record_cell,
 };
 use crate::bayes_worker::{BayesWorkerEngine, CellOutput, load_persisted_cells_readonly};
 use crate::explorer_publish::{
@@ -242,11 +243,17 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
     let bgg_grad_by_p = compute_bgg_gradients(&live.space, &cohort_deck, cqr_model.as_deref())?;
     let initial_grad_key = (live.sweep_cfg.updated_at.clone(), live.space.total_configs);
 
+    let total_cores = std::thread::available_parallelism().map_or(8, usize::from);
+    let prep_threads = recommended_prep_threads(total_cores, cfg.workers);
     let prep_pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(6)
+        .num_threads(prep_threads)
         .thread_name(|i| format!("labyrinth-prep-{i}"))
         .build()
-        .context("build dedicated 6-thread surrogate prep pool")?;
+        .with_context(|| format!("build dedicated {prep_threads}-thread surrogate prep pool"))?;
+    eprintln!(
+        "[rust-bayes-explore] Threading: workers={}, prep_pool={prep_threads} (host cores={total_cores})",
+        cfg.workers
+    );
 
     if cfg.dry_run {
         let mut sqlite_writer = SweepSqliteWriter::open(&cfg.sqlite_path).await?;
@@ -506,6 +513,7 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
         live.last_evals_per_sec = resp.evals_per_sec;
         live.last_games_per_sec = resp.games_per_sec;
         live.last_mechanic_totals = Some(eng.mechanic_totals());
+        let batch_canaries = evaluate_batch_canaries(&resp.cells);
         for c in resp.cells {
             let p_c = c.row.players.clamp(2, 6);
             let sk = semantic_cell_key(&c.row.axes, p_c, c.row.target);
@@ -522,7 +530,6 @@ async fn run_bayes_explore_async(cfg: &BayesExploreCliConfig) -> Result<()> {
             &measured,
             live.sweep_cfg.sampler.max_cell_n,
         );
-        let batch_canaries = evaluate_canaries(&measured, live.last_mechanic_totals.as_ref());
         if !batch_canaries.healthy {
             let first = batch_canaries
                 .alerts

@@ -16,8 +16,10 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use canaries::{CanaryAlert, CanaryReport, MechanicActivationTotals, evaluate_canaries};
+pub use canaries::{
+    CanaryAlert, CanaryReport, MechanicActivationTotals, evaluate_batch_canaries, evaluate_canaries,
+};
 pub use runner::run_bayes_explore;
-pub use types::BayesExploreCliConfig;
+pub use types::{BayesExploreCliConfig, system_default_bayes_workers};
 #[cfg(test)]
-pub(crate) use types::ConvergencePoint;
+pub(crate) use types::{ConvergencePoint, default_bayes_workers, recommended_prep_threads};

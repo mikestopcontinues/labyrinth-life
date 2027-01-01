@@ -166,6 +166,87 @@ fn check_row_finite(row: &lablife_lab::LabRow) -> Option<&'static str> {
         .find_map(|(name, v)| (!v.is_finite()).then_some(name))
 }
 
+fn check_cell_canaries(r: &mut CanaryReport, key: &str, cell: &CellOutput) {
+    let row = &cell.row;
+    let u = &cell.uncertainty;
+    if let Some(field) = check_row_finite(row) {
+        r.non_finite_count += 1;
+        push_alert(
+            &mut r.alerts,
+            CanaryAlert {
+                code: "non_finite",
+                message: format!("non-finite metric `{field}` in {key}"),
+                cell_key: Some(key.to_owned()),
+                value: None,
+            },
+        );
+    }
+    if u.max_fizzle_den >= 20 && row.max_power_fizzle_rate > 0.10 {
+        r.high_fizzle_count += 1;
+        push_alert(
+            &mut r.alerts,
+            CanaryAlert {
+                code: "high_fizzle",
+                message: format!(
+                    "max_power_fizzle_rate={:.1}% > 10% (den={})",
+                    row.max_power_fizzle_rate * 100.0,
+                    u.max_fizzle_den
+                ),
+                cell_key: Some(key.to_owned()),
+                value: Some(f64::from(row.max_power_fizzle_rate)),
+            },
+        );
+    }
+    if u.sym_games >= 20 && row.max_seat_skew > 0.15 {
+        r.high_seat_skew_count += 1;
+        push_alert(
+            &mut r.alerts,
+            CanaryAlert {
+                code: "high_seat_skew",
+                message: format!(
+                    "max_seat_skew={:.3} > 0.15 (n={})",
+                    row.max_seat_skew, u.sym_games
+                ),
+                cell_key: Some(key.to_owned()),
+                value: Some(f64::from(row.max_seat_skew)),
+            },
+        );
+    }
+    let sd_draw = row.effective_sd_or_draw_rate();
+    if u.sym_games >= 12 && sd_draw > 0.20 {
+        r.high_stall_count += 1;
+        push_alert(
+            &mut r.alerts,
+            CanaryAlert {
+                code: "high_stall_or_draw",
+                message: format!(
+                    "sd_or_draw_rate={:.1}% > 20% (n={})",
+                    sd_draw * 100.0,
+                    u.sym_games
+                ),
+                cell_key: Some(key.to_owned()),
+                value: Some(f64::from(sd_draw)),
+            },
+        );
+    }
+}
+
+/// Evaluates constant-time `O(batch_cells)` per-batch anomaly canaries (non-finite, fizzle,
+/// seat skew, stall/draw) on the GPU pump thread; full dead-mechanic scans run on `prep_pool`.
+#[must_use]
+pub fn evaluate_batch_canaries(cells: &[CellOutput]) -> CanaryReport {
+    let mut r = CanaryReport::default();
+    for cell in cells {
+        check_cell_canaries(&mut r, &cell.cell_key, cell);
+    }
+    r.healthy = r.non_finite_count == 0
+        && r.high_fizzle_count == 0
+        && r.dead_mechanic_count == 0
+        && r.high_seat_skew_count == 0
+        && r.high_stall_count == 0;
+    r
+}
+
 /// Evaluates Stage-2 automatic anomaly canaries over measured cells and optional mechanic totals:
 /// (a) non-finite/NaN metrics, (b) fizzle > 10%, (c) zero-activation dead mechanics on active
 /// grid options (`>= 20` games), (d) severe seat skew > 0.15 (`n >= 20`), and (e) stall/draw > 20%
@@ -177,68 +258,7 @@ pub fn evaluate_canaries(
 ) -> CanaryReport {
     let mut r = CanaryReport::default();
     for (key, cell) in measured {
-        let row = &cell.row;
-        let u = &cell.uncertainty;
-        if let Some(field) = check_row_finite(row) {
-            r.non_finite_count += 1;
-            push_alert(
-                &mut r.alerts,
-                CanaryAlert {
-                    code: "non_finite",
-                    message: format!("non-finite metric `{field}` in {key}"),
-                    cell_key: Some(key.clone()),
-                    value: None,
-                },
-            );
-        }
-        if u.max_fizzle_den >= 20 && row.max_power_fizzle_rate > 0.10 {
-            r.high_fizzle_count += 1;
-            push_alert(
-                &mut r.alerts,
-                CanaryAlert {
-                    code: "high_fizzle",
-                    message: format!(
-                        "max_power_fizzle_rate={:.1}% > 10% (den={})",
-                        row.max_power_fizzle_rate * 100.0,
-                        u.max_fizzle_den
-                    ),
-                    cell_key: Some(key.clone()),
-                    value: Some(f64::from(row.max_power_fizzle_rate)),
-                },
-            );
-        }
-        if u.sym_games >= 20 && row.max_seat_skew > 0.15 {
-            r.high_seat_skew_count += 1;
-            push_alert(
-                &mut r.alerts,
-                CanaryAlert {
-                    code: "high_seat_skew",
-                    message: format!(
-                        "max_seat_skew={:.3} > 0.15 (n={})",
-                        row.max_seat_skew, u.sym_games
-                    ),
-                    cell_key: Some(key.clone()),
-                    value: Some(f64::from(row.max_seat_skew)),
-                },
-            );
-        }
-        let sd_draw = row.effective_sd_or_draw_rate();
-        if u.sym_games >= 12 && sd_draw > 0.20 {
-            r.high_stall_count += 1;
-            push_alert(
-                &mut r.alerts,
-                CanaryAlert {
-                    code: "high_stall_or_draw",
-                    message: format!(
-                        "sd_or_draw_rate={:.1}% > 20% (n={})",
-                        sd_draw * 100.0,
-                        u.sym_games
-                    ),
-                    cell_key: Some(key.clone()),
-                    value: Some(f64::from(sd_draw)),
-                },
-            );
-        }
+        check_cell_canaries(&mut r, key, cell);
     }
 
     if let Some(t) = totals {
@@ -435,6 +455,15 @@ mod tests {
         assert_eq!(bad.dead_mechanic_count, 3);
         assert_eq!(bad.high_seat_skew_count, 1);
         assert_eq!(bad.high_stall_count, 1);
+
+        let batch_cells: Vec<CellOutput> = bad_map.into_values().collect();
+        let batch_rep = evaluate_batch_canaries(&batch_cells);
+        assert!(!batch_rep.healthy);
+        assert_eq!(batch_rep.non_finite_count, 1);
+        assert_eq!(batch_rep.high_fizzle_count, 1);
+        assert_eq!(batch_rep.dead_mechanic_count, 0);
+        assert_eq!(batch_rep.high_seat_skew_count, 1);
+        assert_eq!(batch_rep.high_stall_count, 1);
     }
 
     #[test]

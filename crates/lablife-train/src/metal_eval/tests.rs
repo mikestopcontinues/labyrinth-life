@@ -453,3 +453,60 @@ fn metal_try_new_rejects_non_finite_weights() {
         "unexpected error: {err:#}"
     );
 }
+
+#[test]
+fn metal_three_slot_ring_wraparound_and_early_drop_release_exclusively() {
+    let net = load_test_net();
+    let Some(engine) = MetalFastNetEngine::try_new(&net).expect("try_new") else {
+        return;
+    };
+    let s0 = [0.25f32; STATE_DIM];
+    let s1 = [-0.5f32; STATE_DIM];
+    let s2 = [0.75f32; STATE_DIM];
+    let a0 = [[0.1f32; ACTION_DIM]; 3];
+    let a1 = [[0.2f32; ACTION_DIM]; 5];
+    let a2 = [[-0.15f32; ACTION_DIM]; 4];
+    let inp0 = [MetalLeafInput {
+        state: &s0,
+        actions: &a0,
+        player_count: 2,
+    }];
+    let inp1 = [MetalLeafInput {
+        state: &s1,
+        actions: &a1,
+        player_count: 3,
+    }];
+    let inp2 = [MetalLeafInput {
+        state: &s2,
+        actions: &a2,
+        player_count: 4,
+    }];
+
+    let ref0 = engine.eval_batch(&inp0).expect("ref0");
+    let ref1 = engine.eval_batch(&inp1).expect("ref1");
+    let ref2 = engine.eval_batch(&inp2).expect("ref2");
+
+    assert_eq!(engine.next_free_slot(0), Some(0));
+    let f0 = engine.submit_slot(0, &inp0).expect("submit slot 0");
+    assert_eq!(engine.next_free_slot(0), Some(1));
+    let f1 = engine.submit_slot(1, &inp1).expect("submit slot 1");
+    assert_eq!(engine.next_free_slot(1), Some(2));
+    let f2 = engine.submit_slot(2, &inp2).expect("submit slot 2");
+    assert_eq!(engine.next_free_slot(0), None);
+
+    // Dropping an uncompleted `MetalInFlight` must wait for GPU completion and release slot 0.
+    drop(f0);
+    assert_eq!(engine.next_free_slot(0), Some(0));
+    assert_eq!(engine.next_free_slot(1), Some(0));
+
+    // Reuse slot 0 while slots 1 and 2 are still in flight (wraparound safety).
+    let f0_again = engine.submit_slot(0, &inp0).expect("resubmit slot 0");
+    let out1 = engine.finish_slot(f1).expect("finish slot 1");
+    let out2 = engine.finish_slot(f2).expect("finish slot 2");
+    let out0 = engine.finish_slot(f0_again).expect("finish slot 0");
+    assert_eq!(engine.next_free_slot(0), Some(0));
+
+    assert_eq!(out0, ref0);
+    assert_eq!(out1, ref1);
+    assert_eq!(out2, ref2);
+}
