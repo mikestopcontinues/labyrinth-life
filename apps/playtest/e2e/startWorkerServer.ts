@@ -75,7 +75,7 @@ async function main(): Promise<void> {
       workerConfig,
     ]);
 
-    // 2. Seed local R2 with MP v12 + Solo v7b LLNN weights (real checkpoints if present, else synthetic)
+    // 2. Seed local R2 with MP v13 + Solo v7b LLNN weights (real checkpoints if present, else synthetic)
     const mpModelFile = resolveOrCreateLocalMpLlnnFile(persistDir);
     runWrangler([
       'r2',

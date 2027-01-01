@@ -33,7 +33,7 @@ Act as an adversarial, fresh-context peer reviewer for all ML, simulation, audie
    - For `LL Solo Rules`: Does the proposal preserve Mike's explicit human-playtest gate (no premature locking of 1 vs. 2 vs. 4 solo modes)?
 3. **Reproducibility & Technical Integrity:**
    - Are seeds, git SHA, checkpoint SHA-256, and `RunMetadata` captured cleanly?
-   - Are `MP_ENCODER_HASH` (`0xdadb_4720_b656_310e`), `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`), and crowned solo `arch_idx` slots `{0, 1, 4, 7}` preserved — or, if intentionally changed, is a coordinated retraining wave planned?
+   - Are `MP_ENCODER_HASH` (`0x419b_39eb_ac5b_8c57`), `SOLO_ENCODER_HASH` (`0xe2b9_57c3_8b25_e161`), and crowned solo `arch_idx` slots `{0, 1, 4, 7}` preserved — or, if intentionally changed, is a coordinated retraining wave planned?
    - Are finite-float guards, GPU lease (`gpu.lock`), and Cosmo CPU acoustics/thread budgets respected?
 
 ## Output Format

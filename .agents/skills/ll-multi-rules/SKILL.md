@@ -20,7 +20,7 @@ Workshop, simulate, and empirically refine Labyrinth Life's 2P–6P ruleset and 
 
 ## Hard Invariants & Boundary Rules
 
-1. **Encoder & checkpoint stability:** Never alter `encode_state_with_ctx` outputs (`crates/lablife-ai/src/encoder/state*.rs`) or `MP_ENCODER_HASH` (`0xdadb_4720_b656_310e`) without a planned, `LL Captain`-approved retraining wave — `LLNN` loaders reject hash mismatches strictly.
+1. **Encoder & checkpoint stability:** Never alter `encode_state_with_ctx` outputs (`crates/lablife-ai/src/encoder/state*.rs`) or `MP_ENCODER_HASH` (`0x419b_39eb_ac5b_8c57`) without a planned, `LL Captain`-approved retraining wave — `LLNN` loaders reject hash mismatches strictly.
 2. **`lablife-rules` downstream contract:** `lablife-solo` (borrowing `graph`/`board_map`), `lablife-wasm`, and `lablife-worker` (`GameRoom` DO authority) all depend on `lablife-rules`.
    - Any rule-mechanic or `GamePhase`/`GameEvent` change must pass `pnpm spec:check` (`spec/LabyrinthLife.tla`).
    - Any `lablife-rules` or `lablife-ai` change invalidates deterministic WASM input hashes (`lint:arch`); refresh `pnpm wasm:build && pnpm worker:wasm:build` or coordinate the integration commit with `LL Playtest` / `LL Engine`.
