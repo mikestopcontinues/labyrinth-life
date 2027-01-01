@@ -118,7 +118,16 @@ pub(super) struct PublisherThreadInit {
 pub(super) struct PublisherHandle {
     mailbox: Arc<PublishMailbox>,
     rx: mpsc::Receiver<Result<SnapshotPlan>>,
-    join: std::thread::JoinHandle<()>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PublisherHandle {
+    fn drop(&mut self) {
+        self.mailbox.shutdown();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
 }
 
 impl PublisherHandle {
@@ -249,7 +258,11 @@ impl PublisherHandle {
                 });
             })
             .context("spawn background publisher thread")?;
-        Ok(Self { mailbox, rx, join })
+        Ok(Self {
+            mailbox,
+            rx,
+            join: Some(join),
+        })
     }
 
     pub(super) fn publish_startup(&self, req: PubRequest) -> Result<SnapshotPlan> {
@@ -344,7 +357,7 @@ impl PublisherHandle {
     }
 
     pub(super) fn finish_and_join(
-        self,
+        mut self,
         pub_tracker: &mut PublishTracker,
         last_published_status: &mut &'static str,
         final_status: &'static str,
@@ -394,7 +407,9 @@ impl PublisherHandle {
             }
         }
         self.mailbox.shutdown();
-        let _ = self.join.join();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
     }
 }
 
