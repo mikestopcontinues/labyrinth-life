@@ -94,4 +94,27 @@ describe('LLLab Design System integrity', () => {
 
     expect(violations).toEqual([]);
   });
+
+  it('keeps role suggestion rank numbers on an OKLCH green-to-red hue sweep', () => {
+    const tokens = readFileSync(path.join(uiDir, 'tokens.css'), 'utf8');
+    const roleCardCss = readFileSync(
+      path.join(srcDir, 'pages/roles/RoleCardPlate.module.css'),
+      'utf8',
+    );
+    const bestMatch = /--rank-best:\s*oklch\([^)]*\s([\d.]+)\)/.exec(tokens);
+    const worstMatch = /--rank-worst:\s*oklch\([^)]*\s([\d.]+)\)/.exec(tokens);
+    expect(bestMatch).not.toBeNull();
+    expect(worstMatch).not.toBeNull();
+    const bestHue = Number(bestMatch![1]);
+    const worstHue = Number(worstMatch![1]);
+    expect(bestHue).toBeGreaterThanOrEqual(135);
+    expect(bestHue).toBeLessThanOrEqual(155);
+    expect(worstHue).toBeGreaterThanOrEqual(20);
+    expect(worstHue).toBeLessThanOrEqual(35);
+    // Arc < 180° guarantees `shorter hue` passes through yellow (~90°) and orange (~60°), never blue/purple.
+    expect(bestHue - worstHue).toBeLessThan(180);
+    expect(roleCardCss).toContain(
+      'color-mix(in oklch shorter hue, var(--rank-best), var(--rank-worst) var(--rank-pct, 0%))',
+    );
+  });
 });

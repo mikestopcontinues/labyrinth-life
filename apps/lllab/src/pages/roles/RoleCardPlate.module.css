@@ -154,7 +154,7 @@
   font-size: 11.5px;
   min-width: 24px;
   flex: none;
-  color: color-mix(in oklch shorter hue, var(--delta-pos), var(--delta-neg) var(--rank-pct, 0%));
+  color: color-mix(in oklch shorter hue, var(--rank-best), var(--rank-worst) var(--rank-pct, 0%));
 }
 
 .optCopy {

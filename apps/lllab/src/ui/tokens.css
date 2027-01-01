@@ -45,6 +45,10 @@
   --delta-neg-soft: #f9ebe5;
   --delta-neutral: oklch(50% 0.005 180);
 
+  /* Role suggestion rank ramp (OKLCH shorter-hue sweep: green 145° -> yellow -> orange -> red 27°) */
+  --rank-best: oklch(0.51 0.155 145);
+  --rank-worst: oklch(0.51 0.165 27);
+
   /* Ordinal slate-to-ink ramp for player counts (2P..6P — never seat colors) */
   --pcount-2: #98a2a8;
   --pcount-3: #6e7b82;
