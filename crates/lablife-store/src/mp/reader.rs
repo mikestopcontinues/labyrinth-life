@@ -1,6 +1,7 @@
 use super::{
-    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, MpTargetCurveRecord,
-    SqliteConfigSummaryRow, StoredSurrogateModel, decode_beta_f32, decode_cov_upper_f32,
+    IN_CLAUSE_CHUNK_SIZE, MP_SWEEP_SCHEMA_META_KEY, MP_SWEEP_SCHEMA_VERSION, MpAxisScoreRow,
+    MpTargetCurveRecord, SqliteConfigSummaryRow, StoredSurrogateModel, decode_beta_f32,
+    decode_cov_upper_f32,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::io::{RunMetadata, open_sqlite_read_only};
@@ -451,5 +452,49 @@ impl SweepSqliteReader {
             rows.sort_by_key(|p| (p.players, p.target));
         }
         Ok(by_key)
+    }
+
+    /// Reads compact axis columns + `avg_n` and `joint_score_5p` for all non-surrogate measured
+    /// coherent `configs` rows (`avg_n >= 1`, zero JSON column deserialization).
+    pub async fn read_measured_axis_scores(
+        conn: &mut SqliteConnection,
+    ) -> StoreResult<Vec<MpAxisScoreRow>> {
+        let rows = sqlx::query(
+            "SELECT board, hazard_move, fresh_hex, goal_swap, \
+                    sanctuary_slot, sanctuary_mode, luck, philosophy_mode, \
+                    command, stealth_mode, charm_mode, chapters_mode, \
+                    side_hustle_mode, greed_reinvention, \
+                    avg_n, joint_score_5p \
+             FROM configs \
+             WHERE source = 'measured' AND coherent = 1 AND avg_n >= 1",
+        )
+        .fetch_all(conn)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let joint_score_5p: f64 = row.try_get("joint_score_5p")?;
+            if !joint_score_5p.is_finite() {
+                continue;
+            }
+            out.push(MpAxisScoreRow {
+                board: row.try_get("board")?,
+                hazard_move: row.try_get("hazard_move")?,
+                fresh_hex: row.try_get("fresh_hex")?,
+                goal_swap: row.try_get("goal_swap")?,
+                sanctuary_slot: row.try_get("sanctuary_slot")?,
+                sanctuary_mode: row.try_get("sanctuary_mode")?,
+                luck: row.try_get("luck")?,
+                philosophy_mode: row.try_get("philosophy_mode")?,
+                command: row.try_get("command")?,
+                stealth_mode: row.try_get("stealth_mode")?,
+                charm_mode: row.try_get("charm_mode")?,
+                chapters_mode: row.try_get("chapters_mode")?,
+                side_hustle_mode: row.try_get("side_hustle_mode")?,
+                greed_reinvention: row.try_get("greed_reinvention")?,
+                avg_n: row.try_get("avg_n")?,
+                joint_score_5p,
+            });
+        }
+        Ok(out)
     }
 }

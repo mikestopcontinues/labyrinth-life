@@ -6,6 +6,7 @@ mod pool;
 use crate::api::icon::CachedIconIndex;
 use crate::config::LabdConfig;
 use crate::error::LabdResult;
+use crate::option_perf::OptionFamilyPerfWire;
 use crate::solo::overlay::SoloAudienceOverlay;
 use crate::solo::tuner::{SoloSurrogateCacheKey, SoloSurrogateSession};
 use crate::solo::{SoloDatasetDbSnap, WaveArchRaw};
@@ -19,7 +20,7 @@ pub use pool::{
     stat_sqlite_wal,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -268,6 +269,13 @@ pub struct SurrogateCacheKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MpOptionPerfCacheKey {
+    pub db_path: PathBuf,
+    pub wal_stamp: SqliteWalStamp,
+    pub publish_seq: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RulesSnapshotKey {
     pub db_path: PathBuf,
     pub wal_stamp: SqliteWalStamp,
@@ -315,6 +323,7 @@ type SoloDatasetCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloDatasetDbSn
 type SoloResponseCacheMap = HashMap<String, (SoloResponseCacheKey, Bytes)>;
 type SoloSurrogateCacheMap = HashMap<PathBuf, (SoloSurrogateCacheKey, Arc<SoloSurrogateSession>)>;
 type OverviewCacheMap = HashMap<Option<String>, (OverviewCacheKey, Bytes)>;
+type MpOptionPerfMap = BTreeMap<String, OptionFamilyPerfWire>;
 
 const MAX_SOLO_RESPONSE_ENTRIES: usize = 32;
 const MAX_SOLO_SURROGATE_ENTRIES: usize = 8;
@@ -331,8 +340,10 @@ pub struct LabdCache {
     pub solo_overlay: StatFileCache<SoloAudienceOverlay>,
     pub ratings_store: StatFileCache<HumanRoleRatingsStore>,
     rules_rebuild_lock: tokio::sync::Mutex<()>,
+    mp_option_perf_rebuild_lock: tokio::sync::Mutex<()>,
     solo_surrogate_rebuild_lock: tokio::sync::Mutex<()>,
     surrogate: StdMutex<Option<(SurrogateCacheKey, Arc<OnDemandSurrogateEngine>)>>,
+    mp_option_perf: StdMutex<Option<(MpOptionPerfCacheKey, Arc<MpOptionPerfMap>)>>,
     rules_snapshot: StdMutex<Option<(RulesSnapshotKey, Arc<RulesSnapshot>)>>,
     overview_bytes: StdMutex<OverviewCacheMap>,
     role_studio_bytes: StdMutex<Option<RoleStudioCacheEntry>>,
@@ -371,6 +382,22 @@ impl LabdCache {
 
     pub fn set_surrogate(&self, key: SurrogateCacheKey, engine: Arc<OnDemandSurrogateEngine>) {
         *lock_unpoison(&self.surrogate) = Some((key, engine));
+    }
+
+    pub async fn lock_mp_option_perf_rebuild(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.mp_option_perf_rebuild_lock.lock().await
+    }
+
+    #[must_use]
+    pub fn get_mp_option_perf(&self, key: &MpOptionPerfCacheKey) -> Option<Arc<MpOptionPerfMap>> {
+        lock_unpoison(&self.mp_option_perf)
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| Arc::clone(v))
+    }
+
+    pub fn set_mp_option_perf(&self, key: MpOptionPerfCacheKey, val: Arc<MpOptionPerfMap>) {
+        *lock_unpoison(&self.mp_option_perf) = Some((key, val));
     }
 
     #[must_use]

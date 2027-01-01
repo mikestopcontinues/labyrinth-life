@@ -4,8 +4,10 @@
 use crate::cache::{LabdCache, read_json_value_blocking};
 use crate::config::{LabdConfig, read_json_with_stat, safe_resolve, write_json_atomic};
 use crate::error::{LabdError, LabdResult};
+use crate::rules::load_mp_option_performance_cached;
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const PRIORITY_REQUESTS_FILENAME: &str = "priority-requests.json";
@@ -53,7 +55,7 @@ fn default_sweep_config() -> Value {
 pub async fn load_sweep_data_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
     let cfg_path = cfg.sweep_config_path();
     let status_path = safe_resolve(&cfg.data_dir, "sweep-status.json");
-    let (cfg_hit, status_hit) = tokio::join!(
+    let (cfg_hit, status_hit, opt_perf_res) = tokio::join!(
         cache
             .json_files
             .get_or_load_path(&cfg_path, read_json_value_blocking),
@@ -67,7 +69,8 @@ pub async fn load_sweep_data_cached(cfg: &LabdConfig, cache: &LabdCache) -> Valu
                 }
                 None => None,
             }
-        }
+        },
+        load_mp_option_performance_cached(cfg, cache),
     );
     let (config, config_exists, config_mtime) = match cfg_hit {
         Some((v, iso)) => ((*v).clone(), true, Some(iso)),
@@ -77,6 +80,13 @@ pub async fn load_sweep_data_cached(cfg: &LabdConfig, cache: &LabdCache) -> Valu
         Some((v, iso)) => (Some((*v).clone()), Some(iso)),
         None => (None, None),
     };
+    let option_performance = match opt_perf_res {
+        Ok(map) => serde_json::to_value(map.as_ref()).unwrap_or_else(|_| json!({})),
+        Err(err) => {
+            tracing::warn!(error = %err, "MP option performance unavailable on /api/sweep");
+            json!({})
+        }
+    };
     json!({
         "config": config,
         "configExists": config_exists,
@@ -84,6 +94,7 @@ pub async fn load_sweep_data_cached(cfg: &LabdConfig, cache: &LabdCache) -> Valu
         "status": status,
         "statusMtimeIso": status_mtime,
         "dataDir": cfg.data_dir.display().to_string(),
+        "optionPerformance": option_performance,
     })
 }
 
@@ -101,6 +112,7 @@ pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
         Some((v, _, iso)) => (Some(v), Some(iso)),
         None => (None, None),
     };
+    let empty_perf: BTreeMap<String, Value> = BTreeMap::new();
     json!({
         "config": config,
         "configExists": config_exists,
@@ -108,6 +120,7 @@ pub fn load_sweep_data(cfg: &LabdConfig) -> Value {
         "status": status,
         "statusMtimeIso": status_mtime,
         "dataDir": cfg.data_dir.display().to_string(),
+        "optionPerformance": empty_perf,
     })
 }
 

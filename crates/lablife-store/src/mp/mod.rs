@@ -82,6 +82,28 @@ pub struct SqliteConfigSummaryRow {
     pub bayes_json: Option<String>,
 }
 
+/// Compact axis + score projection of measured coherent `configs` rows (`avg_n >= 1`,
+/// zero JSON parsing) used for unconfounded marginal option-family performance estimates.
+#[derive(Debug, Clone)]
+pub struct MpAxisScoreRow {
+    pub board: String,
+    pub hazard_move: String,
+    pub fresh_hex: String,
+    pub goal_swap: String,
+    pub sanctuary_slot: String,
+    pub sanctuary_mode: String,
+    pub luck: String,
+    pub philosophy_mode: String,
+    pub command: String,
+    pub stealth_mode: String,
+    pub charm_mode: String,
+    pub chapters_mode: String,
+    pub side_hustle_mode: String,
+    pub greed_reinvention: String,
+    pub avg_n: i64,
+    pub joint_score_5p: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct SqliteSurrogateRow {
     pub players: i32,

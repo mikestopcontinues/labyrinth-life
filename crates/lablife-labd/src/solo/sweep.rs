@@ -4,16 +4,19 @@
 
 use super::sweep_proc::run_script_supervised;
 use super::tuner::try_canonical_wave6_multi_mode_space;
+use super::tuner_fit::load_surrogate_session;
 use super::{resolve_bayes_status_path, resolve_solo_dbs_with_stamps};
 use crate::cache::{LabdCache, read_json_value_blocking};
 use crate::config::{LabdConfig, validate_cosmo_host, write_json_atomic};
 use crate::error::{LabdError, LabdResult};
+use crate::option_perf::OptionFamilyPerfWire;
 use jiff::Timestamp;
 use lablife_audience::solo_space::{canonical_solo_wave6_space, solo_wave6_default_sampler_config};
 use lablife_lab::surrogate::{
     MultiModeActiveMask, MultiModeFactorSpace, MultiModeSamplerConfig, MultiModeSweepConfig,
 };
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -164,20 +167,41 @@ pub async fn load_solo_sweep_config_response(
     let (active_grid_size, total_coherent_cells, mode_active_cells) = mask_stats(space, &mask);
 
     let found = resolve_solo_dbs_with_stamps(cfg);
-    let ds_key = requested_dataset
+    let chosen = requested_dataset
         .and_then(|d| found.iter().find(|(k, _, _, _, _)| *k == d))
-        .or_else(|| found.first())
-        .map(|&(k, _, _, _, _)| k);
-    let status = match ds_key.and_then(|k| resolve_bayes_status_path(cfg, &found, k)) {
-        Some(p) => cache
-            .json_files
-            .get_or_load_path(&p, read_json_value_blocking)
-            .await
-            .map(|(v, _)| v)
-            .filter(|v| v.is_object())
-            .map(|v| (*v).clone()),
-        None => None,
+        .or_else(|| found.first());
+    let ds_key = chosen.map(|&(k, _, _, _, _)| k);
+    let status_fut = async {
+        match ds_key.and_then(|k| resolve_bayes_status_path(cfg, &found, k)) {
+            Some(p) => cache
+                .json_files
+                .get_or_load_path(&p, read_json_value_blocking)
+                .await
+                .map(|(v, _)| v)
+                .filter(|v| v.is_object())
+                .map(|v| (*v).clone()),
+            None => None,
+        }
     };
+    let opt_perf_fut = async {
+        match chosen {
+            Some(&(k, _, _, ref db_path, _)) => {
+                match load_surrogate_session(cache, k, db_path).await {
+                    Ok(session) => session.option_performance.clone(),
+                    Err(err) => {
+                        tracing::warn!(
+                            dataset = k,
+                            error = %err,
+                            "solo option performance unavailable on /api/solo/sweep-config"
+                        );
+                        BTreeMap::<String, BTreeMap<String, OptionFamilyPerfWire>>::new()
+                    }
+                }
+            }
+            None => BTreeMap::new(),
+        }
+    };
+    let (status, option_performance) = tokio::join!(status_fut, opt_perf_fut);
 
     Ok(json!({
         "config": config,
@@ -189,6 +213,7 @@ pub async fn load_solo_sweep_config_response(
         "activeGridSize": active_grid_size,
         "totalCoherentCells": total_coherent_cells,
         "modeActiveCells": mode_active_cells,
+        "optionPerformance": option_performance,
     }))
 }
 

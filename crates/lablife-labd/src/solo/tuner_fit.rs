@@ -5,9 +5,11 @@
 use super::audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, extra_rules_count_from_config_json,
 };
+use super::option_perf::compute_solo_option_performance;
 use super::screen_score::compute_screen_score_from_rows;
 use crate::cache::{LabdCache, SqliteWalStamp, stat_sqlite_wal};
 use crate::error::{LabdError, LabdResult};
+use crate::option_perf::OptionFamilyPerfWire;
 use lablife_audience::solo::{SoloEvalProfileInput, try_evaluate_solo_eval_profile};
 use lablife_audience::solo_space::{canonical_solo_wave6_space, solo_config_json_to_wave6_parts};
 use lablife_lab::surrogate::{
@@ -94,6 +96,7 @@ pub struct SoloSurrogateSession {
     pub cell_by_config_id: HashMap<String, MultiModeCellId>,
     pub best_by_mode: HashMap<String, SoloJumpTargets>,
     pub global_bests: SoloJumpTargets,
+    pub option_performance: BTreeMap<String, BTreeMap<String, OptionFamilyPerfWire>>,
 }
 
 /// Builds and caches the canonical Wave-6.5 `MultiModeFactorSpace` (`43,200` coherent cells).
@@ -473,6 +476,9 @@ fn fit_session_from_rows(
     } else {
         fit_multi_mode_surrogate(space, &observations, &MultiModeSurrogateConfig::default()).ok()
     };
+    let option_performance = surrogate.as_ref().map_or_else(BTreeMap::new, |surr| {
+        compute_solo_option_performance(space, surr, &measured_by_cell)
+    });
 
     SoloSurrogateSession {
         dataset_key,
@@ -484,6 +490,7 @@ fn fit_session_from_rows(
         cell_by_config_id,
         best_by_mode,
         global_bests,
+        option_performance,
     }
 }
 
@@ -508,6 +515,7 @@ pub(super) async fn load_surrogate_session(
             cell_by_config_id: HashMap::new(),
             best_by_mode: HashMap::new(),
             global_bests: SoloJumpTargets::default(),
+            option_performance: BTreeMap::new(),
         }));
     };
     let key = SoloSurrogateCacheKey {
@@ -519,7 +527,18 @@ pub(super) async fn load_surrogate_session(
         return Ok(hit);
     }
     let _rebuild_guard = cache.lock_solo_surrogate_rebuild().await;
-    if let Some(hit) = cache.get_solo_surrogate(&key) {
+    let Some((fresh_wal, _)) = stat_sqlite_wal(db_path) else {
+        return Err(LabdError::NotFound(format!(
+            "solo dataset database missing: {}",
+            db_path.display()
+        )));
+    };
+    let fresh_key = SoloSurrogateCacheKey {
+        db_path: db_path.to_path_buf(),
+        wal_stamp: fresh_wal,
+        mp_base_bgg_bits: base_mp_bgg.to_bits(),
+    };
+    if let Some(hit) = cache.get_solo_surrogate(&fresh_key) {
         return Ok(hit);
     }
     let space = try_canonical_wave6_multi_mode_space()?;
@@ -554,7 +573,14 @@ pub(super) async fn load_surrogate_session(
     .map_err(|e| LabdError::Internal(anyhow::anyhow!("solo surrogate fit failed: {e}")))?;
     let arc = Arc::new(session);
     if pre_wal == Some(post_wal_stamp) {
-        cache.set_solo_surrogate(key, Arc::clone(&arc));
+        cache.set_solo_surrogate(
+            SoloSurrogateCacheKey {
+                db_path: db_path.to_path_buf(),
+                wal_stamp: post_wal_stamp,
+                mp_base_bgg_bits: base_mp_bgg.to_bits(),
+            },
+            Arc::clone(&arc),
+        );
     }
     Ok(arc)
 }

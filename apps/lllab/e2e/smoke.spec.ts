@@ -347,6 +347,9 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   await expect(page.getByRole('checkbox', { name: /Self & Card/ })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /Local Teleport/ })).toBeVisible();
 
+  // Option-family performance & confidence micro-indicators render from mp-sweep.sqlite
+  await expect(page.locator('[data-confidence]').first()).toBeVisible();
+
   const saveBtn = page.getByRole('button', { name: /Save & Apply to GPU/ });
   await expect(saveBtn).toBeVisible();
 

@@ -430,6 +430,14 @@ impl MultiModeSurrogate {
         self.appeal_delta.predict_mode(mode_idx)
     }
 
+    pub(super) const fn score_base_fit(&self) -> &RidgeFit {
+        &self.score_base
+    }
+
+    pub(super) const fn uses_high_as_base(&self) -> bool {
+        self.uses_high_as_base
+    }
+
     /// Predicts discrepancy-corrected High-fidelity `(score, appeal)` posteriors at `cell`.
     pub fn predict_cell(
         &self,

@@ -58,6 +58,7 @@ function makeSweepPayload(): SoloSweepConfigPayload {
     activeGridSize: 4,
     totalCoherentCells: 4,
     modeActiveCells: { 'patron-tour': 3, 'shadow-hunt': 1 },
+    optionPerformance: {},
     status: null,
     spaceMeta: {
       sharedAxes: ['deck_size'],

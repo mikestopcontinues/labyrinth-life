@@ -8,6 +8,7 @@ pub mod config;
 pub mod error;
 pub mod jobs;
 pub mod manifest;
+pub mod option_perf;
 pub mod router;
 pub mod rules;
 pub mod solo;

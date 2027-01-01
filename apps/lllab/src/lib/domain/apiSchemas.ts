@@ -7,6 +7,7 @@ import {
   HumanRoleRatingsStoreSchema,
 } from './humanRoleRaterSchemas';
 import { EvaluateCustomRoleJobSchema, GenerateRoleIdeasJobSchema } from './jobs';
+import { MultiOptionPerfMapSchema } from './optionPerfSchemas';
 import { CategoryCredibleBandSchema, RoleDeckHealthSchema } from './roleHealth';
 import {
   BayesianRunSchema,
@@ -581,6 +582,7 @@ export const LoadedSweepDataSchema = v.object({
   status: v.nullable(SweepStatusSchema),
   statusMtimeIso: v.nullable(v.string()),
   dataDir: v.string(),
+  optionPerformance: v.optional(MultiOptionPerfMapSchema, {}),
 });
 export type LoadedSweepData = v.InferOutput<typeof LoadedSweepDataSchema>;
 

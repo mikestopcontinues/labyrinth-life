@@ -407,6 +407,7 @@
       {stats}
       {targetRange}
       {boardWeights}
+      optionPerformance={sweepQuery.data?.optionPerformance ?? {}}
       onToggleAxisOption={toggleAxisOption}
       onUpdateTargetRange={updateTargetRange}
       onUpdateSampler={updateSampler}

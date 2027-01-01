@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { SoloOptionPerfMapSchema } from './optionPerfSchemas';
 import { SoloBayesStatusSchema } from './soloSchemas';
 
 const SoloWave6OptionMetaSchema = v.object({
@@ -171,6 +172,7 @@ export const SoloSweepConfigPayloadSchema = v.object({
   activeGridSize: v.number(),
   totalCoherentCells: v.number(),
   modeActiveCells: v.record(v.string(), v.number()),
+  optionPerformance: v.optional(SoloOptionPerfMapSchema, {}),
 });
 export type SoloSweepConfigPayload = v.InferOutput<typeof SoloSweepConfigPayloadSchema>;
 

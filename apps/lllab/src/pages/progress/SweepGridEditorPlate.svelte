@@ -1,5 +1,6 @@
 <script lang="ts">
   import Check from '@lucide/svelte/icons/check';
+  import { formatOptionPerfTooltip, type MultiOptionPerfMap } from '~/lib/domain/optionPerfSchemas';
   import { formatCompactAxisValue } from '~/lib/domain/ruleset';
   import {
     SWEEP_AXIS_META,
@@ -14,6 +15,7 @@
   } from '~/lib/domain/sweep';
   import { Button, Plate, PowerSwatch } from '~/ui';
   import styles from '../ProgressPage.module.css';
+  import OptionPerfChip from './OptionPerfChip.svelte';
   import { readAxisValues } from './progressCharts';
 
   const AXIS_GROUPS: readonly {
@@ -33,6 +35,7 @@
     readonly stats: ReturnType<typeof computeSweepStats>;
     readonly targetRange: TargetRange;
     readonly boardWeights: ReturnType<typeof computeBoardWeightSplit>;
+    readonly optionPerformance?: MultiOptionPerfMap;
     readonly onToggleAxisOption: (axis: NonTargetSweepAxisKey, value: string) => void;
     readonly onUpdateTargetRange: (
       patch: Partial<{ min: number; max: number; coarseStep: number }>,
@@ -45,10 +48,13 @@
     stats,
     targetRange,
     boardWeights,
+    optionPerformance = {},
     onToggleAxisOption,
     onUpdateTargetRange,
     onUpdateSampler,
   }: Props = $props();
+
+  const hasOptionPerf = $derived(Object.keys(optionPerformance).length > 0);
 
   function isAxisDimmed(key: NonTargetSweepAxisKey): boolean {
     return (
@@ -90,9 +96,18 @@
 </script>
 
 {#snippet axisCard(meta: SweepAxisMeta)}
+  {const familyPerf = $derived(optionPerformance[meta.key])}
   <Plate class={[styles.axisCard, isAxisDimmed(meta.key) && styles.isDimmed]}>
     <header class={styles.axisHead}>
       <h3>{meta.label}</h3>
+      {#if familyPerf && familyPerf.spread >= 0.05}
+        <span
+          class={[styles.axisSpread, 'mono']}
+          title={`Adjusted ${familyPerf.metricLabel} spread between best and worst tested option (${familyPerf.totalMeasured.toLocaleString()} configs)`}
+        >
+          Δ {familyPerf.spread.toFixed(1)}
+        </span>
+      {/if}
     </header>
 
     {#if isAxisDimmed(meta.key)}
@@ -107,10 +122,14 @@
 
     <div class={styles.optGrid}>
       {#each meta.options as opt (opt.value)}
+        {const optPerf = $derived(familyPerf?.options[opt.value])}
         <button
           type="button"
           role="checkbox"
           aria-checked={readAxisValues(draft.axes, meta.key).includes(opt.value) ? 'true' : 'false'}
+          title={
+            familyPerf && optPerf ? formatOptionPerfTooltip(optPerf, familyPerf, false) : undefined
+          }
           class={[
             styles.optTile,
             readAxisValues(draft.axes, meta.key).includes(opt.value) && styles.isChecked,
@@ -128,6 +147,9 @@
             {/if}
             <span>{opt.label}</span>
           </span>
+          {#if familyPerf && optPerf}
+            <OptionPerfChip entry={optPerf} family={familyPerf} class={styles.optPerf} />
+          {/if}
           <span class={[styles.optHint, 'mono']}>{opt.hint}</span>
         </button>
       {/each}
@@ -135,10 +157,15 @@
   </Plate>
 {/snippet}
 
-{#each AXIS_GROUPS as group (group.key)}
+{#each AXIS_GROUPS as group, groupIdx (group.key)}
   <section class={styles.groupSection}>
     <div class={styles.groupHead}>
       <h2>{group.title}</h2>
+      {#if groupIdx === 0 && hasOptionPerf}
+        <span class={[styles.perfLegend, 'mono']}>
+          ± pts vs family avg · bars = confidence · hover for SE &amp; peak
+        </span>
+      {/if}
     </div>
     <div class={styles.axisGrid}>
       {#each SWEEP_AXIS_META.filter((m) => m.group === group.key) as meta (meta.key)}

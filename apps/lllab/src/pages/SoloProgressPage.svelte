@@ -541,6 +541,7 @@
       {draft}
       spaceMeta={sweepData.spaceMeta}
       stats={sweepStats}
+      optionPerformance={sweepData.optionPerformance}
       disabled={saving}
       onToggleMode={toggleMode}
       onToggleAxisOption={toggleAxisOption}

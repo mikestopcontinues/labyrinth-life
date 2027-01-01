@@ -6,6 +6,7 @@ pub mod confidence;
 mod db;
 pub mod keys;
 pub mod model;
+pub mod option_perf;
 pub mod overrides;
 pub mod synth;
 mod tuner;
@@ -27,6 +28,7 @@ use db::{
 use lablife_audience::BggCqrModelV3;
 use lablife_store::mp::{SqliteConfigSummaryRow, SweepSqliteReader};
 use model::{JointConfigDetailRecord, RulesMetaHeader};
+pub use option_perf::{compute_mp_option_performance, load_mp_option_performance_cached};
 pub use overrides::{
     AppliedTargetOverridesWire, TargetOverrideSummaryWire, TargetOverridesRequest,
     apply_target_overrides_pure, evaluate_target_overrides_cached,

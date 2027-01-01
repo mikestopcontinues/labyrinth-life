@@ -11,6 +11,7 @@ mod metrics;
 mod multi_mode_acq;
 mod multi_mode_bayes;
 mod multi_mode_keys;
+mod multi_mode_marginals;
 mod multi_mode_space;
 mod multi_mode_sweep;
 mod ridge;
@@ -59,6 +60,7 @@ pub use multi_mode_bayes::{
     MultiModeSurrogateConfig, fit_multi_mode_surrogate,
 };
 pub use multi_mode_keys::{SingleKnobDiff, find_single_knob_neighbors};
+pub use multi_mode_marginals::MarginalAxisPosterior;
 pub use multi_mode_space::{
     ModeSliceSpec, MultiModeCellId, MultiModeFactorSpace, MultiModeSpaceSpec, SingleKnobNeighbor,
 };
