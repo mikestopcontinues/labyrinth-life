@@ -58,10 +58,10 @@ export const wasmsolosession_apply_action_and_state_json: (a: number, b: number,
 export const wasmsolosession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmsolosession_choose_hint_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const wasmsolosession_events_json: (a: number) => [number, number, number, number];
-export const wasmsolosession_from_replay_json: (a: number, b: number) => [number, number, number];
+export const wasmsolosession_from_replay_json: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const wasmsolosession_is_game_over: (a: number) => number;
 export const wasmsolosession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
-export const wasmsolosession_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const wasmsolosession_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const wasmsolosession_rewind_to: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmsolosession_state_json: (a: number, b: number) => [number, number, number, number];
 export const wasmsolosession_to_replay_json: (a: number) => [number, number, number, number];

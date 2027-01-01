@@ -13,7 +13,7 @@ pub use presets::{
     SOLO_PRESET_SHADOW_HUNT, SOLO_PRESET_SHADOW_HUNT_CLEAN, SOLO_PRESET_THE_OTHER_YOU,
     SOLO_PRESET_THE_OTHER_YOU_CROSS_TWIN, SOLO_PRESET_USURPERS_WAKE,
     SOLO_PRESET_USURPERS_WAKE_CLEAN, WireSoloPresetMeta, all_solo_preset_meta, build_solo_deck,
-    build_solo_preset_config, detect_solo_preset_id,
+    build_solo_deck_with_roles, build_solo_preset_config, detect_solo_preset_id,
 };
 pub use wire::{
     WireSoloAction, WireSoloActor, WireSoloAfterMove, WireSoloDefeatReason, WireSoloEvent,
@@ -104,9 +104,17 @@ pub struct WasmSoloSession {
 
 impl WasmSoloSession {
     pub fn from_preset_inner(seed_raw: &str, preset_id: &str) -> WasmResult<Self> {
+        Self::from_preset_with_deck_inner(seed_raw, preset_id, None)
+    }
+
+    pub fn from_preset_with_deck_inner(
+        seed_raw: &str,
+        preset_id: &str,
+        deck_json: Option<&str>,
+    ) -> WasmResult<Self> {
         let seed = Seed::new(seed_raw).map_err(WasmError::Seed)?;
         let config = build_solo_preset_config(preset_id)?;
-        let (prebuilt_deck, cards_by_id) = build_solo_deck(seed.as_str())?;
+        let (prebuilt_deck, cards_by_id) = build_solo_deck_with_roles(seed.as_str(), deck_json)?;
         let init_event = make_solo_init_event(preset_id, &config.label);
         let inner = SoloSession::new(seed.as_str(), config, Arc::clone(&prebuilt_deck))?;
         let (wire_events, wire_events_json) =
@@ -123,6 +131,13 @@ impl WasmSoloSession {
     }
 
     pub fn from_replay_json_inner(replay_json: &str) -> WasmResult<Self> {
+        Self::from_replay_with_deck_inner(replay_json, None)
+    }
+
+    pub fn from_replay_with_deck_inner(
+        replay_json: &str,
+        deck_json: Option<&str>,
+    ) -> WasmResult<Self> {
         if replay_json.len() > MAX_REPLAY_BYTES {
             return Err(WasmError::ReplayValidation(
                 ReplayValidationError::PayloadTooLarge {
@@ -133,7 +148,8 @@ impl WasmSoloSession {
         }
         let replay: SoloReplay = serde_json::from_str(replay_json)?;
         replay.validate()?;
-        let (prebuilt_deck, cards_by_id) = build_solo_deck(replay.seed.as_str())?;
+        let (prebuilt_deck, cards_by_id) =
+            build_solo_deck_with_roles(replay.seed.as_str(), deck_json)?;
         let preset_id = detect_solo_preset_id(&replay.config);
         let init_event = make_solo_init_event(&preset_id, &replay.config.label);
         let inner = SoloSession::replay_from(&replay, Arc::clone(&prebuilt_deck))?;
@@ -318,12 +334,15 @@ struct WireSoloTurnDeltaWire {
 #[wasm_bindgen]
 impl WasmSoloSession {
     #[wasm_bindgen(constructor)]
-    pub fn new(seed: &str, preset_id: &str) -> Result<Self, JsValue> {
-        Self::from_preset_inner(seed, preset_id).map_err(JsValue::from)
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn new(seed: &str, preset_id: &str, deck_json: Option<String>) -> Result<Self, JsValue> {
+        Self::from_preset_with_deck_inner(seed, preset_id, deck_json.as_deref())
+            .map_err(JsValue::from)
     }
 
-    pub fn from_replay_json(replay_json: &str) -> Result<Self, JsValue> {
-        Self::from_replay_json_inner(replay_json).map_err(JsValue::from)
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn from_replay_json(replay_json: &str, deck_json: Option<String>) -> Result<Self, JsValue> {
+        Self::from_replay_with_deck_inner(replay_json, deck_json.as_deref()).map_err(JsValue::from)
     }
 
     pub fn state_json(&self, include_cards: bool) -> Result<String, JsValue> {

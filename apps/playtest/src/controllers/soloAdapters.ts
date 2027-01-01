@@ -241,59 +241,77 @@ export const toSoloHistoryViewState = (state: WireSoloState): TableHistoryViewSt
 export const buildSoloBoardEntities = (state: WireSoloState): SoloBoardEntities => {
   const tokens: SoloEntityToken[] = [];
   const beams: SoloSightlineBeam[] = [];
+  let dangerCoords: readonly HexCoord[] = [];
   const m = state.mode;
+  const movingActor = state.phase.kind === 'move' ? state.phase.actor : null;
 
   if (m.archetype === 'shadow-hunt') {
+    dangerCoords = m.endOfTurnDangerCoords;
     m.hunters.forEach((h, idx) => {
+      const placed = state.board[h.pos.pos.cardKey];
+      const coord = placed?.coord ?? { q: 0, r: 0 };
+      const isCommandMoving = movingActor?.kind === 'hunter' && movingActor.index === idx;
       tokens.push({
         kind: 'hunter',
         id: `hunter-${String(idx)}`,
+        coord,
         pos: h.pos,
         gazeEdge: h.gazeEdge,
         stunned: h.stunned,
+        isCommandMoving,
       });
-      const placed = state.board[h.pos.pos.cardKey];
       if (placed) {
         beams.push({
           id: `gaze-${String(idx)}`,
-          coord: placed.coord,
+          origin: placed.coord,
           edge: h.gazeEdge,
+          coords: h.sightlineCoords,
           color: '#7f1d1d',
+          stunned: h.stunned,
         });
       }
     });
   } else if (m.archetype === 'usurpers-wake') {
     if (m.rivalPawn) {
+      const placed = state.board[m.rivalPawn.pos.cardKey];
+      const coord = placed?.coord ?? { q: 0, r: 0 };
       tokens.push({
         kind: 'rival',
         id: 'rival-0',
+        coord,
         pos: m.rivalPawn,
         spotlightEdge: m.rivalEdge,
         stunned: m.rivalStunned,
+        isCommandMoving: movingActor?.kind === 'rival',
       });
-      const placed = state.board[m.rivalPawn.pos.cardKey];
       if (placed) {
         beams.push({
           id: 'spotlight-0',
-          coord: placed.coord,
+          origin: placed.coord,
           edge: m.rivalEdge,
+          coords: m.sightlineCoords,
           color: '#b45309',
+          stunned: m.rivalStunned,
         });
       }
     }
   } else if (m.archetype === 'patron-tour') {
+    const placed = state.board[m.patron.pos.cardKey];
+    const coord = placed?.coord ?? { q: 0, r: 0 };
     tokens.push({
       kind: 'patron',
       id: 'patron-0',
+      coord,
       pos: m.patron,
       sightlineEdge: m.patronEdge,
+      isCommandMoving: movingActor?.kind === 'patron',
     });
-    const placed = state.board[m.patron.pos.cardKey];
     if (placed) {
       beams.push({
         id: 'patron-beam-0',
-        coord: placed.coord,
+        origin: placed.coord,
         edge: m.patronEdge,
+        coords: m.sightlineCoords,
         color: '#6d28d9',
       });
     }
@@ -310,20 +328,22 @@ export const buildSoloBoardEntities = (state: WireSoloState): SoloBoardEntities 
     });
   }
 
-  return { tokens, beams };
+  return { tokens, beams, dangerCoords };
 };
 
 export interface SoloHudChip {
   readonly label: string;
   readonly shortLabel?: string;
   readonly value: string;
-  readonly popoverValue?: string;
+  readonly detail?: string;
   readonly tier: 'primary' | 'mode' | 'secondary';
 }
 
 export interface SoloOpenCard {
   readonly id: number;
   readonly tag: string;
+  readonly shortTag: string;
+  readonly kind: 'goal' | 'persona';
 }
 
 export const buildSoloHudSummary = (
@@ -341,7 +361,7 @@ export const buildSoloHudSummary = (
       value: `${String(state.score)}/${String(state.targetPoints)}`,
       tier: 'primary',
     },
-    { label: 'Deck', shortLabel: 'D', value: String(state.drawPileCount), tier: 'secondary' },
+    { label: 'Deck', shortLabel: 'D', value: String(state.drawPileCount), tier: 'mode' },
   ];
   const openCards: SoloOpenCard[] = [];
   const m = state.mode;
@@ -355,8 +375,23 @@ export const buildSoloHudSummary = (
       tier: 'secondary',
     });
     m.goals.forEach((id, i) => {
-      if (id !== null) openCards.push({ id, tag: `Goal ${String(i + 1)}` });
+      if (id !== null) {
+        openCards.push({
+          id,
+          tag: `Goal ${String(i + 1)}`,
+          shortTag: `G${String(i + 1)}`,
+          kind: 'goal',
+        });
+      }
     });
+    if (m.stalkerPersona !== undefined) {
+      openCards.push({
+        id: m.stalkerPersona,
+        tag: 'Stalker',
+        shortTag: 'Stalker',
+        kind: 'persona',
+      });
+    }
   } else if (m.archetype === 'usurpers-wake') {
     const rivalTarget = preset?.rivalTarget ?? 4;
     chips.push({
@@ -366,8 +401,23 @@ export const buildSoloHudSummary = (
       tier: 'mode',
     });
     m.slots.forEach((id, i) => {
-      if (id !== null) openCards.push({ id, tag: `Market ${String(i + 1)}` });
+      if (id !== null) {
+        openCards.push({
+          id,
+          tag: `Market ${String(i + 1)}`,
+          shortTag: `M${String(i + 1)}`,
+          kind: 'goal',
+        });
+      }
     });
+    if (m.usurperPersona !== undefined) {
+      openCards.push({
+        id: m.usurperPersona,
+        tag: 'Obsession',
+        shortTag: 'Obs',
+        kind: 'persona',
+      });
+    }
   } else if (m.archetype === 'patron-tour') {
     chips.push({
       label: 'Banked',
@@ -376,10 +426,22 @@ export const buildSoloHudSummary = (
       tier: 'mode',
     });
     m.commissions.forEach((id, i) => {
-      if (id !== null) openCards.push({ id, tag: `Commission ${String(i + 1)}` });
+      if (id !== null) {
+        openCards.push({
+          id,
+          tag: `Commission ${String(i + 1)}`,
+          shortTag: `C${String(i + 1)}`,
+          kind: 'goal',
+        });
+      }
     });
     if (m.tastePersona !== undefined) {
-      openCards.push({ id: m.tastePersona, tag: 'Patron Taste' });
+      openCards.push({
+        id: m.tastePersona,
+        tag: 'Patron Taste',
+        shortTag: 'Taste',
+        kind: 'persona',
+      });
     }
   } else {
     const quota = m.goalQuotaEach;
@@ -388,11 +450,15 @@ export const buildSoloHudSummary = (
       label: 'Banked',
       shortLabel: 'B',
       value: `${String(m.bankedA.length + m.bankedB.length)}/${String(quota * 2)}`,
-      popoverValue: `A ${String(m.bankedA.length)}/${String(quota)} · B ${String(m.bankedB.length)}/${String(quota)}`,
-      tier: 'secondary',
+      detail: `A ${String(m.bankedA.length)}/${String(quota)} · B ${String(m.bankedB.length)}/${String(quota)}`,
+      tier: 'mode',
     });
-    if (m.goalA !== undefined) openCards.push({ id: m.goalA, tag: 'Twin A Goal' });
-    if (m.goalB !== undefined) openCards.push({ id: m.goalB, tag: 'Twin B Goal' });
+    if (m.goalA !== undefined) {
+      openCards.push({ id: m.goalA, tag: 'Twin A Goal', shortTag: 'Twin A', kind: 'goal' });
+    }
+    if (m.goalB !== undefined) {
+      openCards.push({ id: m.goalB, tag: 'Twin B Goal', shortTag: 'Twin B', kind: 'goal' });
+    }
   }
 
   return { title, chips, openCards };

@@ -7,6 +7,7 @@ import type {
   WireSoloPresetMeta,
   WireSoloState,
 } from '@lablife/contract';
+import { createCanonicalDeck } from './deck';
 import { err, ok, type Result } from './result';
 import { parseWasmJson } from './wasmJson';
 
@@ -216,7 +217,8 @@ export class SoloSessionClient {
   ): Result<SoloSessionClient, WireEngineError> {
     try {
       const { WasmSoloSession } = ensureWasmReady();
-      return ok(new SoloSessionClient(new WasmSoloSession(seed, presetId)));
+      const canonicalDeckJson = JSON.stringify(createCanonicalDeck(seed));
+      return ok(new SoloSessionClient(new WasmSoloSession(seed, presetId, canonicalDeckJson)));
     } catch (cause: unknown) {
       return err(toWireError(cause, 'INVALID_CONFIG'));
     }
@@ -225,7 +227,27 @@ export class SoloSessionClient {
   static fromReplay(replayJson: string): Result<SoloSessionClient, WireEngineError> {
     try {
       const { WasmSoloSession } = ensureWasmReady();
-      return ok(new SoloSessionClient(WasmSoloSession.from_replay_json(replayJson)));
+      const MAX_CLIENT_REPLAY_BYTES = 256 * 1024;
+      let canonicalDeckJson: string | undefined;
+      if (replayJson.length <= MAX_CLIENT_REPLAY_BYTES) {
+        try {
+          const parsed: unknown = JSON.parse(replayJson);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            'seed' in parsed &&
+            typeof parsed.seed === 'string' &&
+            parsed.seed.trim().length > 0
+          ) {
+            canonicalDeckJson = JSON.stringify(createCanonicalDeck(parsed.seed));
+          }
+        } catch {
+          // Malformed JSON falls through to Rust replay validation without building a deck.
+        }
+      }
+      return ok(
+        new SoloSessionClient(WasmSoloSession.from_replay_json(replayJson, canonicalDeckJson)),
+      );
     } catch (cause: unknown) {
       return err(toWireError(cause, 'INVALID_CONFIG'));
     }

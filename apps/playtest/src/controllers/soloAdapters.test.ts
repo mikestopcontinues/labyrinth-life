@@ -221,11 +221,22 @@ describe('soloAdapters', () => {
       const ptSt = ptRes.value.getState();
       if (!shSt.ok || !twSt.ok || !ptSt.ok) return;
 
-      // Wrapped powerA/powerB card titles
+      // Canonical role names from data/roles/base.json (never raw power1/power2 fallback)
       const boardView = toSoloBoardViewState(shSt.value);
-      const anyCard = Object.values(boardView.cardsById)[0];
-      if (anyCard.roleName.includes('/')) {
-        expect(anyCard.rolePrintName).toContain('\n');
+      const allCards = Object.values(boardView.cardsById);
+      expect(allCards).toHaveLength(120);
+      for (const c of allCards) {
+        expect(c.roleName).not.toBe(`${c.powers[0]}/${c.powers[1]}`);
+        expect(c.roleName.length).toBeGreaterThan(2);
+      }
+
+      // Shadow Hunt exposes full-row sightline and end-of-turn danger coordinates
+      const shEntities = buildSoloBoardEntities(shSt.value);
+      expect(shEntities.dangerCoords.length).toBeGreaterThanOrEqual(2);
+      expect(shEntities.beams[0]?.coords.length).toBe(2);
+      expect(shEntities.tokens[0]?.kind).toBe('hunter');
+      if (shEntities.tokens[0]?.kind === 'hunter') {
+        expect(shEntities.tokens[0].isCommandMoving).toBe(false);
       }
 
       // Twin Sightline banked denominator shows A x/4 · B y/4 and active partner ring
@@ -236,7 +247,7 @@ describe('soloAdapters', () => {
         });
         const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
         expect(bankedChip?.value).toBe('3/8');
-        expect(bankedChip?.popoverValue).toBe('A 2/4 · B 1/4');
+        expect(bankedChip?.detail).toBe('A 2/4 · B 1/4');
         const twEntities = buildSoloBoardEntities({
           ...twSt.value,
           mode: { ...twSt.value.mode, leadIsA: false },
@@ -371,7 +382,7 @@ describe('soloAdapters', () => {
       });
       const bankedChip = twHud.chips.find((c) => c.label === 'Banked');
       expect(bankedChip?.value).toBe('3/10');
-      expect(bankedChip?.popoverValue).toBe('A 2/5 · B 1/5');
+      expect(bankedChip?.detail).toBe('A 2/5 · B 1/5');
 
       // Exercise hunter, rival, patron, and partner active movers + goal IDs across archetypes
       const shRes = SoloSessionClient.create('shadow-hunt-clean', 'mover-sh');

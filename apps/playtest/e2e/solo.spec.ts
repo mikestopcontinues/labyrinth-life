@@ -49,7 +49,24 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
 
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=shadow-hunt-clean/);
   await expect(page.getByLabel('Solo status')).toContainText('Shadow Hunt');
-  await expect(page.locator('[data-solo-token="hunter"]').first()).toBeVisible();
+  await expect(
+    page.locator('[data-solo-token="hunter"][data-solo-token-centered="true"]').first(),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-sightline-beam="gaze-0"][data-sightline-length="2"]'),
+  ).toBeVisible();
+  expect(await page.locator('[data-danger-hex]').count()).toBeGreaterThanOrEqual(2);
+  // Multi-style single top goal row shows all 3 open Shadow Hunt goals directly (no bottom dock goal card)
+  const soloGoalPills = page.locator('[data-solo-goal-pill]');
+  await expect(soloGoalPills).toHaveCount(3);
+  await expect(page.getByRole('button', { name: /^Inspect your Goal:/ })).toHaveCount(0);
+  // Canonical Role names appear on goal pills (never raw "power/power" fallback strings)
+  const firstGoalTitle = await soloGoalPills.first().getAttribute('title');
+  expect(firstGoalTitle).toBeTruthy();
+  expect(firstGoalTitle).not.toMatch(/\b[a-z-]+\/[a-z-]+\b/);
+  await soloGoalPills.first().click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
   await expectNoAxeViolations(page, 'Solo Shadow Hunt (/play?mode=solo)');
 
   // Confirmed champion uses ismcts32 directly with zero /api/models fetches
@@ -80,16 +97,15 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   await expect(modeGroup.getByRole('button')).toHaveCount(4);
   await modeGroup.getByRole('button', { name: /Twin Sightline/ }).click();
 
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole('button', { name: 'Play Solo' }).click();
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=the-other-you-cross-twin/);
   await expect(page.getByLabel('Solo status').getByText('Twin Sightline')).toBeVisible();
   await expect(page.getByLabel('Solo status').getByText('0/10')).toBeVisible();
+  await expect(page.getByLabel('Solo status').getByText(/A 0\/5 · B 0\/5/)).toBeVisible();
+  await expect(page.locator('[data-solo-goal-pill]')).toHaveCount(2);
   await expect(page.locator('[data-solo-token="partner"]')).toBeVisible();
-
-  await page.getByLabel('Solo status').getByRole('button').click();
-  await expect(page.getByText('A 0/5 · B 0/5')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expectNoAxeViolations(page, 'Solo Twin Sightline (1280px laptop)');
 
   await page.getByRole('button', { name: 'Hint' }).click();
   await expect(page.locator('[data-hint-engine="ismcts32"]')).toContainText(
@@ -159,6 +175,11 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   await page.getByRole('link', { name: 'Start Solo Match' }).click();
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=usurpers-wake-clean/);
   await expect(page.getByLabel('Solo status').getByText('0/4')).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(page.getByLabel('Solo status')).toContainText('28');
+  await expect(page.locator('[data-solo-goal-pill]')).toHaveCount(3);
+  await expectNoAxeViolations(page, "Solo Auditor's Spotlight (375px mobile)");
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // Verify 1P Solo How to Play opens the mode-specific Solo guide (never MP v13 rules)
   await page.getByRole('button', { name: 'Game menu' }).click();

@@ -209,8 +209,9 @@
       openCards={hudSummary.openCards}
       cardsById={boardViewState.cardsById}
       turn={soloState.turn}
+      activeInspectCardId={inspectedCard?.cardId ?? null}
       onInspectCard={(cardId, subtitle) => {
-        inspectedCard = { cardId, subtitle };
+        inspectedCard = inspectedCard?.cardId === cardId ? null : { cardId, subtitle };
       }}
     />
 
@@ -243,7 +244,7 @@
         canLift={soloState.phase.kind !== 'game-over'}
         elevated={isHandElevated}
         isReplayMode={false}
-        showGoalCard={true}
+        showGoalCard={false}
         blurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
         onSelectHandCard={solo.handleSelectHandCard}
         onRotate={solo.rotateDraft}

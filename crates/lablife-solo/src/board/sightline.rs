@@ -127,6 +127,30 @@ pub fn sightline_ray(
     sightline_ray_with_overlay(board, origin, edge, BoardOverlay2::None, playmat)
 }
 
+/// Traces every contiguous occupied hex illuminated by the straight Sightline ray from `origin`
+/// along `edge` (up to the engine's full 16-hex sightline range, matching `is_on_sightline`).
+#[must_use]
+pub fn trace_sightline_coords(
+    board: &BoardMap,
+    origin: HexCoord,
+    edge: EdgeIdx,
+    playmat: Option<PlaymatSpec>,
+) -> Vec<HexCoord> {
+    let mut visited = [HexCoord::ORIGIN; 17];
+    visited[0] = origin;
+    let mut out = Vec::new();
+    let (mut probe, mut cur_edge) = step_sightline_hex(origin, edge, playmat);
+    for v_len in 1..=16usize {
+        if visited[..v_len].contains(&probe) || !board.contains_key(&probe) {
+            break;
+        }
+        out.push(probe);
+        visited[v_len] = probe;
+        (probe, cur_edge) = step_sightline_hex(probe, cur_edge, playmat);
+    }
+    out
+}
+
 /// Derives the physical straight Sightline direction edge (`0..6`) from any directional pawn
 /// (`Facing::Out -> world_edge`, `Facing::In -> opposite_edge(world_edge)` — zero extra pawn state!).
 #[inline]

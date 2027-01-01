@@ -46,10 +46,10 @@ export class WasmSoloSession {
     apply_action_json(action_json: string): string;
     choose_hint_action_json(difficulty: string, rng_seed: string, sims: number, model_slot?: string | null): string;
     events_json(): string;
-    static from_replay_json(replay_json: string): WasmSoloSession;
+    static from_replay_json(replay_json: string, deck_json?: string | null): WasmSoloSession;
     is_game_over(): boolean;
     legal_actions_json(max_actions: number): string;
-    constructor(seed: string, preset_id: string);
+    constructor(seed: string, preset_id: string, deck_json?: string | null);
     rewind_to(action_count: number, include_cards: boolean): string;
     state_json(include_cards: boolean): string;
     to_replay_json(): string;
@@ -176,10 +176,10 @@ export interface InitOutput {
     readonly wasmsolosession_apply_action_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmsolosession_choose_hint_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly wasmsolosession_events_json: (a: number) => [number, number, number, number];
-    readonly wasmsolosession_from_replay_json: (a: number, b: number) => [number, number, number];
+    readonly wasmsolosession_from_replay_json: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasmsolosession_is_game_over: (a: number) => number;
     readonly wasmsolosession_legal_actions_json: (a: number, b: number) => [number, number, number, number];
-    readonly wasmsolosession_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly wasmsolosession_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly wasmsolosession_rewind_to: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmsolosession_state_json: (a: number, b: number) => [number, number, number, number];
     readonly wasmsolosession_to_replay_json: (a: number) => [number, number, number, number];

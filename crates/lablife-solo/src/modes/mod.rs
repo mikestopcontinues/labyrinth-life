@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod danger;
 pub mod dispatch;
 pub mod end_turn;
 pub mod entry;
@@ -8,6 +9,8 @@ pub mod on_maze_rival;
 pub mod patron_tour;
 pub mod queries;
 pub mod setup;
+
+pub use danger::shadow_hunt_end_of_turn_danger_coords;
 
 pub use dispatch::{
     PatronTourMode, ShadowHuntMode, SoloMode, SoloModeHooks, TheOtherYouMode, UsurpersWakeMode,

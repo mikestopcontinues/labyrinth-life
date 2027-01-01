@@ -16,6 +16,7 @@ pub mod types;
 pub use board::{
     CoordSet8, card_exit_mask, compute_card_reachability, is_on_sightline,
     is_on_sightline_with_overlay, sightline_ray, sightline_ray_with_overlay,
+    trace_sightline_coords,
 };
 pub use cards::determinize_hidden_cards;
 pub use config::{
@@ -31,7 +32,7 @@ pub use engine::{
 };
 pub use error::SoloError;
 pub use invariants::assert_solo_invariants;
-pub use modes::{SoloMode, SoloModeHooks};
+pub use modes::{SoloMode, SoloModeHooks, shadow_hunt_end_of_turn_danger_coords};
 pub use session::{
     SoloEvent, SoloReplay, SoloSession, SoloTurnDelta, solo_target_points, synthesize_solo_events,
 };

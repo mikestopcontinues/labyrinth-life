@@ -5,22 +5,28 @@ export type SoloEntityToken =
   | {
       readonly kind: 'hunter';
       readonly id: string;
+      readonly coord: HexCoord;
       readonly pos: WireExplorerState;
       readonly gazeEdge: number;
       readonly stunned: boolean;
+      readonly isCommandMoving?: boolean;
     }
   | {
       readonly kind: 'rival';
       readonly id: string;
+      readonly coord: HexCoord;
       readonly pos: WireExplorerState;
       readonly spotlightEdge: number;
       readonly stunned: boolean;
+      readonly isCommandMoving?: boolean;
     }
   | {
       readonly kind: 'patron';
       readonly id: string;
+      readonly coord: HexCoord;
       readonly pos: WireExplorerState;
       readonly sightlineEdge: number;
+      readonly isCommandMoving?: boolean;
     }
   | {
       readonly kind: 'partner';
@@ -32,12 +38,15 @@ export type SoloEntityToken =
 
 export type SoloSightlineBeam = {
   readonly id: string;
-  readonly coord: HexCoord;
+  readonly origin: HexCoord;
   readonly edge: number;
+  readonly coords: readonly HexCoord[];
   readonly color: string;
+  readonly stunned?: boolean;
 };
 
 export type SoloBoardEntities = {
   readonly tokens: readonly SoloEntityToken[];
   readonly beams: readonly SoloSightlineBeam[];
+  readonly dangerCoords: readonly HexCoord[];
 };

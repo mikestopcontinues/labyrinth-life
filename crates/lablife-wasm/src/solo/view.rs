@@ -124,7 +124,7 @@ pub(super) fn serialize_solo_state_with_cached_events(
         sanctuary_active: state.is_sanctuary_active(),
         sanctuary_on_cooldown: state.is_sanctuary_on_cooldown(),
         phase: WireSoloPhase::from_core(&state.phase),
-        mode: WireSoloModeState::from_core(&state.mode, &state.config),
+        mode: WireSoloModeState::from_core(state),
         outcome,
         action_count,
         events: EMPTY_EVENTS,

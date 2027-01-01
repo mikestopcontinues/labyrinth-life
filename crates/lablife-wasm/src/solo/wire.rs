@@ -2,8 +2,9 @@ pub use super::wire_action::{WireSoloAction, WireSoloActor};
 use crate::wire::{WireCardDef, WireExplorerState, WirePlacedCard, coord_key};
 use lablife_core::{CardId, EdgeIdx, HexCoord};
 use lablife_rules::types::Power;
-use lablife_solo::config::{SoloArchetypeConfig, SoloConfig};
-use lablife_solo::modes::cumulative_score;
+use lablife_solo::board::trace_sightline_coords;
+use lablife_solo::config::SoloArchetypeConfig;
+use lablife_solo::modes::{cumulative_score, shadow_hunt_end_of_turn_danger_coords};
 use lablife_solo::session::{SoloEvent, solo_target_points};
 use lablife_solo::types::{
     AfterSoloMove, ArchetypeState, HunterPawn, MoveKind, SoloDefeatReason, SoloOutcome, SoloPhase,
@@ -304,16 +305,26 @@ pub struct WireSoloHunterPawn {
     pub pos: WireExplorerState,
     pub gaze_edge: EdgeIdx,
     pub gaze_locked_this_turn: bool,
+    pub command_moved_this_turn: bool,
     pub stunned: bool,
+    pub sightline_coords: Vec<HexCoord>,
 }
 
-impl From<&HunterPawn> for WireSoloHunterPawn {
-    fn from(h: &HunterPawn) -> Self {
+impl WireSoloHunterPawn {
+    fn from_core(h: &HunterPawn, state: &SoloState) -> Self {
+        let playmat = state.config.common.board.playmat_spec();
         Self {
             pos: WireExplorerState::from_core(h.pos),
             gaze_edge: h.gaze_edge,
             gaze_locked_this_turn: h.gaze_locked_this_turn,
+            command_moved_this_turn: h.command_moved_this_turn,
             stunned: h.stunned,
+            sightline_coords: trace_sightline_coords(
+                &state.board,
+                h.pos.pos.coord,
+                h.gaze_edge,
+                playmat,
+            ),
         }
     }
 }
@@ -339,6 +350,7 @@ pub enum WireSoloModeState {
         blood_scent_strikes: u32,
         dared_this_turn: bool,
         banked_this_turn: bool,
+        end_of_turn_danger_coords: Vec<HexCoord>,
     },
     #[serde(rename_all = "camelCase")]
     UsurpersWake {
@@ -364,6 +376,7 @@ pub enum WireSoloModeState {
         rival_pawn: Option<WireExplorerState>,
         rival_edge: EdgeIdx,
         rival_edge_locked_this_turn: bool,
+        sightline_coords: Vec<HexCoord>,
         score_points: i16,
         spotlight_heists: u32,
         spotlight_catches: u32,
@@ -373,6 +386,7 @@ pub enum WireSoloModeState {
         patron: WireExplorerState,
         patron_edge: EdgeIdx,
         patron_locked_this_turn: bool,
+        sightline_coords: Vec<HexCoord>,
         commissions: Vec<Option<CardId>>,
         banked_commissions: Vec<CardId>,
         banked_this_turn: bool,
@@ -413,10 +427,15 @@ pub enum WireSoloModeState {
 }
 
 impl WireSoloModeState {
-    pub fn from_core(mode: &ArchetypeState, config: &SoloConfig) -> Self {
-        match mode {
+    pub fn from_core(state: &SoloState) -> Self {
+        let playmat = state.config.common.board.playmat_spec();
+        match &state.mode {
             ArchetypeState::ShadowHunt(sh) => Self::ShadowHunt {
-                hunters: sh.hunters.iter().map(WireSoloHunterPawn::from).collect(),
+                hunters: sh
+                    .hunters
+                    .iter()
+                    .map(|h| WireSoloHunterPawn::from_core(h, state))
+                    .collect(),
                 goals: sh.goals.clone(),
                 goal_hits: sh.goal_hits.clone(),
                 banked_goals: sh.banked_goals.clone(),
@@ -429,6 +448,7 @@ impl WireSoloModeState {
                 blood_scent_strikes: sh.blood_scent_strikes,
                 dared_this_turn: sh.dared_this_turn,
                 banked_this_turn: sh.banked_this_turn,
+                end_of_turn_danger_coords: shadow_hunt_end_of_turn_danger_coords(state),
             },
             ArchetypeState::UsurpersWake(uw) => Self::UsurpersWake {
                 slots: uw.slots.clone(),
@@ -449,6 +469,9 @@ impl WireSoloModeState {
                 rival_pawn: uw.rival_pawn.map(WireExplorerState::from_core),
                 rival_edge: uw.rival_edge,
                 rival_edge_locked_this_turn: uw.rival_edge_locked_this_turn,
+                sightline_coords: uw.rival_pawn.map_or_else(Vec::new, |rp| {
+                    trace_sightline_coords(&state.board, rp.pos.coord, uw.rival_edge, playmat)
+                }),
                 score_points: uw.score_points,
                 spotlight_heists: uw.spotlight_heists,
                 spotlight_catches: uw.spotlight_catches,
@@ -457,6 +480,12 @@ impl WireSoloModeState {
                 patron: WireExplorerState::from_core(pt.patron),
                 patron_edge: pt.patron_edge,
                 patron_locked_this_turn: pt.patron_locked_this_turn,
+                sightline_coords: trace_sightline_coords(
+                    &state.board,
+                    pt.patron.pos.coord,
+                    pt.patron_edge,
+                    playmat,
+                ),
                 commissions: pt.commissions.clone(),
                 banked_commissions: pt.banked_commissions.clone(),
                 banked_this_turn: pt.banked_this_turn,
@@ -468,7 +497,7 @@ impl WireSoloModeState {
                 diva_selfies: pt.diva_selfies,
             },
             ArchetypeState::OtherYou(oy) => {
-                let goal_quota_each = match config.archetype {
+                let goal_quota_each = match state.config.archetype {
                     SoloArchetypeConfig::TheOtherYou {
                         goal_quota_each, ..
                     } => goal_quota_each,
@@ -582,7 +611,7 @@ pub fn core_solo_state_to_wire(
         sanctuary_active: state.is_sanctuary_active(),
         sanctuary_on_cooldown: state.is_sanctuary_on_cooldown(),
         phase: WireSoloPhase::from_core(&state.phase),
-        mode: WireSoloModeState::from_core(&state.mode, &state.config),
+        mode: WireSoloModeState::from_core(state),
         outcome,
         events,
         action_count,

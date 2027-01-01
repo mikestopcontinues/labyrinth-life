@@ -195,10 +195,58 @@ pub type SoloDeckWithWire = (Arc<[CardDef]>, BTreeMap<String, WireCardDef>);
 
 /// Builds the canonical 120-card deck plus its `WireCardDef` lookup map for a solo session seed.
 pub fn build_solo_deck(seed: &str) -> WasmResult<SoloDeckWithWire> {
+    build_solo_deck_with_roles(seed, None)
+}
+
+fn canonical_power_pair(a: &str, b: &str) -> (String, String) {
+    let la = a.to_ascii_lowercase();
+    let lb = b.to_ascii_lowercase();
+    if la <= lb { (la, lb) } else { (lb, la) }
+}
+
+struct RoleOverlayMeta {
+    id: Option<String>,
+    name: String,
+    print_name: Option<String>,
+}
+
+/// Builds the authoritative 120-card solo deck for `seed` (preserving 100% bit-exact card IDs,
+/// powers, and tile loops with headless `lablife-solo` & `solo-v7b` AI) and optionally overlays
+/// canonical Role presentation metadata (`role_id`, `role_name`, `role_print_name`) matched by
+/// unique unordered power pair from `deck_json`.
+pub fn build_solo_deck_with_roles(
+    seed: &str,
+    deck_json: Option<&str>,
+) -> WasmResult<SoloDeckWithWire> {
     let (arr, _) = default_canonical_deck(seed, DeckGenerationConfig::default())?;
     let mut by_id = BTreeMap::new();
     for c in arr.iter() {
         by_id.insert(c.id.to_string(), WireCardDef::from(c));
+    }
+    if let Some(raw_json) = deck_json
+        && !raw_json.trim().is_empty()
+    {
+        let role_cards: Vec<WireCardDef> = serde_json::from_str(raw_json)?;
+        let mut by_pair: BTreeMap<(String, String), RoleOverlayMeta> = BTreeMap::new();
+        for rc in role_cards {
+            let pair = canonical_power_pair(&rc.powers[0], &rc.powers[1]);
+            by_pair.insert(
+                pair,
+                RoleOverlayMeta {
+                    id: rc.role_id,
+                    name: rc.role_name,
+                    print_name: rc.role_print_name,
+                },
+            );
+        }
+        for wc in by_id.values_mut() {
+            let pair = canonical_power_pair(&wc.powers[0], &wc.powers[1]);
+            if let Some(meta) = by_pair.get(&pair) {
+                wc.role_id.clone_from(&meta.id);
+                wc.role_name.clone_from(&meta.name);
+                wc.role_print_name.clone_from(&meta.print_name);
+            }
+        }
     }
     Ok((arr, by_id))
 }

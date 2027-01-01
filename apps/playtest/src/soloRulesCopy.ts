@@ -87,15 +87,15 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, your Explorer in the center, and the Hunter on an outer card facing inward. Deal 3 face-up Goal cards, 3 reserve Crossroads cards, 3 cards in hand, and a 26-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely as long as every card links into the maze). Place your Explorer in the center and the Hunter centered on an outer card pointing inward along its line of sight. Deal 3 face-up Goal cards, 3 reserve Crossroads cards, 3 cards in hand, and a 26-card draw deck.',
           },
           {
             heading: 'Your turn',
-            body: `Choose Play then Move or Move then Play. Place 1 hex card (optionally using 1 of its powers) and walk up to ${String(STEPS_PER_MOVE)} steps along corridors. Entering a card that shares a power with an open Goal banks that Goal (max 1 per turn) for +1 point — or +2 points if you bank it while standing inside the Hunter's straight line of sight.`,
+            body: `Choose Play then Move or Move then Play. Place 1 hex card (optionally using 1 of its powers) and walk up to ${String(STEPS_PER_MOVE)} steps along corridors. Entering a card that shares a power with an open Goal banks that Goal (max 1 per turn) for +1 point — or +2 points if you bank it while standing anywhere along the Hunter's unbroken straight line of sight across contiguous placed cards.`,
           },
           {
             heading: 'Hunter pursuit & torches',
-            body: 'At end of turn, empty Goals refill from Crossroads first and then the deck. Unless stunned or moved by Command, the Hunter steps 1 card closer to you (turning to face the way it stepped). Ending your turn on the Hunter or along its unbroken straight gaze costs 1 torch and stuns it for 1 turn. Staying on the same hex two turns in a row also costs 1 torch.',
+            body: 'At end of turn, empty Goals refill from Crossroads first and then the deck. Unless stunned or moved by Command, the Hunter steps 1 card closer to you (turning to face the way it stepped). Ending your turn on the Hunter or anywhere along its unbroken straight line of sight (empty gaps block it) costs 1 torch and stuns it for 1 turn. Staying on the same card two turns in a row costs −1 point.',
           },
           {
             heading: 'How powers work solo',
@@ -112,15 +112,15 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, your Explorer in the center, and the Hunter on an outer card facing inward. Deal 3 face-up Goal cards, 1 tilted Stalker card, 3 reserve Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely as long as every card links into the maze). Place your Explorer in the center and the Hunter centered on an outer card pointing inward along its line of sight. Deal 3 face-up Goal cards, 1 tilted Stalker card, 3 reserve Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
           },
           {
             heading: 'Your turn & Stalker stun',
-            body: `Choose Play then Move or Move then Play. Place 1 card (optionally using 1 power) and move up to ${String(STEPS_PER_MOVE)} steps. Entering a card matching an open Goal banks it (max 1 per turn) for +1 point — or +2 points inside the Hunter's straight gaze. If that banked Goal card also shares a power with the tilted Stalker card, the Hunter is stunned for 1 turn.`,
+            body: `Choose Play then Move or Move then Play. Place 1 card (optionally using 1 power) and move up to ${String(STEPS_PER_MOVE)} steps. Entering a card matching an open Goal banks it (max 1 per turn) for +1 point — or +2 points anywhere along the Hunter's unbroken straight line of sight. If that banked Goal card also shares a power with the tilted Stalker card, the Hunter is stunned for 1 turn.`,
           },
           {
             heading: 'Hunter pursuit & torches',
-            body: 'At end of turn, empty Goals refill from Crossroads first and then the deck. Unless stunned or moved by Command, the Hunter steps 1 card closer to you. Ending your turn on the Hunter or inside its unbroken straight gaze costs 1 torch and stuns it for 1 turn. Staying on the same hex two turns in a row also costs 1 torch.',
+            body: 'At end of turn, empty Goals refill from Crossroads first and then the deck. Unless stunned or moved by Command, the Hunter steps 1 card closer to you. Ending your turn on the Hunter or anywhere along its unbroken straight line of sight (empty gaps block it) costs 1 torch and stuns it for 1 turn. Staying on the same card two turns in a row costs −1 point.',
           },
           {
             heading: 'How powers work solo',
@@ -138,7 +138,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze. Place your Explorer and the Auditor on opposite outer cards with the Auditor facing straight across the center. Deal 3 face-up Market cards, 3 Crossroads cards, 3 cards in hand, and a 28-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place your Explorer and the Auditor on opposite outer cards with the Auditor centered on its card facing straight across the center. Deal 3 face-up Market cards, 3 Crossroads cards, 3 cards in hand, and a 28-card draw deck.',
           },
           {
             heading: 'Your turn & Spotlight heists',
@@ -164,7 +164,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze. Place your Explorer and the Auditor on opposite outer cards with the Auditor facing inward. Deal 3 face-up Market cards, 1 tilted Obsession card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place your Explorer and the Auditor on opposite outer cards with the Auditor centered on its card facing inward. Deal 3 face-up Market cards, 1 tilted Obsession card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
           },
           {
             heading: 'Heists, Obsession & crumbling tiles',
@@ -190,7 +190,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, Twin A in the center, and Twin B on an outer card. Deal 1 face-up Goal for Twin A, 1 for Twin B, 1 tilted Muse card, 3 Crossroads cards, 3 cards in hand, and a 29-card draw deck. You share 3 lives.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place Twin A in the center and Twin B on an outer card. Deal 1 face-up Goal for Twin A, 1 for Twin B, 1 tilted Muse card, 3 Crossroads cards, 3 cards in hand, and a 29-card draw deck. You share 3 lives.',
           },
           {
             heading: 'Lead & follow movement',
@@ -216,7 +216,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, Twin A in the center, and Twin B on an outer card. Deal 1 face-up Goal for Twin A, 1 for Twin B, 1 tilted Muse card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck. There are no lives—the deck is your sole clock.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place Twin A in the center and Twin B on an outer card. Deal 1 face-up Goal for Twin A, 1 for Twin B, 1 tilted Muse card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck. There are no lives—the deck is your sole clock.',
           },
           {
             heading: 'Lead & follow movement',
@@ -241,7 +241,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, the Patron in the center facing outward, and your Explorer on an adjacent card outside its sightline. Deal 3 face-up Commission cards, 3 Crossroads cards, 3 cards in hand, and a 26-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place the Patron centered on the middle card facing outward, and your Explorer on an adjacent card outside its sightline. Deal 3 face-up Commission cards, 3 Crossroads cards, 3 cards in hand, and a 26-card draw deck.',
           },
           {
             heading: 'Framing commissions in sightline',
@@ -266,7 +266,7 @@ export function getSoloHowToPlayGuide(presetId: SoloPresetId): SoloHowToPlayGuid
         steps: [
           {
             heading: 'Setup on the table',
-            body: 'Start with the 7-card flower maze, the Patron in the center, and your Explorer on an adjacent card outside its sightline. Deal 3 face-up Commission cards, 1 tilted Taste card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
+            body: 'Deal 1 card face-up in the center, then place 6 cards around it in a ring, rotating each until at least one corridor connects (or orient freely so every card links). Place the Patron centered on the middle card facing outward, and your Explorer on an adjacent card outside its sightline. Deal 3 face-up Commission cards, 1 tilted Taste card, 3 Crossroads cards, 3 cards in hand, and a 30-card draw deck.',
           },
           {
             heading: 'Distance vistas & Taste bonus',

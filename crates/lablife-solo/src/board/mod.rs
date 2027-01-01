@@ -27,7 +27,7 @@ pub use placement::{
 pub use sightline::{
     explorer_sightline_edge, is_on_sightline, is_on_sightline_with_overlay, pick_vista_cw,
     predict_next_sightline_ray_with_overlay, sightline_ray, sightline_ray_with_overlay,
-    step_sightline_hex,
+    step_sightline_hex, trace_sightline_coords,
 };
 
 /// Fixed-capacity stack set of up to 8 hex coordinates (zero heap allocations in hot MCTS loops!).
