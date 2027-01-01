@@ -414,6 +414,15 @@ pub fn crowned_v7_anchor_configs() -> Vec<SoloConfig> {
     let mut out: Vec<SoloConfig> = cfgs
         .into_iter()
         .filter(|c| keep.contains(&c.label.as_str()))
+        .map(|mut c| {
+            if c.label == "v7-shadow/r3-s5-1entry-t12-d30-l3" {
+                c.label = "w6-shadow/r3-s5-1entry-t10-d30-l3".into();
+                if let SoloArchetypeConfig::ShadowHunt { target_points, .. } = &mut c.archetype {
+                    *target_points = 10;
+                }
+            }
+            c
+        })
         .collect();
     if let Some(mut nodiva) = out
         .iter()

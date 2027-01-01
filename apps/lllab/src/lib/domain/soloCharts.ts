@@ -1,5 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import { escapeHtml } from '~/lib/domain/html';
+import { computeNumericFrontierViewport } from '~/lib/domain/landscapeMetrics';
 import {
   formatSoloVariantLabel,
   humanSoloTier,
@@ -35,17 +36,32 @@ export function buildSoloParetoChartOption(
   selectedConfigId: string,
 ): EChartsCoreOption {
   const pts = pareto.points;
-  const xs = pts.map((p) => p.x);
-  const ys = pts.map((p) => p.y);
-  const xMinRaw = xs.length > 0 ? Math.min(...xs) : 60;
-  const xMaxRaw = xs.length > 0 ? Math.max(...xs) : 90;
-  const xPad = Math.max(1.5, (xMaxRaw - xMinRaw) * 0.14);
-  const yMinRaw = ys.length > 0 ? Math.min(...ys) : pareto.yMode === 'bgg' ? 7 : 0;
-  const yMaxRaw = ys.length > 0 ? Math.max(...ys) : pareto.yMode === 'bgg' ? 8 : 100;
-  const yPad =
-    pareto.yMode === 'bgg'
-      ? Math.max(0.06, (yMaxRaw - yMinRaw) * 0.22)
-      : Math.max(4, (yMaxRaw - yMinRaw) * 0.18);
+  const nonControlPts = pts.filter((p) => !p.isControl);
+  const selectedPt = pts.find((p) => p.configId === selectedConfigId);
+  const isBgg = pareto.yMode === 'bgg';
+  const viewport = computeNumericFrontierViewport({
+    anchors: pareto.frontierLine,
+    fallbackPoints: nonControlPts.length > 0 ? nonControlPts : pts,
+    focusPoints: selectedPt ? [selectedPt] : [],
+    emptyDefault: isBgg
+      ? { xLo: 60, xHi: 90, xStep: 5, yLo: 7.0, yHi: 8.0, yStep: 0.2 }
+      : { xLo: 60, xHi: 90, xStep: 5, yLo: 0, yHi: 100, yStep: 20 },
+    minSpanX: 2.5,
+    minSpanY: isBgg ? 0.06 : 10,
+    padLowRatioX: 0.3,
+    padHighRatioX: 0.14,
+    padLowRatioY: 0.32,
+    padHighRatioY: 0.16,
+    minPadLowX: 1.4,
+    minPadHighX: 0.5,
+    minPadLowY: isBgg ? 0.03 : 6,
+    minPadHighY: isBgg ? 0.015 : 4,
+    maxReachX: 6.0,
+    maxReachY: isBgg ? 0.22 : 24,
+    xSteps: [0.5, 1, 2, 5, 10],
+    ySteps: isBgg ? [0.02, 0.05, 0.1, 0.2, 0.5] : [5, 10, 20, 25],
+    ...(isBgg ? {} : { yClamp: [0, 100] as const }),
+  });
 
   const toDatum = (p: (typeof pts)[number]) => ({
     value: [p.x, p.y],
@@ -96,7 +112,7 @@ export function buildSoloParetoChartOption(
             : 'isPareto' in item && item.isPareto
               ? 'Pareto Frontier'
               : 'Dominated';
-        const yFmt = pareto.yMode === 'bgg' ? yVal.toFixed(3) : `${yVal.toFixed(1)}%`;
+        const yFmt = isBgg ? yVal.toFixed(3) : `${yVal.toFixed(1)}%`;
         return `<strong>${escapeHtml(String(item.shortLabel))}</strong><br/>${tag}<br/>SoloScore: ${xVal.toFixed(2)}<br/>${escapeHtml(pareto.yLabel)}: ${yFmt}`;
       },
     },
@@ -106,8 +122,9 @@ export function buildSoloParetoChartOption(
       nameLocation: 'middle',
       nameGap: 24,
       nameTextStyle: { color: '#5a605e', fontSize: 10.5 },
-      min: Number((xMinRaw - xPad).toFixed(1)),
-      max: Number((xMaxRaw + xPad).toFixed(1)),
+      min: viewport.xLo,
+      max: viewport.xHi,
+      interval: viewport.xStep,
       axisLine: { lineStyle: { color: '#bec3c1' } },
       splitLine: { lineStyle: { color: '#ecefed' } },
       axisLabel: {
@@ -118,21 +135,16 @@ export function buildSoloParetoChartOption(
     },
     yAxis: {
       type: 'value',
-      min:
-        pareto.yMode === 'bgg'
-          ? Number((yMinRaw - yPad).toFixed(2))
-          : Math.max(0, Math.floor((yMinRaw - yPad) / 5) * 5),
-      max:
-        pareto.yMode === 'bgg'
-          ? Number((yMaxRaw + yPad).toFixed(2))
-          : Math.min(100, Math.ceil((yMaxRaw + yPad) / 5) * 5),
+      min: viewport.yLo,
+      max: viewport.yHi,
+      interval: viewport.yStep,
       axisLine: { show: false },
       splitLine: { lineStyle: { color: '#ecefed' } },
       axisLabel: {
         color: '#5a605e',
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         fontSize: 10.5,
-        formatter: (val: number) => (pareto.yMode === 'bgg' ? val.toFixed(2) : `${val}%`),
+        formatter: (val: number) => (isBgg ? val.toFixed(2) : `${val}%`),
       },
     },
     series: [
@@ -141,6 +153,7 @@ export function buildSoloParetoChartOption(
             {
               name: 'Frontier',
               type: 'line',
+              clip: true,
               data: frontierCoords,
               symbol: 'none',
               silent: true,
@@ -151,6 +164,7 @@ export function buildSoloParetoChartOption(
       {
         name: 'Pareto',
         type: 'scatter',
+        clip: true,
         data: paretoData,
         itemStyle: { color: '#1b5e7a' },
         cursor: 'pointer',
@@ -159,6 +173,7 @@ export function buildSoloParetoChartOption(
       {
         name: 'Dominated',
         type: 'scatter',
+        clip: true,
         data: dominatedData,
         itemStyle: { color: '#8a9498', opacity: 0.72 },
         cursor: 'pointer',
@@ -169,6 +184,7 @@ export function buildSoloParetoChartOption(
             {
               name: 'Control',
               type: 'scatter',
+              clip: true,
               symbol: 'rect',
               data: controlData,
               itemStyle: { color: '#ffffff', borderColor: '#9c5221', borderWidth: 1.8 },

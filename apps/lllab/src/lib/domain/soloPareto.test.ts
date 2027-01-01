@@ -137,10 +137,45 @@ describe('soloPareto domain helpers', () => {
     const yAxis = opt['yAxis'] as { min: number; max: number };
     expect(Number(((yAxis.min * 100) % 5).toFixed(4))).toBeCloseTo(0, 4);
     expect(Number(((yAxis.max * 100) % 5).toFixed(4))).toBeCloseTo(0, 4);
-    const series = opt['series'] as Array<{ name: string }>;
+    const series = opt['series'] as Array<{ name: string; clip?: boolean }>;
     expect(series.map((s) => s.name)).toContain('Cross-Mode Frontier');
     expect(series.map((s) => s.name)).toContain('Shadow Hunt');
     expect(series.map((s) => s.name)).toContain('Shadow Hunt (Control)');
+    expect(series.every((s) => s.clip === true)).toBe(true);
+
+    // Far-dominated tail points must not drag the zoomed frontier viewport back out to 35 / 6.7
+    const zoomedPareto = computeAllModesSoloPareto([
+      makeConfig('sh-top', 'shadow-hunt', 90.9, 7.62),
+      makeConfig('pt-top', 'patron-tour', 88.8, 7.6),
+      makeConfig('uw-top', 'usurpers-wake', 86.7, 7.58),
+      makeConfig('toy-top', 'the-other-you', 83.2, 7.49),
+      makeConfig('bad-tail', 'usurpers-wake', 36.0, 6.78),
+    ]);
+    const zoomedOpt = buildAllModesSoloParetoOption(zoomedPareto, 'sh-top');
+    const zx = zoomedOpt['xAxis'] as { min: number; max: number };
+    const zy = zoomedOpt['yAxis'] as { min: number; max: number };
+    expect(zx.min).toBeGreaterThanOrEqual(78);
+    expect(zx.min).toBeLessThanOrEqual(83.2);
+    expect(zx.max).toBeGreaterThanOrEqual(90.9);
+    expect(zy.min).toBeGreaterThanOrEqual(7.3);
+    expect(zy.min).toBeLessThanOrEqual(7.49);
+    expect(zy.max).toBeGreaterThanOrEqual(7.62);
+
+    // Even a genuinely separated 4th mode stays visible while far-dominated tails stay clipped
+    const separatedPareto = computeAllModesSoloPareto([
+      makeConfig('sh-top', 'shadow-hunt', 90.0, 7.8),
+      makeConfig('pt-top', 'patron-tour', 89.0, 7.75),
+      makeConfig('uw-top', 'usurpers-wake', 88.0, 7.7),
+      makeConfig('toy-top', 'the-other-you', 75.0, 7.3),
+      makeConfig('bad-tail', 'the-other-you', 36.0, 6.6),
+    ]);
+    const sepOpt = buildAllModesSoloParetoOption(separatedPareto, 'sh-top');
+    const sx = sepOpt['xAxis'] as { min: number; max: number };
+    const sy = sepOpt['yAxis'] as { min: number; max: number };
+    expect(sx.min).toBeLessThanOrEqual(75.0);
+    expect(sx.min).toBeGreaterThan(55.0);
+    expect(sy.min).toBeLessThanOrEqual(7.3);
+    expect(sy.min).toBeGreaterThan(6.9);
 
     const tooltip = opt['tooltip'] as { formatter: (raw: unknown) => string };
     expect(tooltip.formatter(null)).toBe('');

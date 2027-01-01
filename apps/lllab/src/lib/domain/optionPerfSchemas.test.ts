@@ -1,14 +1,13 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import {
-  confidenceBarsFilled,
   formatOptionDelta,
   formatOptionPerfAria,
   formatOptionPerfTooltip,
+  formatOptionSe,
   MultiOptionPerfMapSchema,
   type OptionFamilyPerf,
   type OptionPerfEntry,
-  optionPerfTone,
   SoloOptionPerfMapSchema,
 } from './optionPerfSchemas';
 
@@ -60,35 +59,17 @@ describe('optionPerfSchemas', () => {
     ).toBe('—');
   });
 
-  it('assigns diverging tone only when separated from family mean with non-low confidence', () => {
-    expect(optionPerfTone(mkEntry({ deltaVsMean: 0.8, deltaSe: 0.1, confidence: 'high' }))).toBe(
-      'pos',
-    );
-    expect(
-      optionPerfTone(mkEntry({ deltaVsMean: -0.8, deltaSe: 0.1, confidence: 'moderate' })),
-    ).toBe('neg');
-    // Low confidence or tiny delta or large SE stays calm neutral
-    expect(optionPerfTone(mkEntry({ deltaVsMean: 0.8, deltaSe: 0.1, confidence: 'low' }))).toBe(
-      'neutral',
-    );
-    expect(optionPerfTone(mkEntry({ deltaVsMean: 0.1, deltaSe: 0.01, confidence: 'high' }))).toBe(
-      'neutral',
-    );
-    expect(
-      optionPerfTone(mkEntry({ deltaVsMean: 0.5, deltaSe: 0.6, confidence: 'moderate' })),
-    ).toBe('neutral');
-    expect(optionPerfTone(mkEntry({ deltaVsMean: 0.8, deltaSe: null, confidence: 'high' }))).toBe(
-      'neutral',
-    );
-    expect(optionPerfTone(mkEntry({ confidence: 'untested', deltaVsMean: null }))).toBe('untested');
+  it('formats inline ±SE with two decimals below 0.095, one decimal at/above, and null when untested or absent', () => {
+    expect(formatOptionSe(mkEntry({ deltaSe: 0.04 }))).toBe('±0.04');
+    expect(formatOptionSe(mkEntry({ deltaSe: 0.094 }))).toBe('±0.09');
+    expect(formatOptionSe(mkEntry({ deltaSe: 0.095 }))).toBe('±0.1');
+    expect(formatOptionSe(mkEntry({ deltaSe: 0.42 }))).toBe('±0.4');
+    expect(formatOptionSe(mkEntry({ deltaSe: 1.67 }))).toBe('±1.7');
+    expect(formatOptionSe(mkEntry({ deltaSe: null }))).toBeNull();
+    expect(formatOptionSe(mkEntry({ confidence: 'untested', deltaSe: 0.2 }))).toBeNull();
   });
 
-  it('maps confidence tiers to 0..3 filled bars and descriptive tooltips/aria labels', () => {
-    expect(confidenceBarsFilled('high')).toBe(3);
-    expect(confidenceBarsFilled('moderate')).toBe(2);
-    expect(confidenceBarsFilled('low')).toBe(1);
-    expect(confidenceBarsFilled('untested')).toBe(0);
-
+  it('builds descriptive tooltips and accessible aria labels with inline ±SE', () => {
     const fam = mkFamily();
     const leaderTip = formatOptionPerfTooltip(mkEntry(), fam, false);
     expect(leaderTip).toContain('+0.9 pts vs Combined family avg');
@@ -114,6 +95,6 @@ describe('optionPerfSchemas', () => {
     const untested = mkEntry({ confidence: 'untested', deltaVsMean: null, meanScore: null });
     expect(formatOptionPerfTooltip(untested, fam, false)).toContain('Untested');
     expect(formatOptionPerfAria(untested)).toBe('Untested');
-    expect(formatOptionPerfAria(mkEntry())).toBe('+0.9 vs family average, high confidence');
+    expect(formatOptionPerfAria(mkEntry())).toBe('+0.9 ±0.08 vs family average, high confidence');
   });
 });

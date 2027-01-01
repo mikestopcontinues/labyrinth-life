@@ -1,10 +1,9 @@
 <script lang="ts">
   import {
-    confidenceBarsFilled,
     formatOptionDelta,
     formatOptionPerfAria,
     formatOptionPerfTooltip,
-    optionPerfTone,
+    formatOptionSe,
     type OptionFamilyPerf,
     type OptionPerfEntry,
   } from '~/lib/domain/optionPerfSchemas';
@@ -19,9 +18,8 @@
 
   let { entry, family, isSolo = false, class: className }: Props = $props();
 
-  const tone = $derived(optionPerfTone(entry));
   const deltaText = $derived(formatOptionDelta(entry));
-  const filledBars = $derived(confidenceBarsFilled(entry.confidence));
+  const seText = $derived(formatOptionSe(entry));
   const tooltip = $derived(formatOptionPerfTooltip(entry, family, isSolo));
   const ariaNote = $derived(formatOptionPerfAria(entry));
 </script>
@@ -30,52 +28,18 @@
   class={[
     styles.chip,
     'mono',
-    tone === 'pos' && styles.isPos,
-    tone === 'neg' && styles.isNeg,
-    tone === 'neutral' && styles.isNeutral,
-    tone === 'untested' && styles.isUntested,
+    entry.confidence === 'high' && styles.isHigh,
+    entry.confidence === 'moderate' && styles.isModerate,
+    entry.confidence === 'low' && styles.isLow,
+    entry.confidence === 'untested' && styles.isUntested,
     className,
   ]}
   title={tooltip}
   data-confidence={entry.confidence}
-  data-tone={tone}
 >
-  <span aria-hidden="true">{deltaText}</span>
-  <svg
-    class={styles.bars}
-    width="12"
-    height="10"
-    viewBox="0 0 12 10"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <rect
-      x="0.5"
-      y="6"
-      width="2.5"
-      height="3.5"
-      rx="0.5"
-      fill={filledBars >= 1 ? 'currentColor' : undefined}
-      class={filledBars < 1 ? styles.barEmpty : undefined}
-    />
-    <rect
-      x="4.75"
-      y="3.5"
-      width="2.5"
-      height="6"
-      rx="0.5"
-      fill={filledBars >= 2 ? 'currentColor' : undefined}
-      class={filledBars < 2 ? styles.barEmpty : undefined}
-    />
-    <rect
-      x="9"
-      y="0.5"
-      width="2.5"
-      height="9"
-      rx="0.5"
-      fill={filledBars >= 3 ? 'currentColor' : undefined}
-      class={filledBars < 3 ? styles.barEmpty : undefined}
-    />
-  </svg>
+  <span class={styles.delta} aria-hidden="true">{deltaText}</span>
+  {#if seText}
+    <span class={styles.se} aria-hidden="true">{seText}</span>
+  {/if}
   <span class={styles.srOnly}>({ariaNote})</span>
 </span>

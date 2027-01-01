@@ -6,6 +6,7 @@ import {
   classifyConfidence,
   classifyEligibility,
   computeFrontierViewport,
+  computeNumericFrontierViewport,
   computeParetoFrontier,
   DEFAULT_ELIGIBILITY,
   formatSigned,
@@ -302,14 +303,26 @@ describe('landscapeMetrics domain helpers', () => {
     expect(vpFallback.yLo).toBeLessThanOrEqual(7.25);
     expect(vpFallback.yHi).toBeGreaterThanOrEqual(7.72);
 
-    // Wide span forces chooseNiceStep to fall through to the largest step candidates (10 and 0.5)
+    // Wide span auto-scales nice steps by powers of 10 so arbitrary-unit scatters never explode ticks
     const wideLo = makeRec({ key: 'wide-lo', eb246: 5, coalition: 3.1 });
     const wideHi = makeRec({ key: 'wide-hi', eb246: 99, coalition: 9.2 });
     const vpWide = computeFrontierViewport({
       frontier: [wideLo, wideHi],
       fallbackRecords: [wideLo, wideHi],
     });
-    expect(vpWide.xStep).toBe(10);
-    expect(vpWide.yStep).toBe(0.5);
+    expect((vpWide.xHi - vpWide.xLo) / vpWide.xStep).toBeLessThanOrEqual(10);
+    expect((vpWide.yHi - vpWide.yLo) / vpWide.yStep).toBeLessThanOrEqual(9);
+
+    // Non-finite anchors must fall back cleanly to valid finite fallbackPoints
+    const vpBadAnchors = computeNumericFrontierViewport({
+      anchors: [{ x: Number.NaN, y: Number.POSITIVE_INFINITY }],
+      fallbackPoints: [
+        { x: 10, y: 20 },
+        { x: 90, y: 100 },
+      ],
+    });
+    expect(vpBadAnchors.xLo).toBeLessThanOrEqual(10);
+    expect(vpBadAnchors.xHi).toBeGreaterThanOrEqual(90);
+    expect((vpBadAnchors.yHi - vpBadAnchors.yLo) / vpBadAnchors.yStep).toBeLessThanOrEqual(9);
   });
 });

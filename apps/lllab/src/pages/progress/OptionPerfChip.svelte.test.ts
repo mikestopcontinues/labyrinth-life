@@ -56,15 +56,16 @@ function mkFamily(options: Record<string, OptionPerfEntry>): OptionFamilyPerf {
 }
 
 describe('OptionPerfChip', () => {
-  it('renders delta text, 3-bar confidence meter, and tooltip for tested and untested states', () => {
+  it('renders monochrome delta ±SE text without decorative bars or polarity color tags', () => {
     const pos = mkEntry();
     const neg = mkEntry({
       value: 'canon5',
       deltaVsMean: -0.8,
       deltaVsLeader: -1.6,
+      deltaSe: 0.42,
       confidence: 'moderate',
     });
-    const low = mkEntry({ value: 'canon3', deltaVsMean: 0.4, deltaSe: 0.9, confidence: 'low' });
+    const low = mkEntry({ value: 'canon3', deltaVsMean: 0.4, deltaSe: 1.4, confidence: 'low' });
     const untested = mkEntry({
       value: 'none',
       meanScore: null,
@@ -79,11 +80,11 @@ describe('OptionPerfChip', () => {
     });
     const family = mkFamily({ hijack3: pos, canon5: neg, canon3: low, none: untested });
 
-    for (const [entry, expectedText, expectedTone, expectedFilled] of [
-      [pos, '+0.8', 'pos', 3],
-      [neg, '−0.8', 'neg', 2],
-      [low, '+0.4', 'neutral', 1],
-      [untested, '—', 'untested', 0],
+    for (const [entry, expectedDelta, expectedSe] of [
+      [pos, '+0.8', '±0.05'],
+      [neg, '−0.8', '±0.4'],
+      [low, '+0.4', '±1.4'],
+      [untested, '—', null],
     ] as const) {
       const host = mountHost();
       const app = mount(OptionPerfChip, { target: host, props: { entry, family } });
@@ -95,9 +96,14 @@ describe('OptionPerfChip', () => {
 
       const chip = host.querySelector('[data-confidence]');
       expect(chip?.getAttribute('data-confidence')).toBe(entry.confidence);
-      expect(chip?.getAttribute('data-tone')).toBe(expectedTone);
-      expect(chip?.textContent).toContain(expectedText);
-      expect(chip?.querySelectorAll('rect[fill="currentColor"]')).toHaveLength(expectedFilled);
+      expect(chip?.getAttribute('data-tone')).toBeNull();
+      expect(chip?.querySelector('svg')).toBeNull();
+      expect(chip?.textContent).toContain(expectedDelta);
+      if (expectedSe) {
+        expect(chip?.textContent).toContain(expectedSe);
+      } else {
+        expect(chip?.textContent).not.toContain('±');
+      }
       expect(chip?.getAttribute('title')).toBeTruthy();
     }
   });

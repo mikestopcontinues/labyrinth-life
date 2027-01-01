@@ -74,7 +74,7 @@
       </div>
       {#if showPerfLegend}
         <span class={[styles.perfLegend, 'mono']}>
-          ± pts vs family avg · bars = confidence · hover for details
+          ± pts vs family avg (±SE) · hover for peak &amp; P(best)
         </span>
       {:else}
         <span style="font-size: 12px; color: var(--ink-muted);">{mode.shortDescription}</span>

@@ -190,11 +190,11 @@ fn canonical_wave6_space_matches_exact_counts_and_defaults() {
     let c_uw = coherent_count(MODE_USURPERS_WAKE);
     let c_ty = coherent_count(MODE_THE_OTHER_YOU);
     let c_pt = coherent_count(MODE_PATRON_TOUR);
-    assert_eq!(c_sh, 4_320);
+    assert_eq!(c_sh, 3_600);
     assert_eq!(c_uw, 28_512);
     assert_eq!(c_ty, 2_688);
     assert_eq!(c_pt, 7_680);
-    assert_eq!(c_sh + c_uw + c_ty + c_pt, 43_200);
+    assert_eq!(c_sh + c_uw + c_ty + c_pt, 42_480);
 
     let d = solo_wave6_default_sampler_config();
     assert_eq!(d.screen_budget, 12);
@@ -321,13 +321,22 @@ fn parses_every_wave6_mode_and_enum_encoding_and_rejects_controls_or_drift() {
     bad_bonus["archetype"]["taste_bonus_pts"] = json!(2);
     assert!(solo_config_json_to_wave6_key(&bad_bonus.to_string()).is_none());
 
-    // Wave-6.5 extended boundary levels must parse cleanly.
+    // Wave-6.5 extended boundary levels must parse cleanly (and retired 11/12 rejected).
     let mut sh_ext = shadow_json("always-one-hex-toward", "one-torch-only");
     sh_ext["archetype"]["target_points"] = json!(6);
     assert!(
         solo_config_json_to_wave6_key(&sh_ext.to_string())
             .is_some_and(|k| k.contains("target_points=6"))
     );
+    sh_ext["archetype"]["target_points"] = json!(10);
+    assert!(
+        solo_config_json_to_wave6_key(&sh_ext.to_string())
+            .is_some_and(|k| k.contains("target_points=10"))
+    );
+    for retired in [11, 12] {
+        sh_ext["archetype"]["target_points"] = json!(retired);
+        assert!(solo_config_json_to_wave6_key(&sh_ext.to_string()).is_none());
+    }
     let mut uw_ext = usurper_json("clockwork-advance", "none", 0, 5);
     uw_ext["common"]["clock"] = json!({ "deck-as-clock": { "deck_size": 38 } });
     uw_ext["archetype"]["market_width"] = json!(5);

@@ -1,7 +1,6 @@
 import * as v from 'valibot';
 
 const OptionConfidenceSchema = v.picklist(['high', 'moderate', 'low', 'untested']);
-export type OptionConfidence = v.InferOutput<typeof OptionConfidenceSchema>;
 
 const OptionPerfEntrySchema = v.object({
   value: v.string(),
@@ -36,8 +35,6 @@ export const SoloOptionPerfMapSchema = v.record(
 );
 export type SoloOptionPerfMap = v.InferOutput<typeof SoloOptionPerfMapSchema>;
 
-export type OptionPerfTone = 'pos' | 'neg' | 'neutral' | 'untested';
-
 /** Formats signed delta vs family average with a typographic minus sign (`+0.9`, `−1.5`, `0.0`, `—`). */
 export function formatOptionDelta(entry: OptionPerfEntry): string {
   if (entry.confidence === 'untested' || entry.deltaVsMean === null) {
@@ -50,39 +47,26 @@ export function formatOptionDelta(entry: OptionPerfEntry): string {
   return rounded > 0 ? `+${rounded.toFixed(1)}` : `−${Math.abs(rounded).toFixed(1)}`;
 }
 
-/** Assigns diverging cobalt/umber polarity only when an option is separated from the family mean. */
-export function optionPerfTone(entry: OptionPerfEntry): OptionPerfTone {
-  if (entry.confidence === 'untested' || entry.deltaVsMean === null) {
-    return 'untested';
+/** Formats standard error beside the delta (`±0.4`, or `±0.05` when < 0.095) so precision is directly readable. */
+export function formatOptionSe(entry: OptionPerfEntry): string | null {
+  if (
+    entry.confidence === 'untested' ||
+    entry.deltaSe === null ||
+    !Number.isFinite(entry.deltaSe)
+  ) {
+    return null;
   }
-  const absDelta = Math.abs(entry.deltaVsMean);
-  const separated =
-    entry.confidence !== 'low' &&
-    entry.deltaSe !== null &&
-    absDelta >= 0.15 &&
-    (entry.deltaSe === 0 || absDelta >= 1.5 * entry.deltaSe);
-  if (!separated) {
-    return 'neutral';
-  }
-  return entry.deltaVsMean > 0 ? 'pos' : 'neg';
-}
-
-const BARS_BY_CONFIDENCE: Record<OptionConfidence, 0 | 1 | 2 | 3> = {
-  high: 3,
-  moderate: 2,
-  low: 1,
-  untested: 0,
-};
-
-export function confidenceBarsFilled(confidence: OptionConfidence): 0 | 1 | 2 | 3 {
-  return BARS_BY_CONFIDENCE[confidence];
+  const se = Math.abs(entry.deltaSe);
+  return se < 0.095 ? `±${se.toFixed(2)}` : `±${se.toFixed(1)}`;
 }
 
 export function formatOptionPerfAria(entry: OptionPerfEntry): string {
   if (entry.confidence === 'untested' || entry.deltaVsMean === null) {
     return 'Untested';
   }
-  return `${formatOptionDelta(entry)} vs family average, ${entry.confidence} confidence`;
+  const se = formatOptionSe(entry);
+  const valuePart = se ? `${formatOptionDelta(entry)} ${se}` : formatOptionDelta(entry);
+  return `${valuePart} vs family average, ${entry.confidence} confidence`;
 }
 
 export function formatOptionPerfTooltip(

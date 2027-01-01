@@ -86,6 +86,18 @@ impl SweepReloadState {
         }
     }
 
+    /// Fails closed at process startup if an existing `solo-sweep-config.json` failed parse or
+    /// validation (preventing silent fallback to the unmasked full grid over disabled modes).
+    pub fn ensure_valid_initial_load(&self) -> Result<()> {
+        if let Some(ref msg) = self.warning {
+            anyhow::bail!(
+                "refusing to start bayes-explore with invalid sweep config {}: {msg} — fix or remove the file before restarting",
+                self.path.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Re-reads and validates `self.path` cleanly at the start of every adaptive batch.
     ///
     /// - Missing file -> unmasked full space using CLI sampler defaults, warning cleared.

@@ -143,6 +143,20 @@ pub async fn run_bayes_explore(
 
     let canonical_cards = build_canonical_cards(args.deck_mode)?;
     let space = build_solo_multi_mode_space()?;
+    let cli_sampler = MultiModeSamplerConfig {
+        screen_budget: args.screen_budget,
+        promote_budget: args.promote_budget,
+        min_per_mode_screen: args.min_per_mode_screen,
+        frontier_alpha: args.frontier_alpha,
+    };
+    let sweep_cfg_path = args
+        .sweep_config
+        .clone()
+        .unwrap_or_else(|| sweep_config_path_for_db(&args.db));
+    let mut sweep_state = SweepReloadState::new(sweep_cfg_path, cli_sampler);
+    sweep_state.reload(&space);
+    sweep_state.ensure_valid_initial_load()?;
+
     let writer = SoloSqliteWriter::open(&args.db).await?;
 
     let snapshot = {
@@ -225,18 +239,6 @@ pub async fn run_bayes_explore(
     );
 
     let sur_cfg = MultiModeSurrogateConfig::default();
-    let cli_sampler = MultiModeSamplerConfig {
-        screen_budget: args.screen_budget,
-        promote_budget: args.promote_budget,
-        min_per_mode_screen: args.min_per_mode_screen,
-        frontier_alpha: args.frontier_alpha,
-    };
-    let sweep_cfg_path = args
-        .sweep_config
-        .clone()
-        .unwrap_or_else(|| sweep_config_path_for_db(&args.db));
-    let mut sweep_state = SweepReloadState::new(sweep_cfg_path, cli_sampler);
-    sweep_state.reload(&space);
     let mut last_status: Option<BayesStatusSnapshot> = None;
     let mut stopped_by_signal = false;
 

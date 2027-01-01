@@ -50,7 +50,133 @@ function chooseNiceStep(span: number, maxTicks: number, candidates: readonly num
   for (const step of candidates) {
     if (span / step <= maxTicks) return step;
   }
-  return candidates[candidates.length - 1]!;
+  const largest = candidates[candidates.length - 1] ?? 1;
+  if (!Number.isFinite(span) || span <= 0 || span / largest <= maxTicks) {
+    return largest;
+  }
+  // Auto-scale by 10^k * {1, 2, 5} when an arbitrary-unit scatter exceeds the default step table.
+  const raw = span / Math.max(1, maxTicks);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const mult of [1, 2, 5, 10]) {
+    const step = mult * mag;
+    if (span / step <= maxTicks) return step;
+  }
+  return 10 * mag;
+}
+
+interface ScatterPoint2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface NumericFrontierViewportParams {
+  readonly anchors: readonly ScatterPoint2D[];
+  readonly fallbackPoints: readonly ScatterPoint2D[];
+  readonly focusPoints?: readonly ScatterPoint2D[];
+  readonly emptyDefault?: ScatterViewport;
+  readonly minSpanX?: number;
+  readonly minSpanY?: number;
+  readonly padLowRatioX?: number;
+  readonly padHighRatioX?: number;
+  readonly padLowRatioY?: number;
+  readonly padHighRatioY?: number;
+  readonly minPadLowX?: number;
+  readonly minPadHighX?: number;
+  readonly minPadLowY?: number;
+  readonly minPadHighY?: number;
+  readonly maxReachX?: number;
+  readonly maxReachY?: number;
+  readonly xSteps?: readonly number[];
+  readonly ySteps?: readonly number[];
+  readonly yClamp?: readonly [number, number];
+}
+
+function isFiniteScatterPoint(pt: ScatterPoint2D): boolean {
+  return Number.isFinite(pt.x) && Number.isFinite(pt.y);
+}
+
+/**
+ * Computes axis bounds zoomed tightly onto a Pareto frontier edge (with asymmetric lower-left
+ * breathing room for near-frontier contenders). Gently expands to include nearby focus points
+ * (selected / baseline) while clipping far-dominated outliers so the competitive edge stays readable.
+ */
+export function computeNumericFrontierViewport(
+  params: NumericFrontierViewportParams,
+): ScatterViewport {
+  const finiteAnchors = params.anchors.filter(isFiniteScatterPoint);
+  const pts =
+    finiteAnchors.length > 0 ? finiteAnchors : params.fallbackPoints.filter(isFiniteScatterPoint);
+  if (pts.length === 0) {
+    return params.emptyDefault ?? { xLo: 70, xHi: 90, xStep: 5, yLo: 7.0, yHi: 7.8, yStep: 0.2 };
+  }
+
+  let fMinX = Infinity;
+  let fMaxX = -Infinity;
+  let fMinY = Infinity;
+  let fMaxY = -Infinity;
+  for (const pt of pts) {
+    if (pt.x < fMinX) fMinX = pt.x;
+    if (pt.x > fMaxX) fMaxX = pt.x;
+    if (pt.y < fMinY) fMinY = pt.y;
+    if (pt.y > fMaxY) fMaxY = pt.y;
+  }
+
+  const fSpanX = Math.max(params.minSpanX ?? 2.0, fMaxX - fMinX);
+  const fSpanY = Math.max(params.minSpanY ?? 0.12, fMaxY - fMinY);
+
+  let rawXLo = fMinX - Math.max(params.minPadLowX ?? 1.0, fSpanX * (params.padLowRatioX ?? 0.3));
+  let rawXHi = fMaxX + Math.max(params.minPadHighX ?? 0.5, fSpanX * (params.padHighRatioX ?? 0.14));
+  let rawYLo = fMinY - Math.max(params.minPadLowY ?? 0.04, fSpanY * (params.padLowRatioY ?? 0.3));
+  let rawYHi =
+    fMaxY + Math.max(params.minPadHighY ?? 0.02, fSpanY * (params.padHighRatioY ?? 0.14));
+
+  const maxReachX = params.maxReachX ?? Math.max(6.0, fSpanX * 1.6);
+  const maxReachY = params.maxReachY ?? Math.max(0.28, fSpanY * 1.8);
+  const xNudgeLo = Math.max(0.5, fSpanX * 0.12);
+  const xNudgeHi = Math.max(0.4, fSpanX * 0.1);
+  const yNudgeLo = Math.max(0.025, fSpanY * 0.12);
+  const yNudgeHi = Math.max(0.02, fSpanY * 0.1);
+
+  for (const pt of params.focusPoints ?? []) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (
+      fMinX - pt.x <= maxReachX &&
+      pt.x - fMaxX <= maxReachX &&
+      fMinY - pt.y <= maxReachY &&
+      pt.y - fMaxY <= maxReachY
+    ) {
+      if (pt.x < rawXLo + xNudgeLo * 0.5) rawXLo = pt.x - xNudgeLo;
+      if (pt.x > rawXHi - xNudgeHi * 0.5) rawXHi = pt.x + xNudgeHi;
+      if (pt.y < rawYLo + yNudgeLo * 0.5) rawYLo = pt.y - yNudgeLo;
+      if (pt.y > rawYHi - yNudgeHi * 0.5) rawYHi = pt.y + yNudgeHi;
+    }
+  }
+
+  if (params.yClamp) {
+    rawYLo = Math.max(params.yClamp[0], rawYLo);
+    rawYHi = Math.min(params.yClamp[1], rawYHi);
+  }
+
+  const xStep = chooseNiceStep(rawXHi - rawXLo, 8, params.xSteps ?? [0.5, 1, 2, 5, 10]);
+  const yStep = chooseNiceStep(rawYHi - rawYLo, 7, params.ySteps ?? [0.02, 0.05, 0.1, 0.2, 0.5]);
+
+  const xLo = Math.round(Math.floor(rawXLo / xStep) * xStep * 100) / 100;
+  const xHi = Math.round(Math.ceil(rawXHi / xStep) * xStep * 100) / 100;
+  let yLo = Math.round(Math.floor(rawYLo / yStep) * yStep * 1000) / 1000;
+  let yHi = Math.round(Math.ceil(rawYHi / yStep) * yStep * 1000) / 1000;
+  if (params.yClamp) {
+    yLo = Math.max(params.yClamp[0], yLo);
+    yHi = Math.min(params.yClamp[1], yHi);
+  }
+
+  return { xLo, xHi, xStep, yLo, yHi, yStep };
+}
+
+function recordToScatterPoint(r: JointRecord): ScatterPoint2D {
+  return {
+    x: aiMetricValue(r),
+    y: bggRatingValue(r),
+  };
 }
 
 /**
@@ -64,60 +190,14 @@ export function computeFrontierViewport(params: {
   readonly selected?: JointRecord | null;
   readonly baseline?: JointRecord | null;
 }): ScatterViewport {
-  const anchors = params.frontier.length > 0 ? params.frontier : params.fallbackRecords;
-  if (anchors.length === 0) {
-    return { xLo: 70, xHi: 90, xStep: 5, yLo: 7.0, yHi: 7.8, yStep: 0.2 };
-  }
-
-  let fMinX = Infinity;
-  let fMaxX = -Infinity;
-  let fMinY = Infinity;
-  let fMaxY = -Infinity;
-  for (const r of anchors) {
-    const x = aiMetricValue(r);
-    const y = bggRatingValue(r);
-    if (x < fMinX) fMinX = x;
-    if (x > fMaxX) fMaxX = x;
-    if (y < fMinY) fMinY = y;
-    if (y > fMaxY) fMaxY = y;
-  }
-
-  const fSpanX = Math.max(2.0, fMaxX - fMinX);
-  const fSpanY = Math.max(0.12, fMaxY - fMinY);
-
-  let rawXLo = fMinX - Math.max(1.5, fSpanX * 0.42);
-  let rawXHi = fMaxX + Math.max(0.6, fSpanX * 0.16);
-  let rawYLo = fMinY - Math.max(0.06, fSpanY * 0.42);
-  let rawYHi = fMaxY + Math.max(0.03, fSpanY * 0.16);
-
-  const maxReachX = Math.max(7.0, fSpanX * 2.0);
-  const maxReachY = Math.max(0.35, fSpanY * 2.2);
-  for (const pt of [params.selected, params.baseline]) {
-    if (!pt) continue;
-    const x = aiMetricValue(pt);
-    const y = bggRatingValue(pt);
-    if (
-      fMinX - x <= maxReachX &&
-      x - fMaxX <= maxReachX &&
-      fMinY - y <= maxReachY &&
-      y - fMaxY <= maxReachY
-    ) {
-      if (x < rawXLo + 0.4) rawXLo = x - 0.8;
-      if (x > rawXHi - 0.3) rawXHi = x + 0.6;
-      if (y < rawYLo + 0.02) rawYLo = y - 0.04;
-      if (y > rawYHi - 0.02) rawYHi = y + 0.03;
-    }
-  }
-
-  const xStep = chooseNiceStep(rawXHi - rawXLo, 8, [0.5, 1, 2, 5, 10]);
-  const yStep = chooseNiceStep(rawYHi - rawYLo, 7, [0.02, 0.05, 0.1, 0.2, 0.5]);
-
-  const xLo = Math.round(Math.floor(rawXLo / xStep) * xStep * 100) / 100;
-  const xHi = Math.round(Math.ceil(rawXHi / xStep) * xStep * 100) / 100;
-  const yLo = Math.round(Math.floor(rawYLo / yStep) * yStep * 1000) / 1000;
-  const yHi = Math.round(Math.ceil(rawYHi / yStep) * yStep * 1000) / 1000;
-
-  return { xLo, xHi, xStep, yLo, yHi, yStep };
+  const focusPoints: ScatterPoint2D[] = [];
+  if (params.selected) focusPoints.push(recordToScatterPoint(params.selected));
+  if (params.baseline) focusPoints.push(recordToScatterPoint(params.baseline));
+  return computeNumericFrontierViewport({
+    anchors: params.frontier.map(recordToScatterPoint),
+    fallbackPoints: params.fallbackRecords.map(recordToScatterPoint),
+    focusPoints,
+  });
 }
 
 export interface EligibilityFilter {

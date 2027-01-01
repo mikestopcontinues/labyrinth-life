@@ -163,7 +163,7 @@
       <h2>{group.title}</h2>
       {#if groupIdx === 0 && hasOptionPerf}
         <span class={[styles.perfLegend, 'mono']}>
-          ± pts vs family avg · bars = confidence · hover for details
+          ± pts vs family avg (±SE) · hover for peak &amp; P(best)
         </span>
       {/if}
     </div>

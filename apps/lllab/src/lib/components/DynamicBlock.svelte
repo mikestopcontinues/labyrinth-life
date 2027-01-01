@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { EChartsCoreOption } from 'echarts/core';
   import { escapeHtml } from '~/lib/domain/html';
+  import { computeNumericFrontierViewport } from '~/lib/domain/landscapeMetrics';
   import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
   import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
   import styles from './DynamicBlock.module.css';
@@ -50,6 +51,14 @@
 
   const scatterOption = $derived.by<EChartsCoreOption | null>(() => {
     if (block.type !== 'scatter') return null;
+    const highlighted = block.points.filter((pt) => pt.highlight);
+    const vp =
+      highlighted.length > 0 && block.points.length >= 8
+        ? computeNumericFrontierViewport({
+            anchors: highlighted,
+            fallbackPoints: block.points,
+          })
+        : null;
     return {
       animation: false,
       grid: { left: 54, right: 24, top: 18, bottom: 44 },
@@ -71,16 +80,19 @@
         name: block.xLabel,
         nameLocation: 'middle',
         nameGap: 28,
+        ...(vp ? { min: vp.xLo, max: vp.xHi, interval: vp.xStep } : {}),
         splitLine: { lineStyle: { color: '#ecefed' } },
       },
       yAxis: {
         type: 'value',
         name: block.yLabel,
+        ...(vp ? { min: vp.yLo, max: vp.yHi, interval: vp.yStep } : {}),
         splitLine: { lineStyle: { color: '#ecefed' } },
       },
       series: [
         {
           type: 'scatter',
+          clip: true,
           data: block.points.map((pt) => ({
             name: pt.label,
             value: [pt.x, pt.y],

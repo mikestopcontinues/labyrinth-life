@@ -1,5 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import { escapeHtml } from '~/lib/domain/html';
+import { computeNumericFrontierViewport } from '~/lib/domain/landscapeMetrics';
 import { ownLookup } from '~/lib/domain/narrow';
 import {
   getPrimaryEvalTier,
@@ -187,19 +188,65 @@ export function computeAllModesSoloPareto(
   };
 }
 
+/**
+ * Collects every populated non-control mode's non-dominated frontier anchors so the all-modes
+ * scatter zooms cleanly onto the frontier edge of every mode present in the legend while
+ * clipping each mode's far-dominated tail.
+ */
+function selectAllModesFrontierAnchors(
+  pareto: AllModesParetoResult,
+): readonly AllModesParetoPoint[] {
+  const nonControls = pareto.points.filter((p) => !p.isControl);
+  if (nonControls.length === 0) return pareto.points;
+
+  const byMode = new Map<string, AllModesParetoPoint[]>();
+  for (const pt of nonControls) {
+    const bucket = byMode.get(pt.archetype);
+    if (bucket) bucket.push(pt);
+    else byMode.set(pt.archetype, [pt]);
+  }
+
+  const anchors: AllModesParetoPoint[] = [];
+  for (const modePts of byMode.values()) {
+    for (const cand of modePts) {
+      const dominatedInMode = modePts.some(
+        (other) =>
+          other.configId !== cand.configId &&
+          other.x >= cand.x &&
+          other.y >= cand.y &&
+          (other.x > cand.x || other.y > cand.y),
+      );
+      if (!dominatedInMode) anchors.push(cand);
+    }
+  }
+  return anchors.length > 0 ? anchors : pareto.frontierLine;
+}
+
 export function buildAllModesSoloParetoOption(
   pareto: AllModesParetoResult,
   selectedConfigId: string,
 ): EChartsCoreOption {
   const pts = pareto.points;
-  const xs = pts.map((p) => p.x);
-  const ys = pts.map((p) => p.y);
-  const xMinRaw = xs.length > 0 ? Math.min(...xs) : 50;
-  const xMaxRaw = xs.length > 0 ? Math.max(...xs) : 90;
-  const xPad = Math.max(2, (xMaxRaw - xMinRaw) * 0.12);
-  const yMinRaw = ys.length > 0 ? Math.min(...ys) : 6.0;
-  const yMaxRaw = ys.length > 0 ? Math.max(...ys) : 7.8;
-  const yPad = Math.max(0.08, (yMaxRaw - yMinRaw) * 0.16);
+  const anchors = selectAllModesFrontierAnchors(pareto);
+  const selectedPt = pts.find((p) => p.configId === selectedConfigId);
+  const viewport = computeNumericFrontierViewport({
+    anchors,
+    fallbackPoints: pts,
+    focusPoints: selectedPt ? [selectedPt] : [],
+    emptyDefault: { xLo: 70, xHi: 92, xStep: 5, yLo: 7.0, yHi: 7.8, yStep: 0.2 },
+    minSpanX: 4.0,
+    minSpanY: 0.12,
+    padLowRatioX: 0.22,
+    padHighRatioX: 0.1,
+    padLowRatioY: 0.22,
+    padHighRatioY: 0.12,
+    minPadLowX: 1.5,
+    minPadHighX: 0.6,
+    minPadLowY: 0.04,
+    minPadHighY: 0.02,
+    xSteps: [1, 2, 5, 10],
+    ySteps: [0.05, 0.1, 0.2, 0.5],
+  });
 
   const toDatum = (p: AllModesParetoPoint) => ({
     value: [p.x, p.y],
@@ -235,6 +282,7 @@ export function buildAllModesSoloParetoOption(
             {
               name: mode.label,
               type: 'scatter',
+              clip: true,
               data: modeNonCtrl.map(toDatum),
               cursor: 'pointer',
               z: 4,
@@ -246,6 +294,7 @@ export function buildAllModesSoloParetoOption(
             {
               name: `${mode.label} (Control)`,
               type: 'scatter',
+              clip: true,
               symbol: 'rect',
               data: modeCtrl.map(toDatum),
               cursor: 'pointer',
@@ -303,8 +352,9 @@ export function buildAllModesSoloParetoOption(
       nameLocation: 'middle',
       nameGap: 25,
       nameTextStyle: { color: '#5a605e', fontSize: 11 },
-      min: Math.floor((xMinRaw - xPad) / 2) * 2,
-      max: Math.ceil((xMaxRaw + xPad) / 2) * 2,
+      min: viewport.xLo,
+      max: viewport.xHi,
+      interval: viewport.xStep,
       axisLine: { lineStyle: { color: '#bec3c1' } },
       splitLine: { lineStyle: { color: '#ecefed' } },
       axisLabel: {
@@ -318,8 +368,9 @@ export function buildAllModesSoloParetoOption(
       name: '1P BGG',
       nameGap: 10,
       nameTextStyle: { color: '#5a605e', fontSize: 10.5, align: 'left' },
-      min: Number((Math.floor((yMinRaw - yPad) / 0.05) * 0.05).toFixed(2)),
-      max: Number((Math.ceil((yMaxRaw + yPad) / 0.05) * 0.05).toFixed(2)),
+      min: viewport.yLo,
+      max: viewport.yHi,
+      interval: viewport.yStep,
       axisLine: { show: false },
       splitLine: { lineStyle: { color: '#ecefed' } },
       axisLabel: {
@@ -335,6 +386,7 @@ export function buildAllModesSoloParetoOption(
             {
               name: 'Cross-Mode Frontier',
               type: 'line',
+              clip: true,
               data: frontierCoords,
               symbol: 'none',
               silent: true,

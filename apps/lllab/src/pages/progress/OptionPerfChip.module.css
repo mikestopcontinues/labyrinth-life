@@ -1,39 +1,39 @@
 .chip {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  align-items: baseline;
+  gap: 3px;
   font-size: var(--text-2xs);
-  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-.isPos {
-  color: var(--delta-pos);
+.delta {
+  font-weight: 600;
 }
 
-.isNeg {
-  color: var(--delta-neg);
+.isHigh .delta {
+  color: var(--ink-primary);
 }
 
-.isNeutral {
-  color: var(--ink-muted);
+.isModerate .delta {
+  color: var(--ink-secondary);
 }
 
-.isUntested {
+.isLow .delta {
   color: var(--ink-muted);
   font-weight: 500;
 }
 
-.bars {
-  display: inline-block;
-  flex-shrink: 0;
-  vertical-align: middle;
+.isUntested .delta {
+  color: var(--ink-muted);
+  font-weight: 400;
 }
 
-.barEmpty {
-  fill: var(--border-default);
+.se {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--ink-muted);
 }
 
 .srOnly {

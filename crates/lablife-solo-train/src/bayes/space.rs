@@ -27,7 +27,7 @@ pub struct BayesAblationSpec {
 }
 
 /// Builds the Wave-6 unified 4-mode [`MultiModeFactorSpace`] directly from the single-source
-/// [`canonical_solo_wave6_space`] definition in `lablife-audience` (`43,200` coherent cells total).
+/// [`canonical_solo_wave6_space`] definition in `lablife-audience` (`42,480` coherent cells total).
 pub fn build_solo_multi_mode_space() -> Result<MultiModeFactorSpace> {
     let canonical = canonical_solo_wave6_space();
     let modes = canonical

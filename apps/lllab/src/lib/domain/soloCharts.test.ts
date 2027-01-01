@@ -213,10 +213,27 @@ describe('soloCharts', () => {
       ],
     };
     const fullOpt = buildSoloParetoChartOption(fullPareto, 'p1');
-    const fullSeries = fullOpt['series'] as Array<{ name: string; data: unknown[] }>;
+    const fullSeries = fullOpt['series'] as Array<{
+      name: string;
+      data: unknown[];
+      clip?: boolean;
+    }>;
     expect(fullSeries.map((s) => s.name)).toEqual(['Frontier', 'Pareto', 'Dominated', 'Control']);
+    expect(fullSeries.every((s) => s.clip === true)).toBe(true);
 
-    const yAxis = fullOpt['yAxis'] as { axisLabel: { formatter: (v: number) => string } };
+    // Per-mode scatter zooms onto the Pareto edge (82..86.2 x 7.91..8.05), clipping far control (71 / 7.22)
+    const xAxis = fullOpt['xAxis'] as { min: number; max: number };
+    const yAxis = fullOpt['yAxis'] as {
+      min: number;
+      max: number;
+      axisLabel: { formatter: (v: number) => string };
+    };
+    expect(xAxis.min).toBeGreaterThan(75);
+    expect(xAxis.min).toBeLessThanOrEqual(82);
+    expect(xAxis.max).toBeGreaterThanOrEqual(86.2);
+    expect(yAxis.min).toBeGreaterThan(7.7);
+    expect(yAxis.min).toBeLessThanOrEqual(7.91);
+    expect(yAxis.max).toBeGreaterThanOrEqual(8.05);
     expect(yAxis.axisLabel.formatter(7.9)).toBe('7.90');
 
     const tooltip = fullOpt['tooltip'] as { formatter: (raw: unknown) => string };

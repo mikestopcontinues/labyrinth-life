@@ -1,6 +1,6 @@
 //! Canonical pure, zero-I/O Labyrinth Life Wave-6.5 4-mode solo factor space schema and UI
 //! metadata, shared as the single source of truth across `lablife-solo-train` and `lablife-labd`
-//! (`43,200` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
+//! (`42,480` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
 
 use super::solo_space_modes::{
     PATRON_TOUR_AXES, PATRON_TOUR_FORBIDDEN, PATRON_TOUR_INTERACTIONS, THE_OTHER_YOU_AXES,
@@ -78,7 +78,7 @@ pub struct SoloWave6ModeDef {
     pub interactions: &'static [SoloWave6PairDef],
 }
 
-/// Complete canonical Wave-6.5 4-mode solo factor space descriptor (`43,200` coherent cells).
+/// Complete canonical Wave-6.5 4-mode solo factor space descriptor (`42,480` coherent cells).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoloWave6SpaceDef {
@@ -119,13 +119,12 @@ const SH_HUNTER_MOTION: [SoloWave6OptionDef; 3] = [
         "Advances 1 card only on turns you score",
     ),
 ];
-const SH_TARGET_POINTS: [SoloWave6OptionDef; 6] = [
+const SH_TARGET_POINTS: [SoloWave6OptionDef; 5] = [
     opt("6", "6 pts", "Ultra-brisk sprint"),
     opt("7", "7 pts", "Quick sprint"),
     opt("8", "8 pts", "Short target"),
     opt("9", "9 pts", "Balanced target"),
-    opt("11", "11 pts", "Demanding target"),
-    opt("12", "12 pts", "Marathon finish"),
+    opt("10", "10 pts", "Demanding target"),
 ];
 const SH_TORCHES: [SoloWave6OptionDef; 3] = [
     opt("2", "2 torches", "Razor-thin margin"),
@@ -225,9 +224,9 @@ const SHADOW_HUNT_AXES: [SoloWave6AxisDef; 8] = [
 ];
 
 const SHADOW_HUNT_INTERACTIONS: [SoloWave6PairDef; 3] = [
-    ("target_points", "12", "deck_size", "24"),
+    ("target_points", "10", "deck_size", "24"),
     ("target_points", "7", "torches", "2"),
-    ("goal_entries_to_bank", "2", "target_points", "12"),
+    ("goal_entries_to_bank", "2", "target_points", "10"),
 ];
 
 // ---- Usurper's Wake / Auditor's Spotlight ----

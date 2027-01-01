@@ -375,8 +375,8 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
     let fp0 = get_solo_fingerprint(&cfg);
     let initial = load_solo_sweep_config_response(&cfg, &cache, Some("bayes-wave6")).await?;
     assert_eq!(initial["configExists"], false);
-    assert_eq!(initial["totalCoherentCells"], 43_200);
-    assert_eq!(initial["activeGridSize"], 43_200);
+    assert_eq!(initial["totalCoherentCells"], 42_480);
+    assert_eq!(initial["activeGridSize"], 42_480);
     assert!(initial["cosmoHost"].is_null());
 
     // Disable 3 modes, keep only patron-tour with forbidden-pair wipeout -> must reject cleanly.
@@ -404,7 +404,7 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
     assert!(
         saved["activeGridSize"]
             .as_u64()
-            .is_some_and(|n| n > 0 && n < 43_200)
+            .is_some_and(|n| n > 0 && n < 42_480)
     );
 
     let fp1 = get_solo_fingerprint(&cfg);

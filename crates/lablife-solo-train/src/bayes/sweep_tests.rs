@@ -26,11 +26,11 @@ fn test_sampler() -> MultiModeSamplerConfig {
 #[test]
 fn single_source_space_matches_audience_wave6_key_and_rejects_controls() {
     let space = build_solo_multi_mode_space().expect("build Wave-6 space");
-    assert_eq!(space.enumerate_coherent_cells().len(), 43_200);
+    assert_eq!(space.enumerate_coherent_cells().len(), 42_480);
     let per_mode: Vec<usize> = (0..4)
         .map(|i| space.enumerate_mode_cells(i).len())
         .collect();
-    assert_eq!(per_mode, vec![4_320, 28_512, 2_688, 7_680]);
+    assert_eq!(per_mode, vec![3_600, 28_512, 2_688, 7_680]);
 
     let mut samples = crowned_v7_anchor_configs();
     samples.extend(wave6_champion_seed_configs());
@@ -141,7 +141,7 @@ async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
         .await
         .expect("batch 1")
         .expect("status 1");
-    assert_eq!(st1.active_grid_size, 43_200);
+    assert_eq!(st1.active_grid_size, 42_480);
     assert_eq!(st1.config_updated_at, None);
     assert_eq!(st1.warning, None);
     assert_eq!(st1.enabled_modes.len(), 4);
@@ -200,11 +200,11 @@ async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
         st2.enabled_modes,
         vec!["shadow-hunt".to_owned(), "the-other-you".to_owned()]
     );
-    // shadow-hunt: 4320 / 5 = 864; the-other-you: 2688 / 7 = 384; total = 1248.
-    assert_eq!(st2.active_grid_size, 1_248);
+    // shadow-hunt: 3600 / 5 = 720; the-other-you: 2688 / 7 = 384; total = 1104.
+    assert_eq!(st2.active_grid_size, 1_104);
     let by_mode: BTreeMap<&str, _> = st2.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
     assert!(by_mode["shadow-hunt"].enabled);
-    assert_eq!(by_mode["shadow-hunt"].active_cells, 864);
+    assert_eq!(by_mode["shadow-hunt"].active_cells, 720);
     assert!(by_mode["the-other-you"].enabled);
     assert_eq!(by_mode["the-other-you"].active_cells, 384);
     assert!(!by_mode["usurpers-wake"].enabled);
@@ -245,7 +245,7 @@ async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
         &std::fs::read_to_string(status_path_for_db(&db_path)).expect("read status"),
     )
     .expect("parse status");
-    assert_eq!(parsed.active_grid_size, 1_248);
+    assert_eq!(parsed.active_grid_size, 1_104);
     assert_eq!(parsed.enabled_modes, st2.enabled_modes);
 }
 
@@ -278,7 +278,7 @@ fn corrupt_sweep_config_retains_last_good_mask_and_sets_warning() {
     state.reload(&space);
     assert!(state.warning.is_none());
     let good_mask = state.active_mask.clone().expect("good mask");
-    assert_eq!(good_mask.active_cell_count(), 864);
+    assert_eq!(good_mask.active_cell_count(), 720);
     assert_eq!(state.sampler, custom_sampler);
 
     // Corrupt JSON retains last known good mask AND sampler and sets warning.
@@ -370,7 +370,7 @@ async fn batch0_anchors_honor_active_sweep_mask() {
         .expect("masked batch0")
         .expect("status");
     assert_eq!(st.enabled_modes, vec!["shadow-hunt".to_owned()]);
-    assert_eq!(st.active_grid_size, 4_320);
+    assert_eq!(st.active_grid_size, 3_600);
     let by_mode: BTreeMap<&str, _> = st.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
     assert!(by_mode["shadow-hunt"].screened >= 2);
     assert_eq!(by_mode["usurpers-wake"].screened, 0);
@@ -455,4 +455,44 @@ fn status_snapshot_backward_compat_deserializes_missing_wave6_fields() {
     assert_eq!(parsed.warning, None);
     assert_eq!(parsed.modes[0].active_cells, 0);
     assert!(parsed.modes[0].enabled);
+}
+
+#[tokio::test]
+async fn invalid_initial_sweep_config_fails_closed_at_startup() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-bad-startup-cfg-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave6.sqlite");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+
+    // Legacy retired target_points=12 in solo-sweep-config.json must fail closed on cold startup
+    // rather than silently falling back to the unmasked full grid.
+    let mut bad = space.default_sweep_config(test_sampler());
+    bad.enabled_modes = vec!["shadow-hunt".to_owned()];
+    bad.modes
+        .get_mut("shadow-hunt")
+        .expect("shadow")
+        .insert("target_points".to_owned(), vec!["12".to_owned()]);
+    std::fs::write(&cfg_path, serde_json::to_string(&bad).expect("json")).expect("write bad cfg");
+
+    let stop = AtomicBool::new(false);
+    let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+    args.threads = 2;
+    args.batches = 1;
+    args.seed_anchors = false;
+    args.sweep_config = Some(cfg_path);
+
+    let err = run_bayes_explore(args, &stop)
+        .await
+        .expect_err("invalid startup sweep config must fail closed");
+    assert!(
+        err.to_string().contains("refusing to start bayes-explore"),
+        "unexpected error: {err:#}"
+    );
+    assert!(
+        !db_path.exists(),
+        "rejected startup must abort before opening/writing SQLite DB"
+    );
 }
