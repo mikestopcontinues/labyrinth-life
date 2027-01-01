@@ -438,6 +438,16 @@ impl MultiModeSurrogate {
         self.uses_high_as_base
     }
 
+    /// Returns the exact set of cells that trained `score_base` (`high_cells` when
+    /// `uses_high_as_base` is true, otherwise `screen_cells`).
+    pub(super) const fn base_fit_cells(&self) -> &HashSet<MultiModeCellId> {
+        if self.uses_high_as_base {
+            &self.high_cells
+        } else {
+            &self.screen_cells
+        }
+    }
+
     /// Predicts discrepancy-corrected High-fidelity `(score, appeal)` posteriors at `cell`.
     pub fn predict_cell(
         &self,
