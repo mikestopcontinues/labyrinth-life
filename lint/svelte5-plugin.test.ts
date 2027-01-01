@@ -52,6 +52,7 @@ function withFixtureDir(
       'declare module "runed" { export class PersistedState<T> { current: T; constructor(key: string, initial: T); } export class IsDocumentVisible { readonly current: boolean; } }',
     ].join('\n'),
   );
+  write('Card.svelte.d.ts', 'declare const Card: Record<string, unknown>;\nexport default Card;\n');
   try {
     run(dir, write, ambientFile);
   } finally {
