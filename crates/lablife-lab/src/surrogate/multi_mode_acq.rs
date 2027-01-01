@@ -592,4 +592,47 @@ mod pareto_fast_tests {
             vec![false, true]
         );
     }
+
+    #[test]
+    fn randomized_signed_zero_skyline_matches_quadratic_reference() {
+        use crate::surrogate::Mulberry32;
+        let special = [
+            -0.0,
+            0.0,
+            1.0,
+            -1.0,
+            2.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for seed in 1..=60u32 {
+            let mut rng = Mulberry32::new(seed.wrapping_mul(0x9e37_79b9));
+            let n = (seed as usize * 7) % 85;
+            let mut pts = Vec::with_capacity(n);
+            for _ in 0..n {
+                let pick_coord = |r: &mut Mulberry32| -> f64 {
+                    let u = r.next_f64();
+                    if u < 0.25 {
+                        special[(r.next_f64() * special.len() as f64) as usize % special.len()]
+                    } else if u < 0.55 {
+                        let q = ((r.next_f64() * 5.0).floor() - 2.0) * 0.5;
+                        if q == 0.0 && r.next_f64() < 0.5 {
+                            -0.0
+                        } else {
+                            q
+                        }
+                    } else {
+                        (r.next_f64() - 0.5) * 20.0
+                    }
+                };
+                pts.push((pick_coord(&mut rng), pick_coord(&mut rng)));
+            }
+            assert_eq!(
+                pareto_front_mask_fast(&pts),
+                pareto_mask(&pts).0,
+                "seed={seed}, n={n}"
+            );
+        }
+    }
 }

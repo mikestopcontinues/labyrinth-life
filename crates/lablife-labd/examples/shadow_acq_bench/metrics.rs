@@ -1,7 +1,10 @@
 //! Shared benchmark metrics, recommended-set Pareto HV evaluation, exact small-sample paired
-//! Student-t confidence intervals, common-horizon AUC, and pooled latency diagnostics.
+//! Student-t confidence intervals (with Cornish-Fisher `df > 30` and incomplete-beta Bonferroni
+//! critical values), common-horizon AUC, and pooled latency diagnostics.
 
 use lablife_lab::surrogate::{SparseRow, compute_hypervolume};
+use std::path::Path;
+use std::process::Command;
 
 /// Exact two-sided Student-t 95% (`alpha = 0.05`, `p = 0.975`) critical values for `df = 1..=30`.
 const T_CRIT_975: [f64; 30] = [
@@ -10,11 +13,131 @@ const T_CRIT_975: [f64; 30] = [
     2.0639, 2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
 ];
 
-/// Paired environment-level summary statistic (`mean ± exact 95% Student-t CI`).
+/// Two-sided Student-t 95% critical value: exact table for `df = 1..=30` and 4-term
+/// Cornish-Fisher expansion for `df > 30` (error `< 1e-5`, converging to `1.9599639845`).
+#[must_use]
+pub fn t_crit_95(df: usize) -> f64 {
+    if df == 0 {
+        return f64::NAN;
+    }
+    if df <= T_CRIT_975.len() {
+        return T_CRIT_975[df - 1];
+    }
+    let z = 1.959_963_984_540_054_f64;
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z5 = z3 * z2;
+    let z7 = z5 * z2;
+    let z9 = z7 * z2;
+    let nu = df as f64;
+    let g1 = (z3 + z) / 4.0;
+    let g2 = (5.0 * z5 + 16.0 * z3 + 3.0 * z) / 96.0;
+    let g3 = (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / 384.0;
+    let g4 = (79.0 * z9 + 776.0 * z7 + 1482.0 * z5 - 1920.0 * z3 - 945.0 * z) / 92_160.0;
+    z + g1 / nu + g2 / (nu * nu) + g3 / (nu * nu * nu) + g4 / (nu * nu * nu * nu)
+}
+
+/// Lanczos log-Gamma approximation (accurate to `< 1e-12` for `x > 0`).
+fn ln_gamma(x: f64) -> f64 {
+    const COEFFS: [f64; 8] = [
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        return std::f64::consts::PI.ln()
+            - (std::f64::consts::PI * x).sin().abs().max(1e-300).ln()
+            - ln_gamma(1.0 - x);
+    }
+    let xm = x - 1.0;
+    let mut a = 0.999_999_999_999_809_9;
+    for (i, &c) in COEFFS.iter().enumerate() {
+        a += c / (xm + (i as f64) + 1.0);
+    }
+    let t = xm + 7.5;
+    0.5 * std::f64::consts::TAU.ln() + (xm + 0.5) * t.ln() - t + a.ln()
+}
+
+/// Regularized incomplete Beta function `I_x(a, b)` via modified Lentz continued fraction.
+fn beta_inc(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    if x > (a + 1.0) / (a + b + 2.0) {
+        return 1.0 - beta_inc(1.0 - x, b, a);
+    }
+    let front =
+        (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp() / a;
+    let tiny = 1e-30;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < tiny {
+        d = tiny;
+    }
+    d = 1.0 / d;
+    let mut f = d;
+    for m in 1..=200 {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        let aa1 = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa1 * d;
+        if d.abs() < tiny {
+            d = tiny;
+        }
+        c = 1.0 + aa1 / c;
+        if c.abs() < tiny {
+            c = tiny;
+        }
+        d = 1.0 / d;
+        f *= c * d;
+
+        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa2 * d;
+        if d.abs() < tiny {
+            d = tiny;
+        }
+        c = 1.0 + aa2 / c;
+        if c.abs() < tiny {
+            c = tiny;
+        }
+        d = 1.0 / d;
+        let del = c * d;
+        f *= del;
+        if (del - 1.0).abs() < 1e-12 {
+            break;
+        }
+    }
+    (front * f).clamp(0.0, 1.0)
+}
+
+/// Exact two-sided Student-t p-value `P(|T_df| >= t_abs)`.
+#[must_use]
+pub fn student_t_two_sided_p(t_abs: f64, df: usize) -> f64 {
+    if df == 0 || !t_abs.is_finite() {
+        return f64::NAN;
+    }
+    let nu = df as f64;
+    let x = nu / (nu + t_abs * t_abs);
+    beta_inc(x, 0.5 * nu, 0.5).clamp(0.0, 1.0)
+}
+
+/// Paired environment-level summary statistic (`mean ± exact 95% Student-t CI`, two-sided `p`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PairedSummary {
     pub mean: f64,
     pub ci95: f64,
+    pub p_two_sided: f64,
 }
 
 impl PairedSummary {
@@ -25,6 +148,7 @@ impl PairedSummary {
             return Self {
                 mean: f64::NAN,
                 ci95: f64::NAN,
+                p_two_sided: f64::NAN,
             };
         }
         let mean = vals.iter().sum::<f64>() / (n as f64);
@@ -32,19 +156,21 @@ impl PairedSummary {
             return Self {
                 mean,
                 ci95: f64::NAN,
+                p_two_sided: f64::NAN,
             };
         }
         let var = vals.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / ((n - 1) as f64);
         let se = (var / (n as f64)).sqrt();
         let df = n - 1;
-        let t_crit = if df <= T_CRIT_975.len() {
-            T_CRIT_975[df - 1]
+        let p_two_sided = if se <= 1e-15 {
+            if mean.abs() <= 1e-15 { 1.0 } else { 0.0 }
         } else {
-            1.960
+            student_t_two_sided_p((mean / se).abs(), df)
         };
         Self {
             mean,
-            ci95: t_crit * se,
+            ci95: t_crit_95(df) * se,
+            p_two_sided,
         }
     }
 }
@@ -112,10 +238,6 @@ pub fn recommended_feasible_hv(
 }
 
 /// Evaluates right-continuous trapezoidal AUC over a **common** cost horizon `[c_start, c_end]`.
-///
-/// Any policy ending early carries forward its terminal recommended HV to `c_end`; any points
-/// past `c_end` are linearly interpolated/clipped at `c_end` so every policy is averaged over the
-/// exact same denominator `c_end - c_start`.
 #[must_use]
 pub fn common_horizon_auc(curve: &[(f64, f64)], c_start: f64, c_end: f64) -> f64 {
     let span = c_end - c_start;
@@ -225,4 +347,68 @@ pub fn fnv1a_step(hash: u64, bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+/// Computes SHA-256 hex digest of a file using system `shasum -a 256` (or `sha256sum`),
+/// returning `"unavailable"` cleanly if neither tool is accessible.
+#[must_use]
+pub fn file_sha256_hex(path: &Path) -> String {
+    let run = |prog: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(prog).args(args).arg(path).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8(out.stdout).ok()?;
+        s.split_whitespace().next().map(str::to_owned)
+    };
+    run("shasum", &["-a", "256"])
+        .or_else(|| run("sha256sum", &[]))
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+/// Formats optional `(jitter_escalations, cholesky_fallbacks, nonfinite_draws)` honestly.
+#[must_use]
+pub fn format_stability(ridge_jit_fb: Option<(usize, usize)>, sample_nf: Option<usize>) -> String {
+    match (ridge_jit_fb, sample_nf) {
+        (None, None) => "n/a".to_owned(),
+        (Some((j, f)), None) => format!("{j}/{f}/n/a"),
+        (Some((j, f)), Some(n)) => format!("{j}/{f}/{n}"),
+        (None, Some(n)) => format!("n/a/n/a/{n}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t_crit_95_matches_table_and_large_df_expansion() {
+        assert!(
+            (student_t_two_sided_p(12.706_204_736_432_095, 1) - 0.05).abs() < 1e-10,
+            "Cauchy df=1 p-value check failed"
+        );
+        for df in 1..=30 {
+            let tc = t_crit_95(df);
+            assert!((tc - T_CRIT_975[df - 1]).abs() < 1e-12);
+            let p = student_t_two_sided_p(tc, df);
+            assert!((p - 0.05).abs() < 1e-4, "df={df}, tc={tc}, p={p}");
+        }
+        let cases = [
+            (31usize, 2.039_51_f64),
+            (40, 2.021_08),
+            (60, 2.000_30),
+            (120, 1.979_93),
+            (1000, 1.962_34),
+        ];
+        let mut prev = t_crit_95(30);
+        for (df, expected) in cases {
+            let got = t_crit_95(df);
+            assert!(got < prev, "t_crit_95 must decrease with df (df={df})");
+            assert!(
+                (got - expected).abs() < 2e-5,
+                "df={df}: got={got:.6}, expected={expected:.6}"
+            );
+            prev = got;
+        }
+    }
 }

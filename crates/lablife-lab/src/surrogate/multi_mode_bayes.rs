@@ -5,10 +5,11 @@
 //! `m = 0..M`) so systematic `Screen -> High` inversions (e.g. `AZ < Club32`) are corrected
 //! automatically once calibration pairs arrive.
 
+use super::multi_mode_delta::{AggregatedCell, CellObsAgg, DeltaPosterior, fit_hierarchical_delta};
 use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
 use super::ridge::{
-    cholesky_invert, fit_weighted_ridge_sparse, pack_csr_matrix, predict_ridge_sparse,
-    quad_form_sparse,
+    CholeskyStats, RidgeOptions, fit_weighted_ridge_sparse_with_options, pack_csr_matrix,
+    predict_ridge_sparse,
 };
 use super::types::{RidgeFit, SparseRow};
 use crate::error::{LabError, LabResult};
@@ -80,77 +81,15 @@ pub struct CellPosterior {
     pub has_high: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct AggregatedCell {
-    w_sum: f64,
-    wy_sum: f64,
-}
-
-impl AggregatedCell {
-    const fn zero() -> Self {
-        Self {
-            w_sum: 0.0,
-            wy_sum: 0.0,
-        }
-    }
-
-    fn push(&mut self, y: f64, se: f64) {
-        let safe_se = se.clamp(1e-3, 1e6);
-        let w = 1.0 / (safe_se * safe_se);
-        self.w_sum += w;
-        self.wy_sum += w * y;
-    }
-
-    fn mean_and_se(self) -> (f64, f64) {
-        (self.wy_sum / self.w_sum, (1.0 / self.w_sum).sqrt())
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CellObsAgg {
-    score: (f64, f64),
-    appeal: (f64, f64),
-}
-
-#[derive(Debug, Clone)]
-struct DeltaPosterior {
-    /// Dimension `1 + mode_count`: `col 0` = shared grand mean `mu_0`,
-    /// `col (1 + m)` = symmetric random effect `u_m` for every mode `m`.
-    fit: Option<RidgeFit>,
-    prior_sd: f64,
-    noise_floor: f64,
-}
-
-impl DeltaPosterior {
-    fn row_for_mode(mode_idx: usize) -> SparseRow {
-        SparseRow {
-            idx: vec![0u16, (1 + mode_idx) as u16],
-            val: vec![1.0, 1.0],
-        }
-    }
-
-    /// Returns epistemic mode-level discrepancy `(mean, sd)` without double-counting `prior_sd^2`
-    /// (`cov_beta` already contains `Var(mu_0 | data) + prior_sd^2` for uncalibrated modes).
-    fn predict_mode(&self, mode_idx: usize) -> (f64, f64) {
-        let Some(fit) = &self.fit else {
-            return (0.0, self.prior_sd);
-        };
-        if mode_idx >= fit.dim.saturating_sub(1)
-            || fit.beta.len() < fit.dim
-            || fit.cov_beta.is_empty()
-        {
-            let mu0 = fit.beta.first().copied().unwrap_or(0.0);
-            let var0 = fit.cov_beta.first().copied().unwrap_or(0.0).max(0.0);
-            return (mu0, (var0 + self.prior_sd * self.prior_sd).max(1e-8).sqrt());
-        }
-        let row = Self::row_for_mode(mode_idx);
-        let mut mean = 0.0;
-        for (&i, &v) in row.idx.iter().zip(row.val.iter()) {
-            mean += v * fit.beta[usize::from(i)];
-        }
-        let qf = quad_form_sparse(&fit.cov_beta, &row, fit.dim);
-        (mean, qf.max(1e-8).sqrt())
-    }
+/// Opt-in residual variance calibration overrides decoupling coefficient L2 regularization
+/// from cell-level residual variance estimation (`tau2`) during surrogate fitting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiModeResidualOptions {
+    pub score_residual_init_sd: Option<f64>,
+    pub score_residual_min_sd: Option<f64>,
+    pub appeal_residual_init_sd: Option<f64>,
+    pub appeal_residual_min_sd: Option<f64>,
 }
 
 /// Fitted multi-fidelity surrogate over a [`MultiModeFactorSpace`].
@@ -166,6 +105,7 @@ pub struct MultiModeSurrogate {
     high_agg: HashMap<MultiModeCellId, CellObsAgg>,
     pair_counts_by_mode: Vec<usize>,
     uses_high_as_base: bool,
+    ridge_stats: CholeskyStats,
 }
 
 fn validate_positive_finite(name: &str, v: f64) -> LabResult<()> {
@@ -185,61 +125,6 @@ fn validate_non_negative_finite_sq(name: &str, v: f64) -> LabResult<()> {
         )));
     }
     Ok(())
-}
-
-fn fit_hierarchical_delta(
-    pairs: &[(usize, f64, f64)],
-    mode_count: usize,
-    prior_sd: f64,
-    noise_floor: f64,
-) -> DeltaPosterior {
-    if pairs.is_empty() || mode_count == 0 {
-        return DeltaPosterior {
-            fit: None,
-            prior_sd,
-            noise_floor,
-        };
-    }
-
-    let d = 1 + mode_count;
-    let floor2 = noise_floor * noise_floor;
-    let tau2 = prior_sd * prior_sd;
-    let mut xtx = vec![0.0f64; d * d];
-    let mut xty = vec![0.0f64; d];
-    for &(m, delta, se_d) in pairs {
-        let w = 1.0 / (se_d * se_d + floor2).max(1e-6);
-        let row = DeltaPosterior::row_for_mode(m);
-        for (&ia, &va) in row.idx.iter().zip(row.val.iter()) {
-            let a = usize::from(ia);
-            xty[a] += w * va * delta;
-            for (&ib, &vb) in row.idx.iter().zip(row.val.iter()) {
-                xtx[a * d + usize::from(ib)] += w * va * vb;
-            }
-        }
-    }
-    xtx[0] += 1e-4;
-    for m in 0..mode_count {
-        let col = 1 + m;
-        xtx[col * d + col] += 1.0 / tau2;
-    }
-    let cov_beta = cholesky_invert(&xtx, d);
-    let mut beta = vec![0.0f64; d];
-    for (a, slot) in beta.iter_mut().enumerate().take(d) {
-        let base = a * d;
-        *slot = (0..d).map(|b| cov_beta[base + b] * xty[b]).sum();
-    }
-
-    DeltaPosterior {
-        fit: Some(RidgeFit {
-            beta,
-            cov_beta,
-            tau2: floor2,
-            dim: d,
-            n_obs: pairs.len(),
-        }),
-        prior_sd,
-        noise_floor,
-    }
 }
 
 fn eb_screen_posterior(
@@ -262,11 +147,27 @@ fn eb_screen_posterior(
 }
 
 /// Fits the Stage A (`Screen`) CSR weighted ridge models plus the Stage A->B hierarchical
-/// residual discrepancy model (`delta = High - Screen`) across all modes simultaneously.
+/// residual discrepancy model (`delta = High - Screen`) using default production variance floors.
 pub fn fit_multi_mode_surrogate(
     space: &MultiModeFactorSpace,
     observations: &[MultiModeObservation],
     cfg: &MultiModeSurrogateConfig,
+) -> LabResult<MultiModeSurrogate> {
+    fit_multi_mode_surrogate_with_options(
+        space,
+        observations,
+        cfg,
+        MultiModeResidualOptions::default(),
+    )
+}
+
+/// Opt-in variant of [`fit_multi_mode_surrogate`] accepting decoupled residual variance bounds
+/// (`tau2`) without altering the default coefficient L2 regularization prior.
+pub fn fit_multi_mode_surrogate_with_options(
+    space: &MultiModeFactorSpace,
+    observations: &[MultiModeObservation],
+    cfg: &MultiModeSurrogateConfig,
+    res_opts: MultiModeResidualOptions,
 ) -> LabResult<MultiModeSurrogate> {
     validate_positive_finite("score_prior_sd", cfg.score_prior_sd)?;
     validate_positive_finite("appeal_prior_sd", cfg.appeal_prior_sd)?;
@@ -274,6 +175,16 @@ pub fn fit_multi_mode_surrogate(
     validate_positive_finite("appeal_delta_prior_sd", cfg.appeal_delta_prior_sd)?;
     validate_non_negative_finite_sq("score_delta_noise_floor", cfg.score_delta_noise_floor)?;
     validate_non_negative_finite_sq("appeal_delta_noise_floor", cfg.appeal_delta_noise_floor)?;
+    for (name, v) in [
+        ("score_residual_init_sd", res_opts.score_residual_init_sd),
+        ("score_residual_min_sd", res_opts.score_residual_min_sd),
+        ("appeal_residual_init_sd", res_opts.appeal_residual_init_sd),
+        ("appeal_residual_min_sd", res_opts.appeal_residual_min_sd),
+    ] {
+        if let Some(sd) = v {
+            validate_positive_finite(name, sd)?;
+        }
+    }
 
     let mut screen_map: HashMap<MultiModeCellId, (AggregatedCell, AggregatedCell)> = HashMap::new();
     let mut high_map: HashMap<MultiModeCellId, (AggregatedCell, AggregatedCell)> = HashMap::new();
@@ -333,10 +244,31 @@ pub fn fit_multi_mode_surrogate(
     }
     let refs: Vec<&SparseRow> = rows.iter().collect();
     let csr = pack_csr_matrix(&refs, space.dim());
-    let score_base =
-        fit_weighted_ridge_sparse(&csr, &sy, &sse, cfg.score_prior_sd, space.main_end());
-    let appeal_base =
-        fit_weighted_ridge_sparse(&csr, &ay, &ase, cfg.appeal_prior_sd, space.main_end());
+    let mut ridge_stats = CholeskyStats::default();
+    let score_base = fit_weighted_ridge_sparse_with_options(
+        &csr,
+        &sy,
+        &sse,
+        RidgeOptions {
+            coef_prior_sd: cfg.score_prior_sd,
+            residual_init_sd: res_opts.score_residual_init_sd,
+            residual_min_sd: res_opts.score_residual_min_sd,
+        },
+        space.main_end(),
+        &mut ridge_stats,
+    );
+    let appeal_base = fit_weighted_ridge_sparse_with_options(
+        &csr,
+        &ay,
+        &ase,
+        RidgeOptions {
+            coef_prior_sd: cfg.appeal_prior_sd,
+            residual_init_sd: res_opts.appeal_residual_init_sd,
+            residual_min_sd: res_opts.appeal_residual_min_sd,
+        },
+        space.main_end(),
+        &mut ridge_stats,
+    );
 
     let mut screen_agg = HashMap::with_capacity(screen_map.len());
     for (&cell, &(ss, sa)) in &screen_map {
@@ -387,12 +319,14 @@ pub fn fit_multi_mode_surrogate(
                 space.mode_count(),
                 cfg.score_delta_prior_sd,
                 cfg.score_delta_noise_floor,
+                &mut ridge_stats,
             ),
             fit_hierarchical_delta(
                 &appeal_pairs,
                 space.mode_count(),
                 cfg.appeal_delta_prior_sd,
                 cfg.appeal_delta_noise_floor,
+                &mut ridge_stats,
             ),
         )
     };
@@ -408,10 +342,16 @@ pub fn fit_multi_mode_surrogate(
         high_agg,
         pair_counts_by_mode,
         uses_high_as_base,
+        ridge_stats,
     })
 }
 
 impl MultiModeSurrogate {
+    /// Returns Cholesky jitter escalation and diagonal-fallback counts recorded during fitting.
+    #[must_use]
+    pub const fn ridge_cholesky_stats(&self) -> CholeskyStats {
+        self.ridge_stats
+    }
     /// Returns how many `(Screen, High)` calibration pairs exist for `mode_idx`.
     #[must_use]
     pub fn pair_count(&self, mode_idx: usize) -> usize {

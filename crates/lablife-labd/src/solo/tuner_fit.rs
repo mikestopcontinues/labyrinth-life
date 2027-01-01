@@ -145,7 +145,7 @@ pub fn try_canonical_wave6_multi_mode_space() -> LabdResult<&'static MultiModeFa
         .map_err(|msg| LabdError::Internal(anyhow::anyhow!("invalid Wave-6 space: {msg}")))
 }
 
-pub(super) fn encode_mode_levels(
+pub fn encode_mode_levels(
     space: &MultiModeFactorSpace,
     mode_id: &str,
     levels: &BTreeMap<String, String>,

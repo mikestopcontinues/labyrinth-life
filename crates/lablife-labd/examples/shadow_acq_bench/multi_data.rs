@@ -1,16 +1,18 @@
-//! Multi benchmark datasets, canonical read-transaction SQLite feature loader, nested block
-//! environment generator, and exact incremental-precision hierarchical Multi [`PosteriorAdapter`].
+//! Multi benchmark datasets, canonical read-transaction SQLite feature loader with reduced-vector
+//! deduplication, player-count cost model matching `bayes_explorer`, nested block environment
+//! generator, and exact incremental-precision hierarchical Multi [`PosteriorAdapter`].
 
 use crate::metrics::{fnv1a_step, keyed_normal};
 use anyhow::{Result, ensure};
 use lablife_lab::surrogate::{
-    AcqDiagnostics, AcqDistribution, AcqSelector, JointActionDraw, Mulberry32, PosteriorAdapter,
-    RidgeFit, SparseRow, StreamRng, cholesky_lower_with_diagnostics, sherman_morrison_update,
+    AcqDiagnostics, AcqDistribution, AcqSelector, JointActionDraw, Mulberry32, PRIMARY_PLAYERS,
+    PosteriorAdapter, RidgeFit, SparseRow, StreamRng, cholesky_lower_with_diagnostics,
+    sherman_morrison_update,
 };
 use lablife_store::mp::SweepSqliteReader;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 pub const MP_REF_AI: f64 = 72.0;
@@ -20,6 +22,21 @@ pub const DEPTH_LADDER: [usize; 5] = [3, 12, 24, 48, 96];
 pub const BASE_NOISE_AI: f64 = 16.0;
 pub const BASE_NOISE_BGG: f64 = 0.22;
 pub const BASE_NOISE_GATE: f64 = 1.10;
+/// Exact production player-count cost divisor (`crates/lablife-train/src/bayes_explorer/types.rs:17`).
+pub const PRODUCTION_COST_FACTOR: [f64; 7] = [1.0, 1.0, 1.45, 1.0, 1.0, 1.05, 1.15];
+
+/// Canonical feature-vector signature for strict reduced-space deduplication (L4).
+#[must_use]
+pub fn feature_signature(row: &SparseRow) -> Vec<(u16, u64)> {
+    let mut pairs: Vec<(u16, u64)> = row
+        .idx
+        .iter()
+        .zip(&row.val)
+        .map(|(&c, &v)| (c, (v + 0.0).to_bits()))
+        .collect();
+    pairs.sort_unstable();
+    pairs
+}
 
 /// Exact incremental precision gain `w(n1) - w(n0)` when advancing an arm from `n0` to `n1`
 /// observations under hierarchical random-effect variance `tau2` and per-game noise `sigma2`.
@@ -38,8 +55,20 @@ pub fn incremental_precision(n0: usize, n1: usize, tau2: f64, sigma2: f64) -> f6
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct UnifiedMultiSpec {
+    pub dist: AcqDistribution,
+    pub kappa: f64,
+    pub selector: AcqSelector,
+    pub include_res: bool,
+    pub enable_kb: bool,
+    /// Fraction of `batch_cost_budget` reserved for exact-Δw D-optimal coverage fill.
+    pub dopt_floor_share: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum MultiPolicy {
-    SimplifiedProxyExpRaceDOpt,
+    ProdFaithfulExact,
+    SimplifiedProxyV3,
     UniformRandom,
     PureDOpt,
     GaussTsKb075Ep,
@@ -48,14 +77,22 @@ pub enum MultiPolicy {
     GaussTttsKb075Ep,
     GaussTttsKb100Res,
     StudentT5TttsKb075Ep,
-    StudentT5TttsKb100Ep,
     StudentT5TttsKb100Res,
-    StudentT5TttsKb115Res,
+    // KB-off ablations isolating sequential Kriging Believer on Multi.
+    GaussTsNoKb075Ep,
+    GaussTttsNoKb100Res,
+    StudentT5TttsNoKb100Res,
+    // Coverage/D-opt hybrid floor arms testing HV vs holdout RMSE trade-off.
+    GaussTttsKb100ResDopt20,
+    GaussTttsKb100ResDopt35,
+    StudentT5TttsKb100ResDopt20,
+    StudentT5TttsKb100ResDopt35,
 }
 
 impl MultiPolicy {
-    pub const ALL: [Self; 12] = [
-        Self::SimplifiedProxyExpRaceDOpt,
+    pub const ALL: [Self; 18] = [
+        Self::ProdFaithfulExact,
+        Self::SimplifiedProxyV3,
         Self::UniformRandom,
         Self::PureDOpt,
         Self::GaussTsKb075Ep,
@@ -64,64 +101,75 @@ impl MultiPolicy {
         Self::GaussTttsKb075Ep,
         Self::GaussTttsKb100Res,
         Self::StudentT5TttsKb075Ep,
-        Self::StudentT5TttsKb100Ep,
         Self::StudentT5TttsKb100Res,
-        Self::StudentT5TttsKb115Res,
+        Self::GaussTsNoKb075Ep,
+        Self::GaussTttsNoKb100Res,
+        Self::StudentT5TttsNoKb100Res,
+        Self::GaussTttsKb100ResDopt20,
+        Self::GaussTttsKb100ResDopt35,
+        Self::StudentT5TttsKb100ResDopt20,
+        Self::StudentT5TttsKb100ResDopt35,
     ];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::SimplifiedProxyExpRaceDOpt => "Simplified Multi Proxy (exp-race+D-opt)",
+            Self::ProdFaithfulExact => "Prod-Faithful Multi (exact, α=0.75)",
+            Self::SimplifiedProxyV3 => "Simplified Multi Proxy (v3 ref)",
             Self::UniformRandom => "Uniform Eligible Random",
             Self::PureDOpt => "Pure Cost-Aware D-Optimal (exact Δw)",
-            Self::GaussTsKb075Ep => "Gaussian TS + KB (κ=0.75, ep)",
-            Self::GaussTsKb100Res => "Gaussian TS + KB (κ=1.00, +res)",
-            Self::StudentT5TsKb075Ep => "Student-t5 TS + KB (κ=0.75, ep)",
-            Self::GaussTttsKb075Ep => "Gaussian TTTS + KB (κ=0.75, ep)",
-            Self::GaussTttsKb100Res => "Gaussian TTTS + KB (κ=1.00, +res)",
-            Self::StudentT5TttsKb075Ep => "Student-t5 TTTS + KB (κ=0.75, ep)",
-            Self::StudentT5TttsKb100Ep => "Student-t5 TTTS + KB (κ=1.00, ep)",
-            Self::StudentT5TttsKb100Res => "Student-t5 TTTS + KB (κ=1.00, +res)",
-            Self::StudentT5TttsKb115Res => "Student-t5 TTTS + KB (κ=1.15, +res)",
+            Self::GaussTsKb075Ep => "Gaussian TS+KB (κ=0.75, ep)",
+            Self::GaussTsKb100Res => "Gaussian TS+KB (κ=1.00, +res)",
+            Self::StudentT5TsKb075Ep => "Student-t5 TS+KB (κ=0.75, ep)",
+            Self::GaussTttsKb075Ep => "Gaussian TTTS+KB (κ=0.75, ep)",
+            Self::GaussTttsKb100Res => "Gaussian TTTS+KB (κ=1.00, +res)",
+            Self::StudentT5TttsKb075Ep => "Student-t5 TTTS+KB (κ=0.75, ep)",
+            Self::StudentT5TttsKb100Res => "Student-t5 TTTS+KB (κ=1.00, +res)",
+            Self::GaussTsNoKb075Ep => "Gaussian TS, KB-off (κ=0.75, ep)",
+            Self::GaussTttsNoKb100Res => "Gaussian TTTS, KB-off (κ=1.00, +res)",
+            Self::StudentT5TttsNoKb100Res => "Student-t5 TTTS, KB-off (κ=1.00, +res)",
+            Self::GaussTttsKb100ResDopt20 => "Gaussian TTTS+KB (1.00,+res) +20% D-opt",
+            Self::GaussTttsKb100ResDopt35 => "Gaussian TTTS+KB (1.00,+res) +35% D-opt",
+            Self::StudentT5TttsKb100ResDopt20 => "Student-t5 TTTS+KB (1.00,+res) +20% D-opt",
+            Self::StudentT5TttsKb100ResDopt35 => "Student-t5 TTTS+KB (1.00,+res) +35% D-opt",
         }
     }
 
-    pub const fn unified_params(self) -> Option<(AcqDistribution, f64, AcqSelector, bool)> {
+    pub fn unified_spec(self) -> Option<UnifiedMultiSpec> {
+        let g = AcqDistribution::Gaussian;
+        let t5 = AcqDistribution::StudentT { df_nu: 5.0 };
+        let ts = AcqSelector::Thompson;
         let ttts = AcqSelector::TruncatedTopTwo {
             beta: 0.5,
             max_retries: 8,
         };
+        let mk =
+            |dist, kappa, selector, include_res, enable_kb, dopt_floor_share| UnifiedMultiSpec {
+                dist,
+                kappa,
+                selector,
+                include_res,
+                enable_kb,
+                dopt_floor_share,
+            };
         match self {
-            Self::GaussTsKb075Ep => Some((
-                AcqDistribution::Gaussian,
-                0.75,
-                AcqSelector::Thompson,
-                false,
-            )),
-            Self::GaussTsKb100Res => {
-                Some((AcqDistribution::Gaussian, 1.00, AcqSelector::Thompson, true))
-            }
-            Self::StudentT5TsKb075Ep => Some((
-                AcqDistribution::StudentT { df_nu: 5.0 },
-                0.75,
-                AcqSelector::Thompson,
-                false,
-            )),
-            Self::GaussTttsKb075Ep => Some((AcqDistribution::Gaussian, 0.75, ttts, false)),
-            Self::GaussTttsKb100Res => Some((AcqDistribution::Gaussian, 1.00, ttts, true)),
-            Self::StudentT5TttsKb075Ep => {
-                Some((AcqDistribution::StudentT { df_nu: 5.0 }, 0.75, ttts, false))
-            }
-            Self::StudentT5TttsKb100Ep => {
-                Some((AcqDistribution::StudentT { df_nu: 5.0 }, 1.00, ttts, false))
-            }
-            Self::StudentT5TttsKb100Res => {
-                Some((AcqDistribution::StudentT { df_nu: 5.0 }, 1.00, ttts, true))
-            }
-            Self::StudentT5TttsKb115Res => {
-                Some((AcqDistribution::StudentT { df_nu: 5.0 }, 1.15, ttts, true))
-            }
-            Self::SimplifiedProxyExpRaceDOpt | Self::UniformRandom | Self::PureDOpt => None,
+            Self::GaussTsKb075Ep => Some(mk(g, 0.75, ts, false, true, 0.0)),
+            Self::GaussTsKb100Res => Some(mk(g, 1.00, ts, true, true, 0.0)),
+            Self::StudentT5TsKb075Ep => Some(mk(t5, 0.75, ts, false, true, 0.0)),
+            Self::GaussTttsKb075Ep => Some(mk(g, 0.75, ttts, false, true, 0.0)),
+            Self::GaussTttsKb100Res => Some(mk(g, 1.00, ttts, true, true, 0.0)),
+            Self::StudentT5TttsKb075Ep => Some(mk(t5, 0.75, ttts, false, true, 0.0)),
+            Self::StudentT5TttsKb100Res => Some(mk(t5, 1.00, ttts, true, true, 0.0)),
+            Self::GaussTsNoKb075Ep => Some(mk(g, 0.75, ts, false, false, 0.0)),
+            Self::GaussTttsNoKb100Res => Some(mk(g, 1.00, ttts, true, false, 0.0)),
+            Self::StudentT5TttsNoKb100Res => Some(mk(t5, 1.00, ttts, true, false, 0.0)),
+            Self::GaussTttsKb100ResDopt20 => Some(mk(g, 1.00, ttts, true, true, 0.20)),
+            Self::GaussTttsKb100ResDopt35 => Some(mk(g, 1.00, ttts, true, true, 0.35)),
+            Self::StudentT5TttsKb100ResDopt20 => Some(mk(t5, 1.00, ttts, true, true, 0.20)),
+            Self::StudentT5TttsKb100ResDopt35 => Some(mk(t5, 1.00, ttts, true, true, 0.35)),
+            Self::ProdFaithfulExact
+            | Self::SimplifiedProxyV3
+            | Self::UniformRandom
+            | Self::PureDOpt => None,
         }
     }
 }
@@ -129,6 +177,7 @@ impl MultiPolicy {
 #[derive(Debug, Clone)]
 pub struct MultiArmSpec {
     pub board_group: usize,
+    pub players: usize,
     pub row: SparseRow,
     pub cost_mult: f64,
     pub true_ai: f64,
@@ -154,8 +203,7 @@ impl ArmState {
         if self.depth_stage >= DEPTH_LADDER.len() {
             return None;
         }
-        let target = DEPTH_LADDER[self.depth_stage];
-        Some(target.saturating_sub(self.n_games))
+        Some(DEPTH_LADDER[self.depth_stage].saturating_sub(self.n_games))
     }
 
     pub fn observe_next(&mut self, arm: &MultiArmSpec) -> f64 {
@@ -335,12 +383,11 @@ impl PosteriorAdapter for MultiShadowAdapter<'_> {
             } else {
                 (mean_a, mean_b, mean_g)
             };
-            let p_feas = 1.0 / (1.0 + (-gate_v * 2.0).exp());
             *slot = JointActionDraw {
                 obj0: ai_v,
                 obj1: bgg_v,
                 feasible: gate_v >= 0.0,
-                feasibility_prob: p_feas,
+                feasibility_prob: 1.0 / (1.0 + (-gate_v * 2.0).exp()),
             };
         }
     }
@@ -352,7 +399,6 @@ impl PosteriorAdapter for MultiShadowAdapter<'_> {
         let Some(dn) = self.states[action_idx].next_delta_games() else {
             return;
         };
-        // H5: exact repeat-measurement precision increment `dw = w(n0 + dn) - w(n0)`.
         let n0 = self.states[action_idx].n_games + self.fantasy_extra_n[action_idx];
         let n1 = n0 + dn;
         self.fantasy_extra_n[action_idx] += dn;
@@ -384,9 +430,28 @@ impl PosteriorAdapter for MultiShadowAdapter<'_> {
 pub struct RealFeaturePool {
     pub dim: usize,
     pub main_end: usize,
+    pub raw_rows: usize,
+    pub unique_rows: usize,
     pub boards: Vec<usize>,
     pub rows: Vec<SparseRow>,
     pub fingerprint: u64,
+}
+
+fn extract_axes(r: &lablife_store::mp::MpAxisScoreRow) -> [&str; 12] {
+    [
+        &r.board,
+        &r.hazard_move,
+        &r.fresh_hex,
+        &r.goal_swap,
+        &r.sanctuary_slot,
+        &r.sanctuary_mode,
+        &r.luck,
+        &r.philosophy_mode,
+        &r.command,
+        &r.stealth_mode,
+        &r.charm_mode,
+        &r.greed_reinvention,
+    ]
 }
 
 pub async fn load_probability_sampled_mp_features(db_path: &Path) -> Result<RealFeaturePool> {
@@ -398,53 +463,27 @@ pub async fn load_probability_sampled_mp_features(db_path: &Path) -> Result<Real
     let mut rows = SweepSqliteReader::read_measured_axis_scores(&mut tx).await?;
     tx.commit().await?;
     conn.close().await?;
-    ensure!(!rows.is_empty(), "empty mp-sweep axis rows");
+    let raw_rows = rows.len();
+    ensure!(raw_rows > 0, "empty mp-sweep axis rows");
 
-    // M9: sort canonically independent of SQLite scan order before vocabulary/sampling.
-    let row_key = |r: &lablife_store::mp::MpAxisScoreRow| -> String {
-        format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            r.board,
-            r.hazard_move,
-            r.fresh_hex,
-            r.goal_swap,
-            r.sanctuary_slot,
-            r.sanctuary_mode,
-            r.luck,
-            r.philosophy_mode,
-            r.command,
-            r.stealth_mode,
-            r.charm_mode,
-            r.greed_reinvention
-        )
-    };
-    rows.sort_by_key(|a| row_key(a));
+    let row_key = |r: &lablife_store::mp::MpAxisScoreRow| extract_axes(r).join("|");
+    rows.sort_by_key(row_key);
+    // L4: deduplicate canonically on the reduced 12-axis vector before sampling so holdout
+    // arms NEVER share exact features with active arms.
+    let mut seen_keys = HashSet::with_capacity(rows.len());
+    rows.retain(|r| seen_keys.insert(row_key(r)));
+    let unique_rows = rows.len();
+
     let mut fp = 0xcbf2_9ce4_8422_2325u64;
     for r in &rows {
         fp = fnv1a_step(fp, row_key(r).as_bytes());
     }
 
     let mut vocab: BTreeMap<(usize, String), usize> = BTreeMap::new();
-    let extract_axes = |r: &lablife_store::mp::MpAxisScoreRow| -> [String; 12] {
-        [
-            r.board.clone(),
-            r.hazard_move.clone(),
-            r.fresh_hex.clone(),
-            r.goal_swap.clone(),
-            r.sanctuary_slot.clone(),
-            r.sanctuary_mode.clone(),
-            r.luck.clone(),
-            r.philosophy_mode.clone(),
-            r.command.clone(),
-            r.stealth_mode.clone(),
-            r.charm_mode.clone(),
-            r.greed_reinvention.clone(),
-        ]
-    };
     for r in &rows {
         for (ax_i, val) in extract_axes(r).into_iter().enumerate() {
             let next_id = vocab.len() + 1;
-            vocab.entry((ax_i, val)).or_insert(next_id);
+            vocab.entry((ax_i, val.to_owned())).or_insert(next_id);
         }
     }
     let main_end = 1 + vocab.len();
@@ -482,7 +521,7 @@ pub async fn load_probability_sampled_mp_features(db_path: &Path) -> Result<Real
         let mut val = vec![1.0f64];
         let axes = extract_axes(r);
         for (ax_i, v) in axes.iter().enumerate() {
-            if let Some(&col) = vocab.get(&(ax_i, v.clone())) {
+            if let Some(&col) = vocab.get(&(ax_i, (*v).to_owned())) {
                 idx.push(col as u16);
                 val.push(1.0);
             }
@@ -506,6 +545,8 @@ pub async fn load_probability_sampled_mp_features(db_path: &Path) -> Result<Real
     Ok(RealFeaturePool {
         dim,
         main_end,
+        raw_rows,
+        unique_rows,
         boards: out_boards,
         rows: out_rows,
         fingerprint: fp,
@@ -547,10 +588,11 @@ pub fn build_multi_env(pool: &RealFeaturePool, env_id: u64, rho: f64) -> MultiEn
         b_gate[j] = 0.45 * zg;
     }
 
-    let costs = [0.85, 0.95, 1.00, 1.15];
     let mut all_arms = Vec::with_capacity(n_total);
     for (local_i, &src_i) in perm.iter().take(n_total).enumerate() {
         let row = pool.rows[src_i].clone();
+        let players = PRIMARY_PLAYERS[local_i % PRIMARY_PLAYERS.len()];
+        let cost_mult = PRODUCTION_COST_FACTOR[players];
         let mut t_ai = 0.0;
         let mut t_bgg = 0.0;
         let mut t_gate = 0.0;
@@ -560,7 +602,6 @@ pub fn build_multi_env(pool: &RealFeaturePool, env_id: u64, rho: f64) -> MultiEn
             t_bgg += w * b_bgg[ci];
             t_gate += w * b_gate[ci];
         }
-        // Correlated latent arm residual matching generative objective correlation rho (M10).
         let ra_res = keyed_normal(env_id, local_i as u64, 11, 1);
         let rb_res = rho * ra_res + s_rho * keyed_normal(env_id, local_i as u64, 11, 2);
         let rg_res = 0.45 * ra_res + 0.893 * keyed_normal(env_id, local_i as u64, 11, 3);
@@ -585,8 +626,9 @@ pub fn build_multi_env(pool: &RealFeaturePool, env_id: u64, rho: f64) -> MultiEn
         }
         all_arms.push(MultiArmSpec {
             board_group: pool.boards[src_i],
+            players,
             row,
-            cost_mult: costs[local_i % costs.len()],
+            cost_mult,
             true_ai: t_ai,
             true_bgg: t_bgg,
             true_gate: t_gate,

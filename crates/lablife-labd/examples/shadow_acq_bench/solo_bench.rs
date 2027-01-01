@@ -1,24 +1,25 @@
-//! Solo exploratory shadow benchmark runner & reporting:
+//! Solo exploratory shadow benchmark runner:
 //! - Suite 1: Conditional Observed-Outcome Replay on Historical Complete Pairs (`solo-bayes-wave65.sqlite`).
 //! - Suite 2: Multi-Environment Semi-Synthetic Solo Benchmark across 3 regimes with fixed disjoint holdouts.
 
 use crate::metrics::{
-    PairedSummary, batch_feature_redundancy, common_horizon_auc, hv_2d, pooled_latency_p50_p95,
-    recommended_feasible_hv,
+    batch_feature_redundancy, common_horizon_auc, hv_2d, recommended_feasible_hv,
 };
 use crate::solo_controls::{select_dopt_stage_a, select_dopt_stage_b, select_random_cells};
 use crate::solo_data::{
-    SemiSyntheticRegime, SoloEnv, SoloPolicy, build_compact_4mode_space, build_wave6_space,
+    SemiSyntheticRegime, SoloEnv, SoloPolicy, build_compact_4mode_space,
     load_complete_pairs_from_sqlite, synthesize_solo_env,
 };
+use crate::solo_report::{SoloRunMetrics, print_solo_table};
 use anyhow::{Context, Result, ensure};
 use lablife_lab::surrogate::{
     AcqDiagnostics, EvalFidelity, Mulberry32, MultiModeActiveMask, MultiModeBatchConfig,
     MultiModeCellId, MultiModeFactorSpace, MultiModeObservation, MultiModeSurrogateConfig,
-    SOLO_FROZEN_OBJECTIVE_SCALES, SparseRow, fit_multi_mode_surrogate,
+    SOLO_FROZEN_OBJECTIVE_SCALES, SparseRow, fit_multi_mode_surrogate_with_options,
     select_multi_mode_batch_masked, select_multi_mode_batch_masked_with_kb,
     select_solo_promote_unified, select_solo_screen_unified,
 };
+use lablife_labd::solo::tuner_fit::try_canonical_wave6_multi_mode_space;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -29,23 +30,8 @@ const SOLO_REF_APPEAL: f64 = 7.15;
 const SCREEN_COST: f64 = 1.0;
 const PROMOTE_COST: f64 = 3.0;
 const REC_K: usize = 6;
-/// Production Solo defaults (`crates/lablife-solo-train/src/bayes/mod.rs`).
 const LIVE_UCB_BETA: f64 = 1.0;
 const LIVE_MIN_PAIRS_PER_MODE: usize = 3;
-
-#[derive(Debug, Clone)]
-struct SoloRunMetrics {
-    auc_rec_hv: f64,
-    final_rec_hv: f64,
-    final_disc_hv: f64,
-    holdout_rmse: f64,
-    redundancy: f64,
-    realized_cost: f64,
-    batch_latencies_ms: Vec<f64>,
-    jitter_escalations: usize,
-    cholesky_fallbacks: usize,
-    nonfinite_draws: usize,
-}
 
 #[allow(clippy::too_many_arguments)]
 fn pick_solo_screen(
@@ -58,8 +44,28 @@ fn pick_solo_screen(
     batch_seed: u64,
     diag_acc: &mut AcqDiagnostics,
 ) -> Result<Vec<MultiModeCellId>> {
+    if let Some((dist, kappa, _)) = policy.unified_params() {
+        let (cells, d) = select_solo_screen_unified(
+            space,
+            surr_a,
+            Some(active_mask),
+            screen_budget,
+            1,
+            dist,
+            kappa,
+            true,
+            batch_seed,
+        )?;
+        diag_acc.jitter_escalations += d.jitter_escalations;
+        diag_acc.cholesky_fallbacks += d.cholesky_fallbacks;
+        diag_acc.nonfinite_draws += d.nonfinite_draws;
+        return Ok(cells);
+    }
     match policy {
-        SoloPolicy::CurrentGreedy | SoloPolicy::CurrentPlusKbPure => {
+        SoloPolicy::CurrentGreedy
+        | SoloPolicy::CurrentPlusKbPure
+        | SoloPolicy::CurrentGreedyCal
+        | SoloPolicy::CurrentPlusKbCal => {
             let bcfg = MultiModeBatchConfig {
                 screen_budget,
                 promote_budget: 0,
@@ -69,7 +75,10 @@ fn pick_solo_screen(
                 ucb_beta: LIVE_UCB_BETA,
                 seed: batch_seed,
             };
-            let enable_kb = matches!(policy, SoloPolicy::CurrentPlusKbPure);
+            let enable_kb = matches!(
+                policy,
+                SoloPolicy::CurrentPlusKbPure | SoloPolicy::CurrentPlusKbCal
+            );
             let sel = if enable_kb {
                 select_multi_mode_batch_masked_with_kb(
                     space,
@@ -91,32 +100,28 @@ fn pick_solo_screen(
             batch_seed,
         )),
         SoloPolicy::PureDOpt => select_dopt_stage_a(space, surr_a, elig_a, screen_budget, 1),
-        SoloPolicy::GaussTsKb050Ep
+        SoloPolicy::GaussTsKb010Ep
+        | SoloPolicy::GaussTsKb020Ep
+        | SoloPolicy::GaussTsKb035Ep
+        | SoloPolicy::GaussTsKb050Ep
         | SoloPolicy::GaussTsKb075Ep
         | SoloPolicy::GaussTsKb100Ep
-        | SoloPolicy::GaussTsKb100Res
+        | SoloPolicy::StudentT5Kb010Ep
+        | SoloPolicy::StudentT5Kb020Ep
+        | SoloPolicy::StudentT5Kb035Ep
         | SoloPolicy::StudentT5Kb050Ep
         | SoloPolicy::StudentT5Kb075Ep
         | SoloPolicy::StudentT5Kb100Ep
-        | SoloPolicy::StudentT5Kb100Res => {
-            let (dist, kappa, _) = policy
-                .unified_params()
-                .context("unified params for Solo screen")?;
-            let (cells, d) = select_solo_screen_unified(
-                space,
-                surr_a,
-                Some(active_mask),
-                screen_budget,
-                1,
-                dist,
-                kappa,
-                true,
-                batch_seed,
-            )?;
-            diag_acc.jitter_escalations += d.jitter_escalations;
-            diag_acc.cholesky_fallbacks += d.cholesky_fallbacks;
-            diag_acc.nonfinite_draws += d.nonfinite_draws;
-            Ok(cells)
+        | SoloPolicy::GaussTsKb020Cal
+        | SoloPolicy::GaussTsKb035Cal
+        | SoloPolicy::GaussTsKb050Cal
+        | SoloPolicy::GaussTsKb075Cal
+        | SoloPolicy::GaussTsKb100Cal
+        | SoloPolicy::StudentT5Kb035Cal
+        | SoloPolicy::StudentT5Kb050Cal
+        | SoloPolicy::StudentT5Kb075Cal
+        | SoloPolicy::StudentT5Kb100Cal => {
+            anyhow::bail!("unhandled unified Solo screen policy {policy:?}")
         }
     }
 }
@@ -133,8 +138,29 @@ fn pick_solo_promote(
     promo_seed: u64,
     diag_acc: &mut AcqDiagnostics,
 ) -> Result<Vec<MultiModeCellId>> {
+    if let Some((dist, kappa, res)) = policy.unified_params() {
+        let (cells, d) = select_solo_promote_unified(
+            space,
+            surr_b,
+            Some(active_mask),
+            promote_budget,
+            LIVE_MIN_PAIRS_PER_MODE,
+            dist,
+            kappa,
+            true,
+            res,
+            promo_seed,
+        )?;
+        diag_acc.jitter_escalations += d.jitter_escalations;
+        diag_acc.cholesky_fallbacks += d.cholesky_fallbacks;
+        diag_acc.nonfinite_draws += d.nonfinite_draws;
+        return Ok(cells);
+    }
     match policy {
-        SoloPolicy::CurrentGreedy | SoloPolicy::CurrentPlusKbPure => {
+        SoloPolicy::CurrentGreedy
+        | SoloPolicy::CurrentPlusKbPure
+        | SoloPolicy::CurrentGreedyCal
+        | SoloPolicy::CurrentPlusKbCal => {
             let bcfg = MultiModeBatchConfig {
                 screen_budget: 0,
                 promote_budget,
@@ -144,7 +170,10 @@ fn pick_solo_promote(
                 ucb_beta: LIVE_UCB_BETA,
                 seed: promo_seed,
             };
-            let enable_kb = matches!(policy, SoloPolicy::CurrentPlusKbPure);
+            let enable_kb = matches!(
+                policy,
+                SoloPolicy::CurrentPlusKbPure | SoloPolicy::CurrentPlusKbCal
+            );
             let sel = if enable_kb {
                 select_multi_mode_batch_masked_with_kb(
                     space,
@@ -173,33 +202,28 @@ fn pick_solo_promote(
             LIVE_MIN_PAIRS_PER_MODE,
             pair_counts,
         )),
-        SoloPolicy::GaussTsKb050Ep
+        SoloPolicy::GaussTsKb010Ep
+        | SoloPolicy::GaussTsKb020Ep
+        | SoloPolicy::GaussTsKb035Ep
+        | SoloPolicy::GaussTsKb050Ep
         | SoloPolicy::GaussTsKb075Ep
         | SoloPolicy::GaussTsKb100Ep
-        | SoloPolicy::GaussTsKb100Res
+        | SoloPolicy::StudentT5Kb010Ep
+        | SoloPolicy::StudentT5Kb020Ep
+        | SoloPolicy::StudentT5Kb035Ep
         | SoloPolicy::StudentT5Kb050Ep
         | SoloPolicy::StudentT5Kb075Ep
         | SoloPolicy::StudentT5Kb100Ep
-        | SoloPolicy::StudentT5Kb100Res => {
-            let (dist, kappa, res) = policy
-                .unified_params()
-                .context("unified params for Solo promote")?;
-            let (cells, d) = select_solo_promote_unified(
-                space,
-                surr_b,
-                Some(active_mask),
-                promote_budget,
-                LIVE_MIN_PAIRS_PER_MODE,
-                dist,
-                kappa,
-                true,
-                res,
-                promo_seed,
-            )?;
-            diag_acc.jitter_escalations += d.jitter_escalations;
-            diag_acc.cholesky_fallbacks += d.cholesky_fallbacks;
-            diag_acc.nonfinite_draws += d.nonfinite_draws;
-            Ok(cells)
+        | SoloPolicy::GaussTsKb020Cal
+        | SoloPolicy::GaussTsKb035Cal
+        | SoloPolicy::GaussTsKb050Cal
+        | SoloPolicy::GaussTsKb075Cal
+        | SoloPolicy::GaussTsKb100Cal
+        | SoloPolicy::StudentT5Kb035Cal
+        | SoloPolicy::StudentT5Kb050Cal
+        | SoloPolicy::StudentT5Kb075Cal
+        | SoloPolicy::StudentT5Kb100Cal => {
+            anyhow::bail!("unhandled unified Solo promote policy {policy:?}")
         }
     }
 }
@@ -215,6 +239,7 @@ fn run_solo_episode(
     seed: u64,
 ) -> Result<SoloRunMetrics> {
     let cfg = MultiModeSurrogateConfig::default();
+    let res_opts = policy.fit_mode().residual_options();
     let active_set: HashSet<MultiModeCellId> = env.active_cells.iter().copied().collect();
     let cell_to_idx: HashMap<MultiModeCellId, usize> = env
         .active_cells
@@ -276,10 +301,18 @@ fn run_solo_episode(
     let mut batch_latencies_ms = Vec::with_capacity(batches);
     let mut red_sum = 0.0;
     let mut red_cnt = 0usize;
+    let mut tau_sum = 0.0;
     let mut diag_acc = AcqDiagnostics::default();
+    let mut ridge_jit = 0usize;
+    let mut ridge_fb = 0usize;
 
     for b in 0..batches {
-        let surr_a = fit_multi_mode_surrogate(space, &obs, &cfg)?;
+        let surr_a = fit_multi_mode_surrogate_with_options(space, &obs, &cfg, res_opts)?;
+        let rs_a = surr_a.ridge_cholesky_stats();
+        ridge_jit += rs_a.jitter_escalations;
+        ridge_fb += rs_a.fallbacks;
+        tau_sum += surr_a.score_base_fit().tau2.max(0.0).sqrt();
+
         if b == 0 {
             let ests: Vec<(usize, f64, f64, bool)> = high_set
                 .iter()
@@ -341,7 +374,10 @@ fn run_solo_episode(
             cost += SCREEN_COST;
         }
 
-        let surr_b = fit_multi_mode_surrogate(space, &obs, &cfg)?;
+        let surr_b = fit_multi_mode_surrogate_with_options(space, &obs, &cfg, res_opts)?;
+        let rs_b = surr_b.ridge_cholesky_stats();
+        ridge_jit += rs_b.jitter_escalations;
+        ridge_fb += rs_b.fallbacks;
         let elig_b: Vec<MultiModeCellId> = env
             .active_cells
             .iter()
@@ -378,7 +414,10 @@ fn run_solo_episode(
             cost += PROMOTE_COST;
         }
 
-        let surr_post = fit_multi_mode_surrogate(space, &obs, &cfg)?;
+        let surr_post = fit_multi_mode_surrogate_with_options(space, &obs, &cfg, res_opts)?;
+        let rs_p = surr_post.ridge_cholesky_stats();
+        ridge_jit += rs_p.jitter_escalations;
+        ridge_fb += rs_p.fallbacks;
         let ests: Vec<(usize, f64, f64, bool)> = high_set
             .iter()
             .map(|&c| {
@@ -408,124 +447,50 @@ fn run_solo_episode(
             )
         })
         .collect();
-    // M7: fixed disjoint holdout cells (never observed by any policy).
     ensure!(
         !env.holdout_cells.is_empty(),
         "empty fixed holdout cell set in Solo benchmark"
     );
-    let surr_end = fit_multi_mode_surrogate(space, &obs, &cfg)?;
+    let surr_end = fit_multi_mode_surrogate_with_options(space, &obs, &cfg, res_opts)?;
+    let rs_e = surr_end.ridge_cholesky_stats();
+    ridge_jit += rs_e.jitter_escalations;
+    ridge_fb += rs_e.fallbacks;
     let mut sq = 0.0;
     for &c in &env.holdout_cells {
         let p = surr_end.predict_cell(space, c)?;
         sq += (p.score_mean - env.outcomes[&c].true_high_score).powi(2);
     }
-    let holdout_rmse = (sq / (env.holdout_cells.len() as f64)).sqrt();
+    let is_uniform = matches!(policy, SoloPolicy::UniformRandom);
+    let is_unified = policy.unified_params().is_some();
 
     Ok(SoloRunMetrics {
         auc_rec_hv: common_horizon_auc(&rec_curve, start_cost, horizon_end),
         final_rec_hv: rec_curve.last().map_or(0.0, |x| x.1),
         final_disc_hv: hv_2d(&disc_pts, SOLO_REF_SCORE, SOLO_REF_APPEAL),
-        holdout_rmse,
+        holdout_rmse: (sq / (env.holdout_cells.len() as f64)).sqrt(),
         redundancy: if red_cnt > 0 {
             red_sum / (red_cnt as f64)
         } else {
             0.0
         },
         realized_cost: cost - start_cost,
+        mean_score_tau: tau_sum / (batches.max(1) as f64),
         batch_latencies_ms,
-        jitter_escalations: diag_acc.jitter_escalations,
-        cholesky_fallbacks: diag_acc.cholesky_fallbacks,
-        nonfinite_draws: diag_acc.nonfinite_draws,
+        ridge_jit_fb: (!is_uniform).then_some((
+            ridge_jit + diag_acc.jitter_escalations,
+            ridge_fb + diag_acc.cholesky_fallbacks,
+        )),
+        sample_nonfinite: is_unified.then_some(diag_acc.nonfinite_draws),
     })
-}
-
-fn print_solo_table(title: &str, per_policy: &BTreeMap<usize, Vec<SoloRunMetrics>>) {
-    println!("\n## {title}\n");
-    println!(
-        "| Policy | AUC Rec HV | Δ vs Current (95% t-CI) | Final Rec HV | Final Disc HV | Fixed Holdout RMSE | Redund. | Spend | Pooled p50/p95 ms | Jit/FB/NF |"
-    );
-    println!("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
-    let base = &per_policy[&0];
-    for (pi, &pol) in SoloPolicy::ALL.iter().enumerate() {
-        let runs = &per_policy[&pi];
-        let auc =
-            PairedSummary::from_samples(&runs.iter().map(|r| r.auc_rec_hv).collect::<Vec<_>>());
-        let rec =
-            PairedSummary::from_samples(&runs.iter().map(|r| r.final_rec_hv).collect::<Vec<_>>());
-        let disc =
-            PairedSummary::from_samples(&runs.iter().map(|r| r.final_disc_hv).collect::<Vec<_>>());
-        let rmse =
-            PairedSummary::from_samples(&runs.iter().map(|r| r.holdout_rmse).collect::<Vec<_>>());
-        let red =
-            PairedSummary::from_samples(&runs.iter().map(|r| r.redundancy).collect::<Vec<_>>());
-        let spend = runs.iter().map(|r| r.realized_cost).sum::<f64>() / (runs.len().max(1) as f64);
-        let pooled_ms: Vec<f64> = runs
-            .iter()
-            .flat_map(|r| r.batch_latencies_ms.iter().copied())
-            .collect();
-        let (p50, p95) = pooled_latency_p50_p95(&pooled_ms);
-        let jit: usize = runs.iter().map(|r| r.jitter_escalations).sum();
-        let fb: usize = runs.iter().map(|r| r.cholesky_fallbacks).sum();
-        let nf: usize = runs.iter().map(|r| r.nonfinite_draws).sum();
-        let diffs: Vec<f64> = runs
-            .iter()
-            .zip(base)
-            .map(|(a, b)| a.auc_rec_hv - b.auc_rec_hv)
-            .collect();
-        let d_sum = PairedSummary::from_samples(&diffs);
-        let diff_str = if pi == 0 {
-            "—".to_owned()
-        } else {
-            format!("{:+.3} ± {:.3}", d_sum.mean, d_sum.ci95)
-        };
-        println!(
-            "| {} | {:.3} | {} | {:.3} | {:.3} | {:.2} | {:.3} | {:.0} | {:.1}/{:.1} | {}/{}/{} |",
-            pol.name(),
-            auc.mean,
-            diff_str,
-            rec.mean,
-            disc.mean,
-            rmse.mean,
-            red.mean,
-            spend,
-            p50,
-            p95,
-            jit,
-            fb,
-            nf
-        );
-    }
-    // Direct matched-kappa Student-t5 vs Gaussian paired contrasts.
-    let pairs = [
-        ("κ=0.50 ep", 8usize, 4usize),
-        ("κ=0.75 ep", 9usize, 5usize),
-        ("κ=1.00 ep", 10usize, 6usize),
-        ("κ=1.00 +res", 11usize, 7usize),
-    ];
-    let mut parts = Vec::new();
-    for (lbl, ti, gi) in pairs {
-        let ds: Vec<f64> = per_policy[&ti]
-            .iter()
-            .zip(&per_policy[&gi])
-            .map(|(t, g)| t.auc_rec_hv - g.auc_rec_hv)
-            .collect();
-        let s = PairedSummary::from_samples(&ds);
-        parts.push(format!("{lbl}: {:+.3} ± {:.3}", s.mean, s.ci95));
-    }
-    println!(
-        "\n_Direct paired Student-t5 − Gaussian AUC (95% t-CI):_ {}",
-        parts.join(" | ")
-    );
 }
 
 pub async fn run_solo_suite_1_complete_pairs(db_path: &Path, reps: usize) -> Result<()> {
     ensure!(reps > 0, "--solo-reps must be >= 1");
-    let space = build_wave6_space()?;
-    let (pairs, fp) = load_complete_pairs_from_sqlite(db_path, &space).await?;
+    let space = try_canonical_wave6_multi_mode_space()?;
+    let (pairs, fp) = load_complete_pairs_from_sqlite(db_path, space).await?;
     let mut all_cells: Vec<MultiModeCellId> = pairs.keys().copied().collect();
     all_cells.sort();
 
-    // Reserve fixed stratified 20% disjoint holdout per replicate, keeping 80% as active pool.
     let by_mode: Vec<Vec<MultiModeCellId>> = (0..space.mode_count())
         .map(|m| {
             all_cells
@@ -580,7 +545,7 @@ pub async fn run_solo_suite_1_complete_pairs(db_path: &Path, reps: usize) -> Res
         SOLO_REF_APPEAL,
     );
     println!(
-        "\n[Solo Suite 1] Loaded {} canonical complete pairs from {} (fp={fp:#018x}, full-set observed HV={:.3}; conditional observed-outcome replay, 80/20 fixed holdout split, live β=1.0, min_pairs=3).",
+        "\n[Solo Suite 1] Loaded {} canonical complete pairs from {} (fp={fp:#018x}, full-set observed HV={:.3}; 80/20 fixed holdout split, live β=1.0, min_pairs=3).",
         all_cells.len(),
         db_path.display(),
         oracle_hv
@@ -590,7 +555,7 @@ pub async fn run_solo_suite_1_complete_pairs(db_path: &Path, reps: usize) -> Res
     for (pi, &pol) in SoloPolicy::ALL.iter().enumerate() {
         let runs: Vec<SoloRunMetrics> = (0..reps)
             .into_par_iter()
-            .map(|r| run_solo_episode(&space, &envs[r], pol, 12, 12, 4, 9000 + r as u64))
+            .map(|r| run_solo_episode(space, &envs[r], pol, 12, 12, 4, 9000 + r as u64))
             .collect::<Result<Vec<_>>>()?;
         results.insert(pi, runs);
     }

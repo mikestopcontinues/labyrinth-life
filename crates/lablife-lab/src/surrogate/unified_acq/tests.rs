@@ -576,3 +576,50 @@ fn api_boundary_validation_rejects_invalid_inputs_without_panicking() {
     bad_group[0].group = usize::MAX;
     assert!(select_unified_batch(&bad_group, &mut ad, &UnifiedAcqConfig::default()).is_err());
 }
+
+#[test]
+fn config_enum_fields_serialize_camel_case_and_round_trip() {
+    let cfg = UnifiedAcqConfig {
+        distribution: AcqDistribution::StudentT { df_nu: 5.0 },
+        kappa: 0.75,
+        selector: AcqSelector::TruncatedTopTwo {
+            beta: 0.5,
+            max_retries: 8,
+        },
+        scalarization: ScalarizationMode::GoldenRatioChebyshev { rho: 0.05 },
+        budget: AcqBudget::CostLimit {
+            max_cost: 360.0,
+            max_picks: 40,
+            allow_overshoot_first: false,
+        },
+        enable_kriging_believer: true,
+        group_floors: vec![1, 1],
+        group_initial_counts: vec![0, 2],
+        seed: 99,
+    };
+    let json = serde_json::to_string(&cfg).unwrap_or_else(|e| unreachable!("{e}"));
+    for key in [
+        "\"dfNu\"",
+        "\"maxRetries\"",
+        "\"maxCost\"",
+        "\"maxPicks\"",
+        "\"allowOvershootFirst\"",
+    ] {
+        assert!(json.contains(key), "missing camelCase key {key} in {json}");
+    }
+    for snake in [
+        "df_nu",
+        "max_retries",
+        "max_cost",
+        "max_picks",
+        "allow_overshoot_first",
+    ] {
+        assert!(
+            !json.contains(snake),
+            "unexpected snake_case {snake} in {json}"
+        );
+    }
+    let decoded: UnifiedAcqConfig =
+        serde_json::from_str(&json).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(decoded, cfg);
+}

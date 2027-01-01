@@ -10,6 +10,7 @@ mod keys;
 mod metrics;
 mod multi_mode_acq;
 mod multi_mode_bayes;
+mod multi_mode_delta;
 mod multi_mode_keys;
 mod multi_mode_marginals;
 mod multi_mode_space;
@@ -59,8 +60,9 @@ pub use multi_mode_acq::{
     select_multi_mode_batch_masked_with_kb,
 };
 pub use multi_mode_bayes::{
-    CellPosterior, EvalFidelity, MultiModeObservation, MultiModeSurrogate,
-    MultiModeSurrogateConfig, fit_multi_mode_surrogate,
+    CellPosterior, EvalFidelity, MultiModeObservation, MultiModeResidualOptions,
+    MultiModeSurrogate, MultiModeSurrogateConfig, fit_multi_mode_surrogate,
+    fit_multi_mode_surrogate_with_options,
 };
 pub use multi_mode_keys::{SingleKnobDiff, find_single_knob_neighbors};
 pub use multi_mode_marginals::MarginalAxisPosterior;
@@ -69,8 +71,10 @@ pub use multi_mode_space::{
 };
 pub use multi_mode_sweep::{MultiModeActiveMask, MultiModeSamplerConfig, MultiModeSweepConfig};
 pub use ridge::{
-    cholesky_invert, fit_weighted_ridge_sparse, pack_beta_f32, pack_cov_upper_f32, pack_csr_matrix,
-    predict_ridge_sparse, quad_form_sparse, unpack_beta_f32, unpack_cov_upper_f32,
+    CholeskyStats, RidgeOptions, cholesky_invert, cholesky_invert_with_stats,
+    fit_weighted_ridge_sparse, fit_weighted_ridge_sparse_with_options, pack_beta_f32,
+    pack_cov_upper_f32, pack_csr_matrix, predict_ridge_sparse, quad_form_sparse, unpack_beta_f32,
+    unpack_cov_upper_f32,
 };
 pub use scoring::{
     AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai,

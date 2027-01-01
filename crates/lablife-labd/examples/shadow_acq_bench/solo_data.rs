@@ -1,20 +1,22 @@
-//! Solo benchmark datasets, policies, canonical SQLite complete-pair loader (matching
-//! `lablife_labd::solo::{screen_score,tuner_fit}`), and semi-synthetic multi-regime generator.
+//! Solo benchmark datasets, policies (including lower-kappa TS sweep & opt-in calibrated `tau2`
+//! ablation), canonical SQLite complete-pair loader reusing `lablife_labd::solo::tuner_fit`, and
+//! semi-synthetic multi-regime generator.
 
 use crate::metrics::{fnv1a_step, keyed_normal};
 use anyhow::{Context, Result, ensure};
 use lablife_audience::solo::{SoloEvalProfileInput, try_evaluate_solo_eval_profile};
-use lablife_audience::solo_space::{canonical_solo_wave6_space, solo_config_json_to_wave6_parts};
+use lablife_audience::solo_space::solo_config_json_to_wave6_parts;
 use lablife_lab::surrogate::{
     AcqDistribution, FactorAxisSpec, ModeSliceSpec, Mulberry32, MultiModeCellId,
-    MultiModeFactorSpace, MultiModeSpaceSpec, SoloFactorSpaceSpec,
+    MultiModeFactorSpace, MultiModeResidualOptions, MultiModeSpaceSpec, SoloFactorSpaceSpec,
 };
 use lablife_labd::solo::audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, extra_rules_count_from_config_json,
 };
 use lablife_labd::solo::screen_score::compute_screen_score_from_rows;
 use lablife_labd::solo::tuner_fit::{
-    SCREEN_AUDIENCE_MN_PLACEHOLDER, SCREEN_AUDIENCE_SF_PLACEHOLDER, estimate_obs_se,
+    SCREEN_AUDIENCE_MN_PLACEHOLDER, SCREEN_AUDIENCE_SF_PLACEHOLDER, encode_mode_levels,
+    estimate_obs_se,
 };
 use lablife_store::solo::{SoloDatasetEvalRow, SoloSqliteReader};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -22,69 +24,185 @@ use sqlx::{Connection, SqliteConnection};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Opt-in calibrated residual variance bounds decoupling coefficient L2 regularization
+/// (`score_prior_sd = 20.0`, `appeal_prior_sd = 0.80`) from cell-level residual variance (`tau2`).
+pub const CALIBRATED_RES_OPTS: MultiModeResidualOptions = MultiModeResidualOptions {
+    score_residual_init_sd: Some(2.0),
+    score_residual_min_sd: Some(0.5),
+    appeal_residual_init_sd: Some(0.08),
+    appeal_residual_min_sd: Some(0.02),
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoloFitMode {
+    DefaultTau2,
+    CalibratedTau2,
+}
+
+impl SoloFitMode {
+    pub const fn residual_options(self) -> MultiModeResidualOptions {
+        match self {
+            Self::DefaultTau2 => MultiModeResidualOptions {
+                score_residual_init_sd: None,
+                score_residual_min_sd: None,
+                appeal_residual_init_sd: None,
+                appeal_residual_min_sd: None,
+            },
+            Self::CalibratedTau2 => CALIBRATED_RES_OPTS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum SoloPolicy {
+    // Default production `tau2` (`tau2 >= 100` score, `>= 0.16` appeal).
     CurrentGreedy,
     UniformRandom,
     PureDOpt,
     CurrentPlusKbPure,
+    GaussTsKb010Ep,
+    GaussTsKb020Ep,
+    GaussTsKb035Ep,
     GaussTsKb050Ep,
     GaussTsKb075Ep,
     GaussTsKb100Ep,
-    GaussTsKb100Res,
+    StudentT5Kb010Ep,
+    StudentT5Kb020Ep,
+    StudentT5Kb035Ep,
     StudentT5Kb050Ep,
     StudentT5Kb075Ep,
     StudentT5Kb100Ep,
-    StudentT5Kb100Res,
+    // Opt-in calibrated `tau2` ablation (LOO residual variance decoupled from coef prior).
+    CurrentGreedyCal,
+    CurrentPlusKbCal,
+    GaussTsKb020Cal,
+    GaussTsKb035Cal,
+    GaussTsKb050Cal,
+    GaussTsKb075Cal,
+    GaussTsKb100Cal,
+    StudentT5Kb035Cal,
+    StudentT5Kb050Cal,
+    StudentT5Kb075Cal,
+    StudentT5Kb100Cal,
 }
 
 impl SoloPolicy {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 27] = [
         Self::CurrentGreedy,
         Self::UniformRandom,
         Self::PureDOpt,
         Self::CurrentPlusKbPure,
+        Self::GaussTsKb010Ep,
+        Self::GaussTsKb020Ep,
+        Self::GaussTsKb035Ep,
         Self::GaussTsKb050Ep,
         Self::GaussTsKb075Ep,
         Self::GaussTsKb100Ep,
-        Self::GaussTsKb100Res,
+        Self::StudentT5Kb010Ep,
+        Self::StudentT5Kb020Ep,
+        Self::StudentT5Kb035Ep,
         Self::StudentT5Kb050Ep,
         Self::StudentT5Kb075Ep,
         Self::StudentT5Kb100Ep,
-        Self::StudentT5Kb100Res,
+        Self::CurrentGreedyCal,
+        Self::CurrentPlusKbCal,
+        Self::GaussTsKb020Cal,
+        Self::GaussTsKb035Cal,
+        Self::GaussTsKb050Cal,
+        Self::GaussTsKb075Cal,
+        Self::GaussTsKb100Cal,
+        Self::StudentT5Kb035Cal,
+        Self::StudentT5Kb050Cal,
+        Self::StudentT5Kb075Cal,
+        Self::StudentT5Kb100Cal,
     ];
+
+    pub const fn fit_mode(self) -> SoloFitMode {
+        match self {
+            Self::CurrentGreedyCal
+            | Self::CurrentPlusKbCal
+            | Self::GaussTsKb020Cal
+            | Self::GaussTsKb035Cal
+            | Self::GaussTsKb050Cal
+            | Self::GaussTsKb075Cal
+            | Self::GaussTsKb100Cal
+            | Self::StudentT5Kb035Cal
+            | Self::StudentT5Kb050Cal
+            | Self::StudentT5Kb075Cal
+            | Self::StudentT5Kb100Cal => SoloFitMode::CalibratedTau2,
+            Self::CurrentGreedy
+            | Self::UniformRandom
+            | Self::PureDOpt
+            | Self::CurrentPlusKbPure
+            | Self::GaussTsKb010Ep
+            | Self::GaussTsKb020Ep
+            | Self::GaussTsKb035Ep
+            | Self::GaussTsKb050Ep
+            | Self::GaussTsKb075Ep
+            | Self::GaussTsKb100Ep
+            | Self::StudentT5Kb010Ep
+            | Self::StudentT5Kb020Ep
+            | Self::StudentT5Kb035Ep
+            | Self::StudentT5Kb050Ep
+            | Self::StudentT5Kb075Ep
+            | Self::StudentT5Kb100Ep => SoloFitMode::DefaultTau2,
+        }
+    }
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::CurrentGreedy => "Current Solo (UCB+SD β=1.0 α=0.65)",
+            Self::CurrentGreedy => "Current Solo (default τ²)",
             Self::UniformRandom => "Uniform Eligible Random",
             Self::PureDOpt => "Pure D-Optimal (Stage-Matched KB)",
-            Self::CurrentPlusKbPure => "Current Solo + KB (pure ablation)",
-            Self::GaussTsKb050Ep => "Gaussian TS + KB (κ=0.50, ep)",
-            Self::GaussTsKb075Ep => "Gaussian TS + KB (κ=0.75, ep)",
-            Self::GaussTsKb100Ep => "Gaussian TS + KB (κ=1.00, ep)",
-            Self::GaussTsKb100Res => "Gaussian TS + KB (κ=1.00, +res)",
-            Self::StudentT5Kb050Ep => "Student-t5 TS + KB (κ=0.50, ep)",
-            Self::StudentT5Kb075Ep => "Student-t5 TS + KB (κ=0.75, ep)",
-            Self::StudentT5Kb100Ep => "Student-t5 TS + KB (κ=1.00, ep)",
-            Self::StudentT5Kb100Res => "Student-t5 TS + KB (κ=1.00, +res)",
+            Self::CurrentPlusKbPure => "Current Solo + KB (default τ²)",
+            Self::GaussTsKb010Ep => "Gaussian TS+KB (κ=0.10, def)",
+            Self::GaussTsKb020Ep => "Gaussian TS+KB (κ=0.20, def)",
+            Self::GaussTsKb035Ep => "Gaussian TS+KB (κ=0.35, def)",
+            Self::GaussTsKb050Ep => "Gaussian TS+KB (κ=0.50, def)",
+            Self::GaussTsKb075Ep => "Gaussian TS+KB (κ=0.75, def)",
+            Self::GaussTsKb100Ep => "Gaussian TS+KB (κ=1.00, def)",
+            Self::StudentT5Kb010Ep => "Student-t5 TS+KB (κ=0.10, def)",
+            Self::StudentT5Kb020Ep => "Student-t5 TS+KB (κ=0.20, def)",
+            Self::StudentT5Kb035Ep => "Student-t5 TS+KB (κ=0.35, def)",
+            Self::StudentT5Kb050Ep => "Student-t5 TS+KB (κ=0.50, def)",
+            Self::StudentT5Kb075Ep => "Student-t5 TS+KB (κ=0.75, def)",
+            Self::StudentT5Kb100Ep => "Student-t5 TS+KB (κ=1.00, def)",
+            Self::CurrentGreedyCal => "Current Solo (cal τ²)",
+            Self::CurrentPlusKbCal => "Current Solo + KB (cal τ²)",
+            Self::GaussTsKb020Cal => "Gaussian TS+KB (κ=0.20, cal τ²)",
+            Self::GaussTsKb035Cal => "Gaussian TS+KB (κ=0.35, cal τ²)",
+            Self::GaussTsKb050Cal => "Gaussian TS+KB (κ=0.50, cal τ²)",
+            Self::GaussTsKb075Cal => "Gaussian TS+KB (κ=0.75, cal τ²)",
+            Self::GaussTsKb100Cal => "Gaussian TS+KB (κ=1.00, cal τ²)",
+            Self::StudentT5Kb035Cal => "Student-t5 TS+KB (κ=0.35, cal τ²)",
+            Self::StudentT5Kb050Cal => "Student-t5 TS+KB (κ=0.50, cal τ²)",
+            Self::StudentT5Kb075Cal => "Student-t5 TS+KB (κ=0.75, cal τ²)",
+            Self::StudentT5Kb100Cal => "Student-t5 TS+KB (κ=1.00, cal τ²)",
         }
     }
 
     pub const fn unified_params(self) -> Option<(AcqDistribution, f64, bool)> {
+        let t5 = AcqDistribution::StudentT { df_nu: 5.0 };
+        let g = AcqDistribution::Gaussian;
         match self {
-            Self::GaussTsKb050Ep => Some((AcqDistribution::Gaussian, 0.50, false)),
-            Self::GaussTsKb075Ep => Some((AcqDistribution::Gaussian, 0.75, false)),
-            Self::GaussTsKb100Ep => Some((AcqDistribution::Gaussian, 1.00, false)),
-            Self::GaussTsKb100Res => Some((AcqDistribution::Gaussian, 1.00, true)),
-            Self::StudentT5Kb050Ep => Some((AcqDistribution::StudentT { df_nu: 5.0 }, 0.50, false)),
-            Self::StudentT5Kb075Ep => Some((AcqDistribution::StudentT { df_nu: 5.0 }, 0.75, false)),
-            Self::StudentT5Kb100Ep => Some((AcqDistribution::StudentT { df_nu: 5.0 }, 1.00, false)),
-            Self::StudentT5Kb100Res => Some((AcqDistribution::StudentT { df_nu: 5.0 }, 1.00, true)),
+            Self::GaussTsKb010Ep => Some((g, 0.10, false)),
+            Self::GaussTsKb020Ep | Self::GaussTsKb020Cal => Some((g, 0.20, false)),
+            Self::GaussTsKb035Ep | Self::GaussTsKb035Cal => Some((g, 0.35, false)),
+            Self::GaussTsKb050Ep | Self::GaussTsKb050Cal => Some((g, 0.50, false)),
+            Self::GaussTsKb075Ep | Self::GaussTsKb075Cal => Some((g, 0.75, false)),
+            Self::GaussTsKb100Ep | Self::GaussTsKb100Cal => Some((g, 1.00, false)),
+            Self::StudentT5Kb010Ep => Some((t5, 0.10, false)),
+            Self::StudentT5Kb020Ep => Some((t5, 0.20, false)),
+            Self::StudentT5Kb035Ep | Self::StudentT5Kb035Cal => Some((t5, 0.35, false)),
+            Self::StudentT5Kb050Ep | Self::StudentT5Kb050Cal => Some((t5, 0.50, false)),
+            Self::StudentT5Kb075Ep | Self::StudentT5Kb075Cal => Some((t5, 0.75, false)),
+            Self::StudentT5Kb100Ep | Self::StudentT5Kb100Cal => Some((t5, 1.00, false)),
             Self::CurrentGreedy
             | Self::UniformRandom
             | Self::PureDOpt
-            | Self::CurrentPlusKbPure => None,
+            | Self::CurrentPlusKbPure
+            | Self::CurrentGreedyCal
+            | Self::CurrentPlusKbCal => None,
         }
     }
 }
@@ -99,8 +217,6 @@ pub struct PairOutcome {
     pub high_se: f64,
     pub high_appeal: f64,
     pub high_appeal_se: f64,
-    /// Noiseless latent ground truth (equals observed High in Suite 1 conditional replay,
-    /// and exact noise-free truth in Suite 2 semi-synthetic regimes).
     pub true_high_score: f64,
     pub true_high_appeal: f64,
 }
@@ -122,42 +238,6 @@ impl SemiSyntheticRegime {
     }
 }
 
-pub fn build_wave6_space() -> Result<MultiModeFactorSpace> {
-    let def = canonical_solo_wave6_space();
-    let spec = MultiModeSpaceSpec {
-        modes: def
-            .modes
-            .iter()
-            .map(|m| ModeSliceSpec {
-                mode_id: m.mode_id.to_owned(),
-                space: SoloFactorSpaceSpec {
-                    axes: m
-                        .axes
-                        .iter()
-                        .map(|ax| FactorAxisSpec::new(ax.name, ax.options.iter().map(|o| o.value)))
-                        .collect(),
-                    forbidden_pairs: m
-                        .forbidden_pairs
-                        .iter()
-                        .map(|&(a, la, b, lb)| {
-                            (a.to_owned(), la.to_owned(), b.to_owned(), lb.to_owned())
-                        })
-                        .collect(),
-                    interactions: m
-                        .interactions
-                        .iter()
-                        .map(|&(a, la, b, lb)| {
-                            (a.to_owned(), la.to_owned(), b.to_owned(), lb.to_owned())
-                        })
-                        .collect(),
-                },
-            })
-            .collect(),
-        shared_axes: def.shared_axes.iter().map(|&s| s.to_owned()).collect(),
-    };
-    Ok(MultiModeFactorSpace::try_new(&spec)?)
-}
-
 pub async fn load_complete_pairs_from_sqlite(
     db_path: &Path,
     space: &MultiModeFactorSpace,
@@ -166,7 +246,6 @@ pub async fn load_complete_pairs_from_sqlite(
         .filename(db_path)
         .read_only(true);
     let mut conn = SqliteConnection::connect_with(&opts).await?;
-    // M9: explicit read transaction ensures configs + evals come from one consistent snapshot.
     let mut tx = conn.begin().await?;
     let snap = SoloSqliteReader::read_dataset_snapshot(&mut tx).await?;
     tx.commit().await?;
@@ -201,33 +280,8 @@ pub async fn load_complete_pairs_from_sqlite(
         let Some((mode_id, levels)) = solo_config_json_to_wave6_parts(&row.config_json) else {
             continue;
         };
-        let Some(mode_idx) = space.mode_index(mode_id) else {
+        let Some(cell) = encode_mode_levels(space, mode_id, &levels) else {
             continue;
-        };
-        let Some(ad) = space.mode_adapter(mode_idx) else {
-            continue;
-        };
-        let sp = ad.space();
-        let Some(vals) = sp
-            .axes()
-            .iter()
-            .map(|ax| levels.get(&ax.name).map(String::as_str))
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
-        let Some(coords) = sp.encode_values(&vals) else {
-            continue;
-        };
-        if !sp.is_coherent(&coords) {
-            continue;
-        }
-        let Ok(local_cell_idx) = sp.encode_coords(&coords) else {
-            continue;
-        };
-        let cell = MultiModeCellId {
-            mode_idx,
-            local_cell_idx,
         };
         let Some(tiers) = evals_by_cfg.get(row.config_id.as_str()) else {
             continue;
@@ -245,8 +299,6 @@ pub async fn load_complete_pairs_from_sqlite(
             continue;
         };
 
-        // H2: reuse exact canonical `lablife_labd::solo` Screen score, placeholders, clb32 win rate,
-        // and game-count-dependent SE reconstruction (`tuner_fit.rs`).
         let extra = extra_rules_count_from_config_json(mode_id, &row.config_json).unwrap_or(0);
         let sc = compute_screen_score_from_rows(rnd_r, grd_r, clb_r);
         let s_clb_wr = clb_r.win_rate.clamp(0.0, 1.0);
@@ -383,7 +435,6 @@ pub fn build_compact_4mode_space() -> Result<MultiModeFactorSpace> {
 
 pub struct SoloEnv {
     pub active_cells: Vec<MultiModeCellId>,
-    /// Disjoint held-out cells never exposed to acquisition (comparable Holdout RMSE).
     pub holdout_cells: Vec<MultiModeCellId>,
     pub outcomes: HashMap<MultiModeCellId, PairOutcome>,
     pub anchors: Vec<MultiModeCellId>,
@@ -457,7 +508,6 @@ pub fn synthesize_solo_env(
 
         let true_high_s = s_lin + extra_s + mode_delta_s[cell.mode_idx];
         let true_high_a = a_lin + extra_a + mode_delta_a[cell.mode_idx];
-        // M10: supplied observation SEs match the exact generating observation noise SDs.
         let screen_sd = 2.2;
         let screen_a_sd = 0.08;
         let high_sd = 1.0;
@@ -481,7 +531,6 @@ pub fn synthesize_solo_env(
         );
     }
 
-    // M7: stratify 20% disjoint holdout cells per mode (never observable by any policy).
     let mut active_cells = Vec::new();
     let mut holdout_cells = Vec::new();
     let mut anchors = Vec::new();
@@ -492,20 +541,26 @@ pub fn synthesize_solo_env(
             .copied()
             .filter(|c| c.mode_idx == m)
             .collect();
-        let last = mc.len().saturating_sub(1);
+        if mc.is_empty() {
+            continue;
+        }
+        let last = mc.len() - 1;
         for i in 0..mc.len() {
             let j = i + (rng.next_f64() * ((mc.len() - i) as f64)).floor() as usize;
             mc.swap(i, j.min(last));
         }
-        let n_hold = (mc.len() / 5).max(1);
+        let n_hold = (mc.len() / 5).max(1).min(mc.len().saturating_sub(1));
         holdout_cells.extend_from_slice(&mc[..n_hold]);
         let act = &mc[n_hold..];
         active_cells.extend_from_slice(act);
-        // 2 anchors/mode so live min_pairs_per_mode = 3 remains genuinely binding on Batch 0.
         for &a in act.iter().take(2) {
             anchors.push(a);
         }
     }
+    ensure!(
+        !active_cells.is_empty() && !holdout_cells.is_empty(),
+        "synthesized Solo environment must have non-empty active and holdout sets"
+    );
     Ok(SoloEnv {
         active_cells,
         holdout_cells,

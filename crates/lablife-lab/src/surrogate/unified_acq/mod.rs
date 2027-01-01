@@ -25,7 +25,7 @@ const MAX_TTTS_RETRIES: usize = 1024;
 
 /// Sampling tail distribution applied to posterior draws.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AcqDistribution {
     /// Standard calibrated Gaussian posterior sampling (`scale_mult = kappa`).
     Gaussian,
@@ -36,7 +36,7 @@ pub enum AcqDistribution {
 
 /// Action-selection rule over each posterior landscape draw.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AcqSelector {
     /// Single-shot Thompson Sampling over queryable (`eligible && !converged`) actions.
     Thompson,
@@ -50,7 +50,7 @@ pub enum AcqSelector {
 
 /// Multi-objective scalarization rule for 2D `(obj0, obj1)` landscapes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ScalarizationMode {
     /// Augmented Chebyshev scalarization with randomized golden-ratio low-discrepancy weights.
     GoldenRatioChebyshev { rho: f64 },
@@ -62,7 +62,7 @@ pub enum ScalarizationMode {
 
 /// Stopping rule for a sequential acquisition batch.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AcqBudget {
     /// Select up to `max_picks` actions.
     Count(usize),

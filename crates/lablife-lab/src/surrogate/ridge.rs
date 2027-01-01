@@ -22,9 +22,53 @@ pub fn pack_csr_matrix(rows: &[&SparseRow], dim: usize) -> CsrMatrix {
     }
 }
 
+/// Observable numerical conditioning counters for Cholesky inversions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CholeskyStats {
+    pub jitter_escalations: usize,
+    pub fallbacks: usize,
+}
+
+impl CholeskyStats {
+    pub const fn merge(&mut self, other: Self) {
+        self.jitter_escalations += other.jitter_escalations;
+        self.fallbacks += other.fallbacks;
+    }
+}
+
+/// Optional tuning parameters decoupling coefficient L2 regularization from cell-level residual
+/// variance estimation in [`fit_weighted_ridge_sparse_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RidgeOptions {
+    /// Coefficient prior SD controlling L2 penalty (`1.5 / coef_prior_sd^2`, `6.0 / coef_prior_sd^2`).
+    pub coef_prior_sd: f64,
+    /// Optional initial cell-level residual SD (decoupled from `coef_prior_sd`).
+    /// When `None`, preserves exact default behavior (`tau2` starts at `coef_prior_sd^2` and
+    /// clamps to `[0.25 * coef_prior_sd^2, 4.0 * coef_prior_sd^2]`).
+    pub residual_init_sd: Option<f64>,
+    /// Optional lower clamp on LOO-estimated residual SD (defaults to `0.5 * residual_init_sd`
+    /// when `residual_init_sd` is `Some`).
+    pub residual_min_sd: Option<f64>,
+}
+
+impl RidgeOptions {
+    #[must_use]
+    pub const fn from_prior_sd(coef_prior_sd: f64) -> Self {
+        Self {
+            coef_prior_sd,
+            residual_init_sd: None,
+            residual_min_sd: None,
+        }
+    }
+}
+
 /// Strict SPD Cholesky inversion with NaN rejection and adaptive diagonal jitter escalation
 /// (never silently clamps a NaN or zero pivot to `1e-9` and explodes off-diagonals by 31,600x!).
-pub(super) fn try_cholesky_invert(a_in: &[f64], d: usize) -> Option<Vec<f64>> {
+pub(super) fn try_cholesky_invert_with_stats(
+    a_in: &[f64],
+    d: usize,
+    stats: &mut CholeskyStats,
+) -> Option<Vec<f64>> {
     if d == 0 || a_in.len() < d * d || a_in[..d * d].iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -34,7 +78,7 @@ pub(super) fn try_cholesky_invert(a_in: &[f64], d: usize) -> Option<Vec<f64>> {
         .max(1.0);
     let jitters = [0.0, 1e-10, 1e-8, 1e-6, 1e-4, 1e-2];
     let mut l = vec![0.0f64; d * d];
-    for &j_rel in &jitters {
+    for (attempt, &j_rel) in jitters.iter().enumerate() {
         let jitter = j_rel * max_diag;
         l.fill(0.0);
         let mut ok = true;
@@ -84,16 +128,20 @@ pub(super) fn try_cholesky_invert(a_in: &[f64], d: usize) -> Option<Vec<f64>> {
             }
         }
         if inv.iter().all(|v| v.is_finite()) {
+            if attempt > 0 {
+                stats.jitter_escalations += 1;
+            }
             return Some(inv);
         }
     }
     None
 }
 
-pub fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
-    if let Some(inv) = try_cholesky_invert(a_in, d) {
+pub fn cholesky_invert_with_stats(a_in: &[f64], d: usize, stats: &mut CholeskyStats) -> Vec<f64> {
+    if let Some(inv) = try_cholesky_invert_with_stats(a_in, d, stats) {
         return inv;
     }
+    stats.fallbacks += 1;
     // Safe diagonal ridge fallback if input was severely ill-conditioned or contained NaNs
     let mut diag_inv = vec![0.0f64; d * d];
     for i in 0..d {
@@ -106,6 +154,11 @@ pub fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
         diag_inv[i * d + i] = 1.0 / safe_d;
     }
     diag_inv
+}
+
+pub fn cholesky_invert(a_in: &[f64], d: usize) -> Vec<f64> {
+    let mut stats = CholeskyStats::default();
+    cholesky_invert_with_stats(a_in, d, &mut stats)
 }
 
 #[must_use]
@@ -125,16 +178,24 @@ pub fn quad_form_sparse(cov: &[f64], row: &SparseRow, d: usize) -> f64 {
 }
 
 #[must_use]
-pub fn fit_weighted_ridge_sparse(
+pub fn fit_weighted_ridge_sparse_with_options(
     csr: &CsrMatrix,
     ys: &[f64],
     ses: &[f64],
-    base_prior_sd: f64,
+    opts: RidgeOptions,
     feat_main_end: usize,
+    stats: &mut CholeskyStats,
 ) -> RidgeFit {
     let d = csr.dim;
     let n = csr.n_rows;
-    let base_tau2 = base_prior_sd * base_prior_sd;
+    let base_tau2 = opts.coef_prior_sd * opts.coef_prior_sd;
+    let (init_tau2, min_tau2) = if let Some(init_sd) = opts.residual_init_sd {
+        let min_sd = opts.residual_min_sd.unwrap_or(init_sd * 0.5).max(1e-4);
+        let i2 = (init_sd * init_sd).max(min_sd * min_sd);
+        (i2, min_sd * min_sd)
+    } else {
+        (base_tau2, base_tau2 * 0.25)
+    };
     if n < 4 {
         let mut beta = vec![0.0f64; d];
         if n > 0 {
@@ -147,13 +208,13 @@ pub fn fit_weighted_ridge_sparse(
         return RidgeFit {
             beta,
             cov_beta,
-            tau2: base_tau2,
+            tau2: init_tau2,
             dim: d,
             n_obs: n,
         };
     }
 
-    let mut tau2 = base_tau2;
+    let mut tau2 = init_tau2;
     let mut beta = vec![0.0f64; d];
     let mut cov_beta = vec![0.0f64; d * d];
 
@@ -196,7 +257,7 @@ pub fn fit_weighted_ridge_sparse(
             };
             xtwx[a * d + a] += lam;
         }
-        cov_beta = cholesky_invert(&xtwx, d);
+        cov_beta = cholesky_invert_with_stats(&xtwx, d, stats);
         beta = vec![0.0f64; d];
         for (a, slot) in beta.iter_mut().enumerate().take(d) {
             let mut s = 0.0;
@@ -238,7 +299,8 @@ pub fn fit_weighted_ridge_sparse(
                 se2_sum += se * se;
             }
             let raw_var = loo_var_sum / (n as f64) - se2_sum / (n as f64);
-            tau2 = raw_var.clamp(base_tau2 * 0.25, base_tau2 * 4.0);
+            let max_tau2 = (base_tau2 * 4.0).max(min_tau2);
+            tau2 = raw_var.clamp(min_tau2, max_tau2);
         }
     }
 
@@ -249,6 +311,25 @@ pub fn fit_weighted_ridge_sparse(
         dim: d,
         n_obs: n,
     }
+}
+
+#[must_use]
+pub fn fit_weighted_ridge_sparse(
+    csr: &CsrMatrix,
+    ys: &[f64],
+    ses: &[f64],
+    base_prior_sd: f64,
+    feat_main_end: usize,
+) -> RidgeFit {
+    let mut stats = CholeskyStats::default();
+    fit_weighted_ridge_sparse_with_options(
+        csr,
+        ys,
+        ses,
+        RidgeOptions::from_prior_sd(base_prior_sd),
+        feat_main_end,
+        &mut stats,
+    )
 }
 
 #[must_use]
