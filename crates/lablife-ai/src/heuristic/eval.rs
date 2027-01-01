@@ -4,8 +4,8 @@ use lablife_core::next_rng;
 use lablife_rules::engine::shares_power_with_goal;
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{
-    GameAction, GamePhase, GameState, GoalSwapMode, HexCoord, PlayerId, PlayerState, Power,
-    STEPS_PER_MOVE,
+    ExplorerState, FreshHexMode, GameAction, GamePhase, GameState, GoalSwapMode, HexCoord,
+    PlayerId, PlayerState, Power, STEPS_PER_MOVE,
 };
 
 #[inline]
@@ -198,9 +198,9 @@ pub fn prune_candidate_indices(
         return (0..actions.len()).collect();
     }
 
-    let my_coord = state.players[actor_id as usize]
-        .explorer
-        .map(|e| e.pos.coord);
+    let me = &state.players[actor_id as usize];
+    let my_coord = me.explorer.map(|e| e.pos.coord);
+    let fresh_hex = state.ruleset.fresh_hex != FreshHexMode::Off;
 
     let mut leader_coord: Option<HexCoord> = None;
     let mut best_opp = i16::MIN;
@@ -281,6 +281,26 @@ pub fn prune_candidate_indices(
                 GameAction::GreedReinventGoal { .. } => {
                     priority += 10.5;
                 }
+                GameAction::PowerStealth { dest, facing } => {
+                    let moved_card = my_coord.is_none_or(|c| dest.coord != c);
+                    if moved_card
+                        && let Some(placed) = state.board.get(&dest.coord)
+                        && shares_power_with_goal(state, me, placed.card_id)
+                    {
+                        let already_scored =
+                            fresh_hex && state.turn_scored_coords.contains(&(actor_id, dest.coord));
+                        priority += if already_scored { 4.5 } else { 11.0 };
+                    } else if moved_card {
+                        priority += 1.5;
+                    }
+                    let runway = measure_safe_runway(state, ExplorerState { pos: dest, facing }, 3);
+                    priority += if runway == 0 {
+                        -3.0
+                    } else {
+                        (runway as f32) * 1.4
+                    };
+                    priority -= min_dist(dest.coord) * 0.35;
+                }
                 GameAction::SetupGoal { .. }
                 | GameAction::SetupExplorer { .. }
                 | GameAction::ChooseTurnOrder { .. }
@@ -296,7 +316,6 @@ pub fn prune_candidate_indices(
                 | GameAction::CharmSwapCards { .. }
                 | GameAction::PowerGusto
                 | GameAction::PowerCommand { .. }
-                | GameAction::PowerStealth { .. }
                 | GameAction::PowerSanctuary { .. }
                 | GameAction::PowerLuck
                 | GameAction::PowerPhilosophy

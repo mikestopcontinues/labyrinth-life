@@ -130,18 +130,18 @@ export async function runCoreApiChecks(args: {
   assert.equal(missingModelWildcard.status, 404);
 
   // Version-pinned model returns immutable Cache-Control on both 200 and 304
-  const v12Model = modelsBody.models.find((m) => m.id === 'mp.alphazero.v12');
-  assert.ok(v12Model, 'Expected mp.alphazero.v12 in /api/models');
-  const v12Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`);
-  assert.equal(v12Res.status, 200);
-  assert.equal(v12Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
-  assert.equal(v12Res.headers.get('etag'), `"${v12Model.sha256}"`);
-  const v12304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v12`, {
-    headers: { 'If-None-Match': `"${v12Model.sha256}"` },
+  const v13Model = modelsBody.models.find((m) => m.id === 'mp.alphazero.v13');
+  assert.ok(v13Model, 'Expected mp.alphazero.v13 in /api/models');
+  const v13Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v13`);
+  assert.equal(v13Res.status, 200);
+  assert.equal(v13Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(v13Res.headers.get('etag'), `"${v13Model.sha256}"`);
+  const v13304Res = await fetch(`${baseUrl}/api/models/mp.alphazero.v13`, {
+    headers: { 'If-None-Match': `"${v13Model.sha256}"` },
   });
-  assert.equal(v12304Res.status, 304);
-  assert.equal(await v12304Res.text(), '');
-  assert.equal(v12304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(v13304Res.status, 304);
+  assert.equal(await v13304Res.text(), '');
+  assert.equal(v13304Res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 
   // Manifest-registered model absent from R2 must return 404 on BOTH exact ETag and wildcard
   const unseededModel = modelsBody.models.find((m) => m.id === 'solo.alphazero.active');

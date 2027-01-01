@@ -323,7 +323,7 @@ afterEach(() => {
 describe('worker Rust WASM policy exports', () => {
   test('is_immutable_model_id accepts only positive non-zero version-pinned model IDs', () => {
     expect(is_immutable_model_id('mp.alphazero.v1')).toBe(true);
-    expect(is_immutable_model_id('mp.alphazero.v12')).toBe(true);
+    expect(is_immutable_model_id('mp.alphazero.v13')).toBe(true);
     expect(is_immutable_model_id('solo.v999')).toBe(true);
 
     expect(is_immutable_model_id('mp.alphazero.active')).toBe(false);

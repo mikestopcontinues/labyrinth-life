@@ -20,7 +20,7 @@ pub const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// Revalidating HTTP cache header for non-versioned URLs backed by strong `ETag` (`304`).
 pub const REVALIDATE_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
 
-/// Returns `true` only for explicitly version-pinned model IDs (e.g. `mp.alphazero.v12`),
+/// Returns `true` only for explicitly version-pinned model IDs (e.g. `mp.alphazero.v13`),
 /// requiring a non-empty prefix before `.v` and a positive non-zero version without leading
 /// zeros, excluding mutable aliases such as `mp.alphazero.active` or `audience.cqr.mp`.
 #[must_use]

@@ -256,3 +256,130 @@ fn mcts_and_leaf_hash_and_session_work_cleanly_on_v13() {
     let _ = choose_ai_action(&state, AiDifficulty::Hard, &mut rng);
     let _ = GameAction::PowerFizzle;
 }
+
+#[test]
+fn local_teleport_stealth_pruning_retains_goal_scoring_and_preserves_encoder_hash() {
+    use lablife_ai::heuristic::{measure_safe_runway, prune_candidate_indices};
+    use lablife_rules::engine::shares_power_with_goal;
+    use lablife_rules::hex::{ALL_EDGES, neighbor_coord};
+    use lablife_rules::types::{
+        ExplorerState, PendingPowerContext, PlacedCard, Power, PowerSourceKey,
+    };
+
+    assert_eq!(MP_ENCODER_HASH, 0x419b_39eb_ac5b_8c57);
+
+    let rs = RulesetSpec {
+        stealth: StealthMode::LocalTeleport,
+        fresh_hex: FreshHexMode::OncePerTurn,
+        ..RulesetSpec::canonical()
+    };
+    let mut state = create_game("stealth-prune-v13", 2, 16, rs, None).expect("game");
+    while matches!(
+        state.phase,
+        GamePhase::SetupGoal { .. }
+            | GamePhase::SetupPlace { .. }
+            | GamePhase::SetupExplorer { .. }
+    ) {
+        let a = get_legal_actions(&state, 4)[0];
+        apply_action_mut(&mut state, a).expect("setup");
+    }
+
+    // Surround the actor's origin hex with 6 cards from the draw pile so LocalTeleport exposes
+    // far more than 48 (up to ~84) legal PowerStealth destination/facing actions.
+    let me_id = state.active_player_index;
+    let my_card_coord = state.players[me_id as usize]
+        .explorer
+        .expect("explorer")
+        .pos
+        .coord;
+    for edge in ALL_EDGES {
+        let n_coord = neighbor_coord(my_card_coord, edge);
+        if !state.board.contains_key(&n_coord)
+            && let Some(cid) = state.draw_pile.pop()
+        {
+            state.board.insert(
+                n_coord,
+                PlacedCard {
+                    coord: n_coord,
+                    card_id: cid,
+                    rotation: 0,
+                    under_stack: None,
+                },
+            );
+        }
+    }
+    let has_goal_neighbor = ALL_EDGES.iter().any(|&edge| {
+        let nc = neighbor_coord(my_card_coord, edge);
+        state.board.get(&nc).is_some_and(|p| {
+            shares_power_with_goal(&state, &state.players[me_id as usize], p.card_id)
+        })
+    });
+    if !has_goal_neighbor
+        && let Some(pos) = state
+            .draw_pile
+            .iter()
+            .position(|&cid| shares_power_with_goal(&state, &state.players[me_id as usize], cid))
+    {
+        let goal_match_cid = state.draw_pile.swap_remove(pos);
+        let nc = neighbor_coord(my_card_coord, 0);
+        if let Some(slot) = state.board.get_mut(&nc) {
+            state.draw_pile.push(slot.card_id);
+            slot.card_id = goal_match_cid;
+        }
+    }
+
+    let source_key = PowerSourceKey::Played(state.players[me_id as usize].hand[0]);
+    state.phase = GamePhase::ResolvePower {
+        pending: PendingPowerContext {
+            power: Power::Stealth,
+            source_key,
+            chain_sources: vec![source_key],
+            chain_powers_mask: Power::Stealth.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+
+    let all_actions = get_legal_actions(&state, 200);
+    let stealth_count = all_actions
+        .iter()
+        .filter(|a| matches!(a, GameAction::PowerStealth { .. }))
+        .count();
+    assert!(
+        stealth_count > 48,
+        "expected > 48 legal LocalTeleport PowerStealth actions, got {stealth_count}"
+    );
+
+    let goal_matching_best_idx = all_actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &a)| {
+            if let GameAction::PowerStealth { dest, facing } = a
+                && dest.coord != my_card_coord
+                && state.board.get(&dest.coord).is_some_and(|p| {
+                    shares_power_with_goal(&state, &state.players[me_id as usize], p.card_id)
+                })
+            {
+                let rw = measure_safe_runway(&state, ExplorerState { pos: dest, facing }, 3);
+                Some((idx, rw))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|&(_, rw)| rw)
+        .expect("at least one goal-matching teleport destination");
+
+    // Repeatedly prune down to 16 slots across varying RNG seeds; the best goal-scoring target
+    // must be retained every single time instead of randomly discarded.
+    for seed in [1u32, 7, 42, 1337, 99_999] {
+        let mut rng = seed;
+        let kept = prune_candidate_indices(&state, &all_actions, 16, &mut rng, me_id);
+        assert_eq!(kept.len(), 16);
+        assert!(
+            kept.contains(&goal_matching_best_idx.0),
+            "seed={seed}: expected top goal-scoring PowerStealth action (idx={}, rw={}) to survive pruning",
+            goal_matching_best_idx.0,
+            goal_matching_best_idx.1
+        );
+    }
+}

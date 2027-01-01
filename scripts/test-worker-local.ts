@@ -52,12 +52,12 @@ async function main() {
       workerConfig,
     ]);
 
-    // 2. Seed local R2 bucket with v12 LLNN weights (served by both mp.alphazero.active & mp.alphazero.v12)
+    // 2. Seed local R2 bucket with v13 LLNN weights (served by both mp.alphazero.active & mp.alphazero.v13)
     runWrangler([
       'r2',
       'object',
       'put',
-      'lablife-models/checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn',
+      'lablife-models/checkpoints/generalist-v13-film/alphazero-generalist-v13.llnn',
       '--local',
       '--persist-to',
       persistDir,

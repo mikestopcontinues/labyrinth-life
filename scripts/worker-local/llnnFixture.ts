@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { repoRoot } from './helpers';
 
-const MP_ENCODER_HASH = 0xdadb_4720_b656_310en;
+const MP_ENCODER_HASH = 0x419b_39eb_ac5b_8c57n;
 const SOLO_ENCODER_HASH = 0xe2b9_57c3_8b25_e161n;
 
 export const MP_MODEL_R2_KEY =
-  'lablife-models/checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn';
+  'lablife-models/checkpoints/generalist-v13-film/alphazero-generalist-v13.llnn';
 export const SOLO_MODEL_R2_KEY = 'lablife-models/checkpoints/solo-v7b/best.llnn';
 
 type LlnnLayer =
@@ -145,18 +145,18 @@ export function buildDeterministicSoloLlnnBytes(): Uint8Array {
 }
 
 /**
- * Returns the path to the local trained v12 LLNN checkpoint when present, or writes a valid
- * deterministic synthetic LLNN fixture into `fallbackDir` so local R2 seeding always succeeds.
+ * Returns the path to the local trained v13 LLNN checkpoint when present, or writes a valid
+ * deterministic synthetic v13 LLNN fixture into `fallbackDir` so local R2 seeding always succeeds.
  */
 export function resolveOrCreateLocalMpLlnnFile(fallbackDir: string): string {
-  const localV12 = path.join(
+  const localV13 = path.join(
     repoRoot,
-    'checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn',
+    'checkpoints/generalist-v13-film/alphazero-generalist-v13.llnn',
   );
-  if (fs.existsSync(localV12)) {
-    return localV12;
+  if (fs.existsSync(localV13)) {
+    return localV13;
   }
-  const fixturePath = path.join(fallbackDir, 'alphazero-generalist-v12.llnn');
+  const fixturePath = path.join(fallbackDir, 'alphazero-generalist-v13.llnn');
   fs.writeFileSync(fixturePath, buildDeterministicMpLlnnBytes());
   return fixturePath;
 }

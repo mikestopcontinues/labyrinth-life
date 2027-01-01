@@ -108,7 +108,7 @@ fn health_decks_models_and_replays_roundtrip() {
     let mut store = InMemoryStore::with_manifest(manifest);
     store
         .models
-        .insert(first_entry.path.clone(), b"LAZ4-FAKE-WEIGHTS".to_vec());
+        .insert(first_entry.path.clone(), b"LLNN-FAKE-WEIGHTS".to_vec());
 
     // 1. Health check
     let health = handle_request(&req("GET", "/api/health", Vec::new()), &mut store);
@@ -185,12 +185,12 @@ fn health_decks_models_and_replays_roundtrip() {
         &mut store,
     );
     assert_eq!(m_res.status, 200);
-    assert_eq!(m_res.body, b"LAZ4-FAKE-WEIGHTS");
+    assert_eq!(m_res.body, b"LLNN-FAKE-WEIGHTS");
     assert_eq!(
         m_res.headers.get("Cache-Control").map(String::as_str),
         Some(expected_model_cc)
     );
-    assert!(is_immutable_model_id("mp.alphazero.v12"));
+    assert!(is_immutable_model_id("mp.alphazero.v13"));
     assert!(!is_immutable_model_id("mp.alphazero.active"));
     assert!(!is_immutable_model_id("audience.cqr.mp"));
     assert_eq!(
@@ -637,7 +637,7 @@ fn is_immutable_model_id_edge_cases() {
     for valid in [
         "mp.alphazero.v1",
         "mp.alphazero.v10",
-        "mp.alphazero.v12",
+        "mp.alphazero.v13",
         "foo.v1.v2",
     ] {
         assert!(
@@ -758,9 +758,9 @@ fn missing_model_object_returns_404_on_if_none_match_and_wildcard() {
     let manifest = canonical_model_manifest()
         .expect("canonical manifest")
         .clone();
-    let v12_entry = manifest
-        .get("mp.alphazero.v12")
-        .expect("mp.alphazero.v12 in manifest")
+    let v13_entry = manifest
+        .get("mp.alphazero.v13")
+        .expect("mp.alphazero.v13 in manifest")
         .clone();
     let active_entry = manifest
         .get("mp.alphazero.active")
@@ -770,7 +770,7 @@ fn missing_model_object_returns_404_on_if_none_match_and_wildcard() {
     let mut store = InMemoryStore::with_manifest(manifest);
 
     for (model_id, sha256) in [
-        ("mp.alphazero.v12", v12_entry.sha256.as_str()),
+        ("mp.alphazero.v13", v13_entry.sha256.as_str()),
         ("mp.alphazero.active", active_entry.sha256.as_str()),
     ] {
         let path = format!("/api/models/{model_id}");
@@ -802,21 +802,21 @@ fn missing_model_object_returns_404_on_if_none_match_and_wildcard() {
     // Once present in store, both exact ETag and wildcard return 304 with proper Cache-Control
     store
         .models
-        .insert(v12_entry.path.clone(), b"LLNN-V12-BYTES".to_vec());
-    let v12_etag = format!("\"{}\"", v12_entry.sha256);
-    for inm in [v12_etag.as_str(), "*"] {
+        .insert(v13_entry.path.clone(), b"LLNN-V13-BYTES".to_vec());
+    let v13_etag = format!("\"{}\"", v13_entry.sha256);
+    for inm in [v13_etag.as_str(), "*"] {
         let res = handle_request(
-            &req_with_if_none_match("/api/models/mp.alphazero.v12", inm),
+            &req_with_if_none_match("/api/models/mp.alphazero.v13", inm),
             &mut store,
         );
         assert_eq!(res.status, 304);
         assert_eq!(res.body, Vec::<u8>::new());
-        assert_eq!(res.headers.get("ETag"), Some(&v12_etag));
+        assert_eq!(res.headers.get("ETag"), Some(&v13_etag));
         assert_eq!(
             res.headers.get("Cache-Control").map(String::as_str),
             Some(IMMUTABLE_CACHE_CONTROL)
         );
-        assert_eq!(res.headers.get("X-Model-Sha256"), Some(&v12_entry.sha256));
+        assert_eq!(res.headers.get("X-Model-Sha256"), Some(&v13_entry.sha256));
     }
 }
 
@@ -1036,25 +1036,25 @@ fn model_if_none_match_304_skips_loading_full_model_bytes() {
     let manifest = canonical_model_manifest()
         .expect("canonical manifest")
         .clone();
-    let v12 = manifest
-        .get("mp.alphazero.v12")
-        .expect("mp.alphazero.v12")
+    let v13 = manifest
+        .get("mp.alphazero.v13")
+        .expect("mp.alphazero.v13")
         .clone();
     let mut inner = InMemoryStore::with_manifest(manifest);
     inner
         .models
-        .insert(v12.path.clone(), b"HEAVY-MODEL-BYTES".to_vec());
+        .insert(v13.path.clone(), b"HEAVY-MODEL-BYTES".to_vec());
 
     let mut store = CountingModelStore {
         inner,
         has_calls: Cell::new(0),
         get_bytes_calls: Cell::new(0),
     };
-    let etag = format!("\"{}\"", v12.sha256);
+    let etag = format!("\"{}\"", v13.sha256);
 
     // 304 Not Modified must check metadata via has_model() without reading full bytes
     let res_304 = handle_request(
-        &req_with_if_none_match("/api/models/mp.alphazero.v12", &etag),
+        &req_with_if_none_match("/api/models/mp.alphazero.v13", &etag),
         &mut store,
     );
     assert_eq!(res_304.status, 304);
@@ -1063,7 +1063,7 @@ fn model_if_none_match_304_skips_loading_full_model_bytes() {
 
     // 200 OK reads full model bytes once
     let res_200 = handle_request(
-        &req("GET", "/api/models/mp.alphazero.v12", Vec::new()),
+        &req("GET", "/api/models/mp.alphazero.v13", Vec::new()),
         &mut store,
     );
     assert_eq!(res_200.status, 200);

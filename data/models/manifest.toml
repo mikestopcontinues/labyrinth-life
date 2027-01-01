@@ -10,18 +10,18 @@ pillar = "player"
 family = "mp-alphazero"
 format = "LLNN"
 status = "active"
-path = "checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn"
-sha256 = "c738935ec265155b99b1ef69c348777dbbe1dfef6bb9c08b9384c3751c8253e5"
-notes = "Calibrated 8-round SWA (R11-R18, 11,520 games) v12 FiLM 6x512 ACTION_DIM=128 generalist covering OpenMarket, Chapters, SideHustle, LastLap, MidStride, and TwinExplorers (local artifact / Cloudflare R2 delivery, not tracked in Git)."
+path = "checkpoints/generalist-v13-film/alphazero-generalist-v13.llnn"
+sha256 = "38db5d9ee807915ea861f4bbcfed6d07eb33be0c80b286988c405a7e645ba9c6"
+notes = "Cleared 10-round SWA (R25-R34) v13 FiLM 6x512 ACTION_DIM=128 generalist (MP_ENCODER_HASH = 0x419b_39eb_ac5b_8c57) covering 14-axis algebraic RulesetSpec v4 incl. Single-Card Sanctuary, Philosophy Sanctuary, Charm peek-and-swap, Stealth local-teleport, Void draw1-pick-hand, and Playmat18 (local artifact / Cloudflare R2 delivery, not tracked in Git)."
 
-[models."mp.alphazero.v12"]
+[models."mp.alphazero.v13"]
 pillar = "player"
 family = "mp-alphazero"
 format = "LLNN"
 status = "active"
-path = "checkpoints/generalist-v12-clean/alphazero-generalist-v12.llnn"
-sha256 = "c738935ec265155b99b1ef69c348777dbbe1dfef6bb9c08b9384c3751c8253e5"
-notes = "Immutable version-pinned v12 FiLM 6x512 LLNN generalist (local artifact / Cloudflare R2 delivery, not tracked in Git)."
+path = "checkpoints/generalist-v13-film/alphazero-generalist-v13.llnn"
+sha256 = "38db5d9ee807915ea861f4bbcfed6d07eb33be0c80b286988c405a7e645ba9c6"
+notes = "Immutable version-pinned v13 SWA (R25-R34) FiLM 6x512 LLNN generalist (local artifact / Cloudflare R2 delivery, not tracked in Git)."
 
 [models."solo.alphazero.active"]
 pillar = "player"
