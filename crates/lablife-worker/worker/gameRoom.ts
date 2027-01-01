@@ -583,21 +583,27 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const meta = this.store.loadMeta();
-    const nowMs = Date.now();
-    const decision = evaluateAlarmExpiration(meta?.last_active_ms ?? null, nowMs, this.idleTtlMs());
-    if (decision.action === 'reschedule') {
-      this.lastAlarmScheduledAtMs = nowMs;
-      await this.ctx.storage.setAlarm(decision.nextAlarmMs);
-      return;
-    }
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meta = this.store.loadMeta();
+      const nowMs = Date.now();
+      const decision = evaluateAlarmExpiration(
+        meta?.last_active_ms ?? null,
+        nowMs,
+        this.idleTtlMs(),
+      );
+      if (decision.action === 'reschedule') {
+        this.lastAlarmScheduledAtMs = nowMs;
+        await this.ctx.storage.setAlarm(decision.nextAlarmMs);
+        return;
+      }
 
-    for (const ws of this.ctx.getWebSockets()) {
-      closeWsSafely(ws, 1001, 'room expired');
-    }
-    this.resetValidator();
-    await this.ctx.storage.deleteAll();
-    this.store.resetSchemaFlag();
-    this.lastAlarmScheduledAtMs = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        closeWsSafely(ws, 1001, 'room expired');
+      }
+      this.resetValidator();
+      this.store.resetSchemaFlag();
+      await this.ctx.storage.deleteAll();
+      this.lastAlarmScheduledAtMs = 0;
+    });
   }
 }

@@ -59,6 +59,7 @@
     readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
     readonly soloEntities?: SoloBoardEntities | null;
     readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
+    readonly resetKey?: string | number;
   }
 
   let {
@@ -77,26 +78,45 @@
     goalPowerFilter,
     soloEntities,
     cardBlurbOverrides,
+    resetKey = 0,
   }: Props = $props();
 
   const placedCards = $derived(Object.values(boardState.board));
   const boardKeys = $derived<CoordKey[]>(placedCards.map((c) => coordKey(c.coord)));
   let recentPlacedKey = $state<CoordKey | null>(null);
   let knownBoardKeys: Set<CoordKey> | null = null;
+  let lastResetKey: string | number | null = null;
   let snapPulseTimer: number | null = null;
 
   $effect(() => {
     const keys = boardKeys;
-    if (knownBoardKeys === null) {
+    const rk = resetKey;
+    if (knownBoardKeys === null || lastResetKey !== rk) {
+      lastResetKey = rk;
       knownBoardKeys = new Set(keys);
+      if (snapPulseTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(snapPulseTimer);
+        snapPulseTimer = null;
+      }
+      recentPlacedKey = null;
       return;
     }
+    const prevCount = knownBoardKeys.size;
     let addedKey: CoordKey | null = null;
+    let addedCount = 0;
     for (const k of keys) {
-      if (!knownBoardKeys.has(k)) addedKey = k;
+      if (!knownBoardKeys.has(k)) {
+        addedKey = k;
+        addedCount += 1;
+      }
     }
     knownBoardKeys = new Set(keys);
-    if (addedKey !== null && typeof window !== 'undefined') {
+    if (
+      addedCount === 1 &&
+      keys.length === prevCount + 1 &&
+      addedKey !== null &&
+      typeof window !== 'undefined'
+    ) {
       if (snapPulseTimer !== null) window.clearTimeout(snapPulseTimer);
       recentPlacedKey = addedKey;
       snapPulseTimer = window.setTimeout(() => {

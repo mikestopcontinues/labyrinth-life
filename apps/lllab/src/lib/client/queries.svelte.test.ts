@@ -156,4 +156,26 @@ describe('lllab Runes query cache bindings', () => {
     await getDynamicPageQuery('custom-report');
     expect(apiMocks.fetchDynamicPage).toHaveBeenCalledWith('custom-report');
   });
+
+  it('does not leave slot.loading stranded true when revalidateQueries fires during an unmounted prefetch', async () => {
+    let resolveFirst: ((value: { fingerprint: string }) => void) | undefined;
+    apiMocks.fetchManifest.mockImplementationOnce(
+      () =>
+        new Promise<{ fingerprint: string }>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const spec = manifestQuerySpec();
+    const pending = getManifestQuery();
+    const slot = spec.store.slot(spec.key);
+    expect(slot.loading).toBe(true);
+
+    // Invalidating clears inFlight; settling P1 with no superseding fetch must still clear loading.
+    revalidateQueries(['lllab:manifest']);
+    resolveFirst?.({ fingerprint: 'stale-1' });
+    await pending;
+    expect(slot.loading).toBe(false);
+    expect(slot.inFlight).toBeNull();
+  });
 });

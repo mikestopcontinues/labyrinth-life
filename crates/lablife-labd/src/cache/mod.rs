@@ -313,9 +313,11 @@ type SoloWaveMap = HashMap<String, WaveArchRaw>;
 type SoloWaveCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloWaveMap>)>;
 type SoloDatasetCacheMap = HashMap<PathBuf, (SqliteWalStamp, Arc<SoloDatasetDbSnap>)>;
 type SoloResponseCacheMap = HashMap<String, (SoloResponseCacheKey, Bytes)>;
+type SoloSurrogateCacheMap = HashMap<PathBuf, (SoloSurrogateCacheKey, Arc<SoloSurrogateSession>)>;
 type OverviewCacheMap = HashMap<Option<String>, (OverviewCacheKey, Bytes)>;
 
 const MAX_SOLO_RESPONSE_ENTRIES: usize = 32;
+const MAX_SOLO_SURROGATE_ENTRIES: usize = 8;
 const MAX_OVERVIEW_ENTRIES: usize = 16;
 
 /// Central stat- and `publishSeq`-validated cache attached to `LabdState`.
@@ -329,6 +331,7 @@ pub struct LabdCache {
     pub solo_overlay: StatFileCache<SoloAudienceOverlay>,
     pub ratings_store: StatFileCache<HumanRoleRatingsStore>,
     rules_rebuild_lock: tokio::sync::Mutex<()>,
+    solo_surrogate_rebuild_lock: tokio::sync::Mutex<()>,
     surrogate: StdMutex<Option<(SurrogateCacheKey, Arc<OnDemandSurrogateEngine>)>>,
     rules_snapshot: StdMutex<Option<(RulesSnapshotKey, Arc<RulesSnapshot>)>>,
     overview_bytes: StdMutex<OverviewCacheMap>,
@@ -336,7 +339,7 @@ pub struct LabdCache {
     solo_waves: StdMutex<SoloWaveCacheMap>,
     solo_datasets: StdMutex<SoloDatasetCacheMap>,
     solo_response_bytes: StdMutex<SoloResponseCacheMap>,
-    solo_surrogate: StdMutex<Option<(SoloSurrogateCacheKey, Arc<SoloSurrogateSession>)>>,
+    solo_surrogate: StdMutex<SoloSurrogateCacheMap>,
 }
 
 impl LabdCache {
@@ -486,13 +489,17 @@ impl LabdCache {
         lock_unpoison(&self.solo_datasets).insert(db_path, (stamp, val));
     }
 
+    pub async fn lock_solo_surrogate_rebuild(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.solo_surrogate_rebuild_lock.lock().await
+    }
+
     #[must_use]
     pub fn get_solo_surrogate(
         &self,
         key: &SoloSurrogateCacheKey,
     ) -> Option<Arc<SoloSurrogateSession>> {
         lock_unpoison(&self.solo_surrogate)
-            .as_ref()
+            .get(&key.db_path)
             .filter(|(k, _)| k == key)
             .map(|(_, v)| Arc::clone(v))
     }
@@ -502,7 +509,11 @@ impl LabdCache {
         key: SoloSurrogateCacheKey,
         session: Arc<SoloSurrogateSession>,
     ) {
-        *lock_unpoison(&self.solo_surrogate) = Some((key, session));
+        let mut guard = lock_unpoison(&self.solo_surrogate);
+        if !guard.contains_key(&key.db_path) && guard.len() >= MAX_SOLO_SURROGATE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key.db_path.clone(), (key, session));
     }
 }
 

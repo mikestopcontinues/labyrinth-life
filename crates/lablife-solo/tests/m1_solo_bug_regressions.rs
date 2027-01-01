@@ -411,10 +411,27 @@ fn bug3_wake_collapse_retains_shared_hex_until_final_pawn_leaves() {
     if let ArchetypeState::OtherYou(oy) = &mut b_stealth.mode {
         oy.lead_is_a = false;
     }
-    let stealth_dest =
-        best_connected_explorer_on(&b_stealth.board, &b_stealth.cards, dest_coord, None)
-            .expect("dest pos")
-            .pos;
+    let (partner_pos, stealth_dest) = (0..6u8)
+        .find_map(|edge| {
+            let pos = TilePos {
+                coord: shared,
+                world_edge: edge,
+                portal: Portal::Outer,
+            };
+            let sc = lablife_rules::graph::get_stealth_shortcuts(
+                &b_stealth.board,
+                &b_stealth.cards,
+                pos,
+                true,
+            );
+            sc.into_iter()
+                .find(|s| s.dest.coord != shared)
+                .map(|s| (pos, s.dest))
+        })
+        .expect("stealth shortcut off shared hex");
+    if let ArchetypeState::OtherYou(oy) = &mut b_stealth.mode {
+        oy.partner.pos = partner_pos;
+    }
     b_stealth.phase = SoloPhase::ResolvePower {
         power: Power::Stealth,
         source_card_id: b_stealth.hand[0],
@@ -615,8 +632,14 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
     } else {
         panic!("expected OtherYou");
     };
+    let played_card_id = st_ct
+        .cards
+        .iter()
+        .find(|c| c.powers.contains(&power_on_b))
+        .expect("card with power_on_b")
+        .id;
     st_ct.phase = SoloPhase::ChoosePower {
-        played_card_id: st_ct.hand[0],
+        played_card_id,
         is_greed_bonus: false,
         greed_depth: 0,
     };
@@ -690,8 +713,14 @@ fn bug5_other_you_cross_twin_spent_no_fallback_and_mentor_eye_contact_independen
     st_mt.unseen_reserve = Arc::from(res);
 
     // 1. Trigger Mentor via ChoosePower -> sets mentor_triggered_this_turn ONLY!
+    let mentor_played_card = st_mt
+        .cards
+        .iter()
+        .find(|c| c.powers.contains(&mentor_power))
+        .expect("card with mentor_power")
+        .id;
     st_mt.phase = SoloPhase::ChoosePower {
-        played_card_id: st_mt.hand[0],
+        played_card_id: mentor_played_card,
         is_greed_bonus: false,
         greed_depth: 0,
     };
@@ -977,5 +1006,217 @@ fn bug6_playmat_r3_pm9_wraparound_connectivity_sightline_and_npc_steps() {
         );
         assert_eq!(resolve_outer_neighbor(rim_a, rim_edge, Some(pm9)).0, rim_b);
         assert_eq!(sh.hunters[0].gaze_edge, cont_edge);
+    }
+}
+
+#[test]
+fn solo_kernel_rejects_mismatched_resolve_power_and_occupied_targets_directly() {
+    use lablife_solo::engine::{apply_action, apply_action_mut, get_all_legal_actions};
+    use lablife_solo::session::SoloSession;
+    use lablife_solo::types::{SoloAction, SoloPhase};
+
+    let cards = test_deck();
+    let cfg = SoloConfig::shadow_hunt_baseline();
+    let mut state =
+        create_solo_game("kernel-guard-test", cfg.clone(), cards.clone()).expect("game");
+
+    // Enter ResolvePower for Curiosity, then attempt an illegal PowerKnowHow on the explorer's hex.
+    let exp_coord = state.explorer.pos.coord;
+    state.phase = SoloPhase::ResolvePower {
+        power: lablife_rules::types::Power::Curiosity,
+        source_card_id: state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let wrong_power = SoloAction::PowerKnowHow { coord: exp_coord };
+    assert!(
+        apply_action(&state, wrong_power).is_err(),
+        "apply_action must reject mismatched power variant in ResolvePower"
+    );
+    assert!(
+        apply_action_mut(&mut state.clone(), wrong_power).is_err(),
+        "apply_action_mut must reject mismatched power variant in ResolvePower"
+    );
+
+    // Even when KnowHow is the expected power, targeting the occupied explorer hex must fail.
+    let mut kh_cfg = SoloConfig::shadow_hunt_baseline();
+    kh_cfg.common.defense_slot = DefenseSlot::KnowHow;
+    let mut kh_state = create_solo_game("kernel-kh-occ", kh_cfg, cards.clone()).expect("kh game");
+    let kh_exp = kh_state.explorer.pos.coord;
+    kh_state.phase = SoloPhase::ResolvePower {
+        power: lablife_rules::types::Power::KnowHow,
+        source_card_id: kh_state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    assert!(
+        apply_action_mut(
+            &mut kh_state.clone(),
+            SoloAction::PowerKnowHow { coord: kh_exp }
+        )
+        .is_err(),
+        "PowerKnowHow must reject deleting the Explorer's own hex"
+    );
+
+    // Verify single-action SoloSession::apply accepts every legal action cleanly across 4 modes.
+    for (seed, mode_cfg) in [
+        ("val-oy", SoloConfig::other_you_baseline()),
+        ("val-sh", SoloConfig::shadow_hunt_baseline()),
+        ("val-uw", SoloConfig::usurpers_wake_baseline()),
+        ("val-pt", SoloConfig::patron_tour_baseline()),
+    ] {
+        let mut sess = SoloSession::new(seed, mode_cfg, cards.clone()).expect("session");
+        for step in 0..40usize {
+            if sess.is_game_over() {
+                break;
+            }
+            let legal = get_all_legal_actions(sess.state());
+            assert!(!legal.is_empty(), "{seed} step {step} had no legal actions");
+            let chosen = legal[step % legal.len()];
+            sess.apply(chosen)
+                .expect("every get_all_legal_actions entry must pass SoloSession::apply");
+        }
+    }
+}
+
+#[test]
+fn solo_single_action_validator_handles_extreme_coords_deviance_order_and_brawn_rim() {
+    use lablife_rules::types::{PlacedCard, Power};
+    use lablife_solo::config::BoardGeometry;
+    use lablife_solo::engine::{apply_action, get_all_legal_actions};
+
+    let cards = test_deck();
+
+    // 1. Extreme i16 coords must return Err(IllegalAction), never overflow neighbor arithmetic.
+    let mut open_cfg = SoloConfig::shadow_hunt_baseline();
+    open_cfg.common.board = BoardGeometry::OpenTable;
+    let mut open_state = create_solo_game("extreme-coord", open_cfg, cards.clone()).expect("open");
+    open_state.phase = SoloPhase::PlayCard {
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let extreme_play = SoloAction::PlayCard {
+        card_id: open_state.hand[0],
+        coord: HexCoord::new(i16::MAX, i16::MIN),
+        rotation: 0,
+    };
+    assert!(apply_action(&open_state, extreme_play).is_err());
+
+    // 2. Reversed Deviance pairs must be rejected so validate_single_action matches enumeration.
+    let mut dev_state = create_solo_game(
+        "deviance-order",
+        SoloConfig::patron_tour_baseline(),
+        cards.clone(),
+    )
+    .expect("dev");
+    dev_state.phase = SoloPhase::ResolvePower {
+        power: Power::Deviance,
+        source_card_id: dev_state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let dev_legal = get_all_legal_actions(&dev_state);
+    if let Some(SoloAction::PowerDeviance {
+        coord_a,
+        coord_b,
+        rotation_a,
+        rotation_b,
+    }) = dev_legal.first().copied()
+    {
+        assert!(
+            apply_action(
+                &dev_state,
+                SoloAction::PowerDeviance {
+                    coord_a,
+                    coord_b,
+                    rotation_a,
+                    rotation_b,
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            apply_action(
+                &dev_state,
+                SoloAction::PowerDeviance {
+                    coord_a: coord_b,
+                    coord_b: coord_a,
+                    rotation_a: rotation_b,
+                    rotation_b: rotation_a,
+                }
+            )
+            .is_err(),
+            "reversed Deviance pair must be rejected by strict validator"
+        );
+    }
+
+    // 3. Playmat rim Brawn: place uninhabited rim cards on PlaymatR3Pm18 so rim-loop portal
+    // connections are exercised, and assert every enumerated Brawn move passes `apply_action`.
+    let mut pm_cfg = SoloConfig::shadow_hunt_baseline();
+    pm_cfg.common.board = BoardGeometry::PlaymatR3Pm18;
+    let mut pm_state = create_solo_game("brawn-rim-test", pm_cfg, cards).expect("pm");
+    let playmat = pm_state.config.common.board.playmat_spec();
+    let rim_from = HexCoord::new(3, 0);
+    let rim_to = HexCoord::new(3, -1);
+    let rim_partner = lablife_rules::hex::ALL_EDGES
+        .iter()
+        .map(|&e| lablife_rules::graph::resolve_outer_neighbor(rim_to, e, playmat).0)
+        .find(|&nc| nc != rim_from && nc != rim_to && !pm_state.board.contains_key(&nc))
+        .expect("Playmat18 rim loop partner for (3,-1)");
+    let mut open_cards: Vec<_> = pm_state
+        .draw_pile
+        .iter()
+        .copied()
+        .filter(|&cid| {
+            pm_state
+                .card(cid)
+                .tiles
+                .iter()
+                .all(|t| !matches!(t, TileType::Wall))
+        })
+        .collect();
+    if open_cards.len() < 2 {
+        open_cards = pm_state.draw_pile.clone();
+        open_cards.sort_by_key(|&cid| {
+            std::cmp::Reverse(
+                pm_state
+                    .card(cid)
+                    .tiles
+                    .iter()
+                    .filter(|t| !matches!(t, TileType::Wall))
+                    .count(),
+            )
+        });
+    }
+    let best_card = open_cards[0];
+    let partner_card = open_cards[1];
+    pm_state
+        .draw_pile
+        .retain(|&c| c != best_card && c != partner_card);
+    pm_state
+        .board
+        .insert(rim_from, PlacedCard::new(best_card, rim_from, 0));
+    pm_state
+        .board
+        .insert(rim_partner, PlacedCard::new(partner_card, rim_partner, 0));
+    pm_state.phase = SoloPhase::ResolvePower {
+        power: Power::Brawn,
+        source_card_id: pm_state.hand[0],
+        is_greed_bonus: false,
+        greed_depth: 0,
+    };
+    let brawn_legal = get_all_legal_actions(&pm_state);
+    assert!(
+        brawn_legal.iter().any(|act| matches!(
+            act,
+            SoloAction::PowerBrawn { from, to, .. } if *from == rim_from && *to == rim_to
+        )),
+        "expected legal Playmat18 rim Brawn move from {rim_from:?} to {rim_to:?}"
+    );
+    for act in brawn_legal {
+        assert!(
+            apply_action(&pm_state, act).is_ok(),
+            "every enumerated Playmat18 Brawn action must pass apply_action: {act:?}"
+        );
     }
 }

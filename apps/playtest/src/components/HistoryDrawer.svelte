@@ -35,7 +35,7 @@
 </script>
 
 {#if open}
-  <aside class={styles.drawer} aria-label="Turn history and replay">
+  <aside class={styles.drawer} aria-label="Turn history and replay" data-playtest-overlay="true">
     <header class={styles.drawerHeader}>
       <div>
         <h2>Turn Log</h2>

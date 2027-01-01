@@ -131,118 +131,120 @@ pub(crate) async fn load_solo_dataset_db_snap(
         return Ok(hit);
     }
 
-    let Some((
-        _,
-        post_wal_stamp,
-        mtime_iso,
-        (pre_wal_stamp, run_json, configs, config_jsons, ablations),
-    )) = cache
+    let Some((_, post_wal_stamp, mtime_iso, (pre_wal_stamp, raw_snap))) = cache
         .pools
         .open_consistent(db_path, 2, |cp| async move {
             let pre_wal = stat_sqlite_wal(db_path).map(|(w, _)| w);
             let mut tx = cp.pool.begin().await?;
             let snap = SoloSqliteReader::read_dataset_snapshot(&mut tx).await?;
             tx.commit().await?;
-
-            let run_json = snap.run.map(|r| {
-                json!({
-                    "runId": r.run_id,
-                    "startedAt": r.started_at,
-                    "gitSha": r.git_sha,
-                    "host": r.host,
-                    "gamesPerTier": r.games_per_tier,
-                    "notes": r.notes,
-                })
-            });
-
-            let mut evals_by_cfg: HashMap<String, Vec<Value>> = HashMap::new();
-            for e in snap.evals {
-                if e.agent_tier.starts_with("screen_") {
-                    continue;
-                }
-                evals_by_cfg.entry(e.config_id).or_default().push(json!({
-                    "agentTier": e.agent_tier,
-                    "numGames": e.num_games,
-                    "winRate": e.win_rate,
-                    "avgTurns": e.avg_turns,
-                    "avgProgressNorm": e.avg_progress_norm,
-                    "zeroExitRate": e.zero_exit_rate,
-                    "pureRotaryRate": e.pure_rotary_rate,
-                    "stallRotaryRate": e.stall_rotary_rate,
-                    "uniqueCoordRatio": e.unique_coord_ratio,
-                    "charmCmdPickRate": e.charm_cmd_pick_rate,
-                    "charmCmdOfferRate": e.charm_cmd_offer_rate,
-                    "sanctuaryUseRate": e.sanctuary_use_rate,
-                    "clutchRate": e.clutch_rate,
-                    "walkingDeadFrac": e.walking_dead_frac,
-                    "avgQGap": e.avg_q_gap,
-                    "avgMaxNoProgress": e.avg_max_no_progress,
-                    "minPowerPickRate": e.min_power_pick_rate,
-                    "defeatReasons": parse_json_str(&e.defeat_reasons_json, json!({})),
-                    "powerOffered": parse_json_str(&e.power_offered_json, json!([])),
-                    "powerPicked": parse_json_str(&e.power_picked_json, json!([])),
-                    "modeMetrics": parse_json_str(&e.mode_metrics_json, json!({})),
-                }));
-            }
-
-            let mut configs = Vec::with_capacity(snap.configs.len());
-            let mut config_jsons = HashMap::with_capacity(snap.configs.len());
-            for c in snap.configs {
-                let common_axes = extract_common_solo_chips(&c.config_json);
-                if !c.config_json.is_empty() {
-                    config_jsons.insert(c.config_id.clone(), c.config_json);
-                }
-                let mut tiers = evals_by_cfg.remove(&c.config_id).unwrap_or_default();
-                tiers.sort_by_key(|t| {
-                    let k = t.get("agentTier").and_then(Value::as_str).unwrap_or("");
-                    TIER_ORDER
-                        .iter()
-                        .position(|&x| x == k)
-                        .unwrap_or(TIER_ORDER.len())
-                });
-                configs.push(json!({
-                    "configId": c.config_id,
-                    "archetype": c.archetype,
-                    "label": c.label,
-                    "isControl": c.is_control,
-                    "commonAxes": common_axes,
-                    "score": {
-                        "total": c.total,
-                        "sk": c.sk,
-                        "dr": c.dr,
-                        "tn": c.tn,
-                        "ae": c.ae,
-                        "sf": c.sf,
-                        "mn": c.mn,
-                        "passPhase0": c.pass_phase0,
-                        "notes": c.notes,
-                    },
-                    "tiers": tiers,
-                }));
-            }
-
-            let ablations: Vec<Value> = snap
-                .ablations
-                .into_iter()
-                .map(|a| {
-                    json!({
-                        "baseConfigId": a.base_config_id,
-                        "ablationConfigId": a.ablation_config_id,
-                        "ablationKind": a.ablation_kind,
-                        "winRateDelta": a.win_rate_delta,
-                        "progressDelta": a.progress_delta,
-                        "policyJsd": a.policy_jsd,
-                        "numSeeds": a.num_seeds,
-                    })
-                })
-                .collect();
-
-            Ok((pre_wal, run_json, configs, config_jsons, ablations))
+            Ok((pre_wal, snap))
         })
         .await?
     else {
         return Ok(empty());
     };
+
+    let (run_json, configs, config_jsons, ablations) = tokio::task::spawn_blocking(move || {
+        let run_json = raw_snap.run.map(|r| {
+            json!({
+                "runId": r.run_id,
+                "startedAt": r.started_at,
+                "gitSha": r.git_sha,
+                "host": r.host,
+                "gamesPerTier": r.games_per_tier,
+                "notes": r.notes,
+            })
+        });
+
+        let mut evals_by_cfg: HashMap<String, Vec<Value>> = HashMap::new();
+        for e in raw_snap.evals {
+            if e.agent_tier.starts_with("screen_") {
+                continue;
+            }
+            evals_by_cfg.entry(e.config_id).or_default().push(json!({
+                "agentTier": e.agent_tier,
+                "numGames": e.num_games,
+                "winRate": e.win_rate,
+                "avgTurns": e.avg_turns,
+                "avgProgressNorm": e.avg_progress_norm,
+                "zeroExitRate": e.zero_exit_rate,
+                "pureRotaryRate": e.pure_rotary_rate,
+                "stallRotaryRate": e.stall_rotary_rate,
+                "uniqueCoordRatio": e.unique_coord_ratio,
+                "charmCmdPickRate": e.charm_cmd_pick_rate,
+                "charmCmdOfferRate": e.charm_cmd_offer_rate,
+                "sanctuaryUseRate": e.sanctuary_use_rate,
+                "clutchRate": e.clutch_rate,
+                "walkingDeadFrac": e.walking_dead_frac,
+                "avgQGap": e.avg_q_gap,
+                "avgMaxNoProgress": e.avg_max_no_progress,
+                "minPowerPickRate": e.min_power_pick_rate,
+                "defeatReasons": parse_json_str(&e.defeat_reasons_json, json!({})),
+                "powerOffered": parse_json_str(&e.power_offered_json, json!([])),
+                "powerPicked": parse_json_str(&e.power_picked_json, json!([])),
+                "modeMetrics": parse_json_str(&e.mode_metrics_json, json!({})),
+            }));
+        }
+
+        let mut configs = Vec::with_capacity(raw_snap.configs.len());
+        let mut config_jsons = HashMap::with_capacity(raw_snap.configs.len());
+        for c in raw_snap.configs {
+            let common_axes = extract_common_solo_chips(&c.config_json);
+            if !c.config_json.is_empty() {
+                config_jsons.insert(c.config_id.clone(), c.config_json);
+            }
+            let mut tiers = evals_by_cfg.remove(&c.config_id).unwrap_or_default();
+            tiers.sort_by_key(|t| {
+                let k = t.get("agentTier").and_then(Value::as_str).unwrap_or("");
+                TIER_ORDER
+                    .iter()
+                    .position(|&x| x == k)
+                    .unwrap_or(TIER_ORDER.len())
+            });
+            configs.push(json!({
+                "configId": c.config_id,
+                "archetype": c.archetype,
+                "label": c.label,
+                "isControl": c.is_control,
+                "commonAxes": common_axes,
+                "score": {
+                    "total": c.total,
+                    "sk": c.sk,
+                    "dr": c.dr,
+                    "tn": c.tn,
+                    "ae": c.ae,
+                    "sf": c.sf,
+                    "mn": c.mn,
+                    "passPhase0": c.pass_phase0,
+                    "notes": c.notes,
+                },
+                "tiers": tiers,
+            }));
+        }
+
+        let ablations: Vec<Value> = raw_snap
+            .ablations
+            .into_iter()
+            .map(|a| {
+                json!({
+                    "baseConfigId": a.base_config_id,
+                    "ablationConfigId": a.ablation_config_id,
+                    "ablationKind": a.ablation_kind,
+                    "winRateDelta": a.win_rate_delta,
+                    "progressDelta": a.progress_delta,
+                    "policyJsd": a.policy_jsd,
+                    "numSeeds": a.num_seeds,
+                })
+            })
+            .collect();
+
+        (run_json, configs, config_jsons, ablations)
+    })
+    .await
+    .map_err(|e| {
+        crate::error::LabdError::Internal(anyhow::anyhow!("solo db parse task failed: {e}"))
+    })?;
 
     let snap = Arc::new(SoloDatasetDbSnap {
         updated_at: Some(mtime_iso),

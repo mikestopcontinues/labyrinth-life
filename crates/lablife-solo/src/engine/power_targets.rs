@@ -16,6 +16,23 @@ use lablife_rules::graph::{
 use lablife_rules::hex::{ALL_EDGES, hex_distance};
 use lablife_rules::types::{CardId, Facing, HexCoord, PlacedCard, Power};
 
+/// Canonical sort key shared by Deviance enumeration (`cap > 2` / `get_all_legal_actions`) and
+/// strict single-action validation so pair ordering `(coord_a, coord_b)` stays bit-identical.
+pub(super) fn deviance_sort_key(
+    lead_coord: HexCoord,
+    ref_edge: u8,
+    anchors: &[HexCoord],
+    c: HexCoord,
+) -> (i16, i16, u8, i16, i16) {
+    let min_d = anchors
+        .iter()
+        .map(|&a| hex_distance(c, a))
+        .min()
+        .unwrap_or(0);
+    let sec = hex_sector_relative(lead_coord, c, ref_edge);
+    (min_d, hex_distance(c, lead_coord), sec, c.q, c.r)
+}
+
 pub(super) fn collect_power_targets(
     state: &SoloState,
     power: Power,
@@ -216,21 +233,29 @@ pub(super) fn collect_power_targets(
                 let lead_coord = lead_exp.pos.coord;
                 let ref_edge = lead_exp.pos.world_edge;
                 let anchors = objective_anchors(state);
-                uninh.sort_by_key(|&c| {
-                    let min_d = anchors
-                        .iter()
-                        .map(|&a| hex_distance(c, a))
-                        .min()
-                        .unwrap_or(0);
-                    let sec = hex_sector_relative(lead_coord, c, ref_edge);
-                    (min_d, hex_distance(c, lead_coord), sec, c.q, c.r)
-                });
+                uninh.sort_by_key(|&c| deviance_sort_key(lead_coord, ref_edge, &anchors, c));
             }
             let before = BeforeConnectivity::new(&state.board, &state.cards, playmat);
             for i in 0..uninh.len() {
                 for j in (i + 1)..uninh.len() {
-                    let ca = uninh[i];
-                    let cb = uninh[j];
+                    let (mut ca, mut cb) = (uninh[i], uninh[j]);
+                    if cap <= 2 {
+                        let lead_exp = get_actor_explorer(state, lead_actor(state));
+                        let anchors = objective_anchors(state);
+                        if deviance_sort_key(
+                            lead_exp.pos.coord,
+                            lead_exp.pos.world_edge,
+                            &anchors,
+                            ca,
+                        ) > deviance_sort_key(
+                            lead_exp.pos.coord,
+                            lead_exp.pos.world_edge,
+                            &anchors,
+                            cb,
+                        ) {
+                            std::mem::swap(&mut ca, &mut cb);
+                        }
+                    }
                     let (Some(pa), Some(pb)) = (state.board.get(&ca), state.board.get(&cb)) else {
                         continue;
                     };
@@ -389,6 +414,8 @@ pub(super) fn collect_power_targets(
             }
         }
         Power::Greed => {
+            // Keep exact parity with live solo-v7b / Wave 6.5 rollouts until a coordinated solo
+            // rules wave resolves the latent turn_chain_powers_mask Greed fizzle behavior.
             if is_power_live(state, Power::Greed) {
                 out.push(SoloAction::PowerGreed);
             }

@@ -103,6 +103,10 @@ const isInteractiveKeyTarget = (target: EventTarget | null): boolean =>
   target instanceof Element &&
   Boolean(target.closest(INTERACTIVE_SELECTOR));
 
+export const hasBlockingPlaytestOverlay = (): boolean =>
+  typeof document !== 'undefined' &&
+  document.querySelector('[role="dialog"], [role="menu"], [data-playtest-overlay="true"]') !== null;
+
 export const shouldIgnoreGlobalShortcut = (
   e: Pick<
     KeyboardEvent,

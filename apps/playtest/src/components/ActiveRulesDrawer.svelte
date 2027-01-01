@@ -66,7 +66,7 @@
 </script>
 
 {#if open}
-  <aside class={styles.drawer} aria-label="Active ruleset and diffs">
+  <aside class={styles.drawer} aria-label="Active ruleset and diffs" data-playtest-overlay="true">
     <header class={styles.header}>
       <div>
         <h2>Active Rules</h2>

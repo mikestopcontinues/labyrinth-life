@@ -16,7 +16,10 @@ use audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxPortfolio, LiveSharedBoxSummary,
     attach_live_solo_audience,
 };
-use swaps::{SoloSingleKnobSwap, compute_single_knob_swaps_by_config};
+use swaps::{
+    SoloSingleKnobSwap, collect_tuner_unsupported_config_ids, compute_single_knob_swaps_by_config,
+    compute_single_knob_swaps_by_config_filtered,
+};
 
 use crate::cache::{
     FileStamp, LabdCache, SoloResponseCacheKey, SqliteWalStamp, read_json_value_blocking,
@@ -407,6 +410,14 @@ async fn load_convergence_by_archetype(
     (Value::Object(out), had_wave_error)
 }
 
+/// Above this config count, Bayes datasets serve live 1-knob neighbors on demand via
+/// `POST /api/solo/tuner` (`tunerAxes`) rather than embedding a multi-megabyte inline swap map.
+const BAYES_INLINE_SWAPS_MAX_CONFIGS: usize = 250;
+
+fn should_omit_inline_swaps(dataset_key: &str, config_count: usize) -> bool {
+    is_bayes_dataset(dataset_key) && config_count > BAYES_INLINE_SWAPS_MAX_CONFIGS
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SoloDatasetWire<'a> {
@@ -502,8 +513,23 @@ pub async fn load_solo_dataset_bytes_cached(
             base_mp_source,
             DEFAULT_SOLO_VOTER_SHARE,
         );
+        // Large Bayes datasets serve live 1-knob neighbors on demand via `POST /api/solo/tuner`
+        // (`tunerAxes`) for Wave-6 mapped configs; keep exact inline swaps ONLY for tuner-unsupported
+        // configs (controls / unmapped schemas) so large Bayes payloads drop ~30 MB of unused JSON
+        // with zero fallback regression.
         let single_knob_swaps_by_config =
-            compute_single_knob_swaps_by_config(&configs_owned, jsons);
+            if should_omit_inline_swaps(&ds_key_owned, configs_owned.len()) {
+                match collect_tuner_unsupported_config_ids(&configs_owned, jsons) {
+                    Some(unsupported_ids) => compute_single_knob_swaps_by_config_filtered(
+                        &configs_owned,
+                        jsons,
+                        Some(&unsupported_ids),
+                    ),
+                    None => compute_single_knob_swaps_by_config(&configs_owned, jsons),
+                }
+            } else {
+                compute_single_knob_swaps_by_config(&configs_owned, jsons)
+            };
         let ablations = db_snap.as_ref().map_or(&[][..], |s| s.ablations.as_slice());
         let wire = SoloDatasetWire {
             ready: !configs_owned.is_empty(),
@@ -554,4 +580,23 @@ pub async fn load_solo_dataset_cached(
 /// `GET /api/solo?dataset=<key>` (standalone uncached helper for unit tests).
 pub async fn load_solo_dataset(cfg: &LabdConfig, requested: Option<&str>) -> LabdResult<Value> {
     load_solo_dataset_cached(cfg, &LabdCache::new(), requested).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omits_inline_swaps_only_for_large_bayes_datasets() {
+        assert!(!should_omit_inline_swaps(
+            "bayes-wave65",
+            BAYES_INLINE_SWAPS_MAX_CONFIGS
+        ));
+        assert!(should_omit_inline_swaps(
+            "bayes-wave65",
+            BAYES_INLINE_SWAPS_MAX_CONFIGS + 1
+        ));
+        assert!(should_omit_inline_swaps("bayes", 5_000));
+        assert!(!should_omit_inline_swaps("wave5-final", 5_000));
+    }
 }

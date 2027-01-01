@@ -4,7 +4,7 @@
   import { buildSoloSearchParams, rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
   import { useSoloSession } from '../controllers/useSoloSession.svelte';
   import styles from '../pages/PlayPage.module.css';
-  import { shouldIgnoreGlobalShortcut } from '../playHelpers';
+  import { hasBlockingPlaytestOverlay, shouldIgnoreGlobalShortcut } from '../playHelpers';
   import { paths } from '../router';
   import { getSoloPowerDescriptionOverrides, SOLO_CARD_BLURB_OVERRIDES } from '../soloRulesCopy';
   import FloatingHandDock from './FloatingHandDock.svelte';
@@ -90,7 +90,15 @@
       return;
     }
 
-    if (showHowToPlay || feedbackOpen || inspectedCard !== null) return;
+    if (
+      showHowToPlay ||
+      feedbackOpen ||
+      inspectedCard !== null ||
+      historyOpen ||
+      hasBlockingPlaytestOverlay()
+    ) {
+      return;
+    }
     const st = solo.state();
     if (!st || st.phase.kind === 'game-over') return;
 
@@ -175,6 +183,7 @@
         stagedOverlay={solo.stagedOverlay()}
         soloEntities={solo.soloEntities()}
         cardBlurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
+        resetKey={`${String(solo.sessionEpoch())}|${String(solo.rewindEpoch())}`}
       />
     </main>
 

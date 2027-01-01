@@ -282,6 +282,16 @@ async fn push_config_json_to_cosmo(host: &str, json_bytes: &[u8]) -> Result<(), 
 /// `POST /api/solo/sweep-config` validating strictly, writing atomically locally on
 /// `spawn_blocking`, and pushing atomically over SSH when `cfg.solo_cosmo_host` is configured.
 pub async fn save_solo_sweep_config(cfg: &LabdConfig, input: Value) -> LabdResult<Value> {
+    save_solo_sweep_config_locked(cfg, input, None).await
+}
+
+/// Cancellation-safe variant of `save_solo_sweep_config` holding `guard` inside the blocking
+/// atomic disk write and across any subsequent Cosmo SSH push.
+pub async fn save_solo_sweep_config_locked(
+    cfg: &LabdConfig,
+    input: Value,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> LabdResult<Value> {
     let space = try_canonical_wave6_multi_mode_space()?;
     let mut parsed: MultiModeSweepConfig = serde_json::from_value(input)
         .map_err(|e| LabdError::BadRequest(format!("invalid solo sweep config payload: {e}")))?;
@@ -305,11 +315,13 @@ pub async fn save_solo_sweep_config(cfg: &LabdConfig, input: Value) -> LabdResul
 
     let path = cfg.solo_sweep_config_path();
     let parsed_for_write = parsed.clone();
-    tokio::task::spawn_blocking(move || write_json_atomic(&path, &parsed_for_write))
-        .await
-        .map_err(|e| {
-            LabdError::Internal(anyhow::anyhow!("sweep config write task failed: {e}"))
-        })??;
+    let (_guard, write_res) = tokio::task::spawn_blocking(move || {
+        let res = write_json_atomic(&path, &parsed_for_write);
+        (guard, res)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("sweep config write task failed: {e}")))?;
+    write_res?;
 
     let (cosmo_synced, cosmo_error) = match cfg.solo_cosmo_host.as_deref() {
         None => (false, None),

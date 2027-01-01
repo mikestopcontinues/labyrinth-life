@@ -434,4 +434,40 @@ describe('playtest AI worker', () => {
     expect(mergeSimulationReports([singleRes.reportA])).toBe(singleRes.reportA);
     singleClient.dispose();
   });
+
+  it('re-warms the replacement worker after aborting an in-flight AlphaZero turn', async () => {
+    const posted: AiWorkerRequest[] = [];
+    let created = 0;
+    let terminated = 0;
+    const client = createAiWorkerClient(() => {
+      created += 1;
+      return {
+        postMessage: (msg) => {
+          posted.push(msg);
+        },
+        terminate: () => {
+          terminated += 1;
+        },
+        addEventListener: () => {},
+      };
+    });
+
+    client.warmUp();
+    expect(created).toBe(1);
+    expect(posted.filter((m) => m.type === 'warm-up')).toHaveLength(1);
+
+    const ac = new AbortController();
+    const req = client.chooseAiAction(
+      { replayJson: '{}', difficulty: 'az-club', rngSeed: 'az-abort-rewarm' },
+      ac.signal,
+    );
+    ac.abort();
+    await expect(req).rejects.toSatisfy((err: unknown) => isAbortError(err));
+    expect(terminated).toBe(1);
+    expect(created).toBe(2);
+    expect(posted.filter((m) => m.type === 'warm-up')).toHaveLength(2);
+
+    client.dispose();
+    expect(terminated).toBe(2);
+  });
 });

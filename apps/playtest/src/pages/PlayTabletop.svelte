@@ -17,7 +17,11 @@
   import { useAiTurnScheduler } from '../controllers/useAiTurnScheduler.svelte';
   import { usePlaySession } from '../controllers/usePlaySession.svelte';
   import { useTabletopStaging } from '../controllers/useTabletopStaging.svelte';
-  import { isCardKnownToPlayer, shouldIgnoreGlobalShortcut } from '../playHelpers';
+  import {
+    hasBlockingPlaytestOverlay,
+    isCardKnownToPlayer,
+    shouldIgnoreGlobalShortcut,
+  } from '../playHelpers';
   import { paths } from '../router';
   import styles from './PlayPage.module.css';
 
@@ -125,6 +129,7 @@
     if (
       (e.key === 'h' || e.key === 'H') &&
       inspectedCard === null &&
+      goalOverlayPlayerId === null &&
       !showHowToPlay &&
       !feedbackOpen
     ) {
@@ -134,7 +139,15 @@
       return;
     }
 
-    if (showHowToPlay || feedbackOpen || inspectedCard !== null || goalOverlayPlayerId !== null) {
+    if (
+      showHowToPlay ||
+      feedbackOpen ||
+      inspectedCard !== null ||
+      goalOverlayPlayerId !== null ||
+      rulesOpen ||
+      historyOpen ||
+      hasBlockingPlaytestOverlay()
+    ) {
       return;
     }
     if (session.interactionMode().kind !== 'live-human') return;
@@ -271,6 +284,7 @@
       stagedOverlay={staging.stagedOverlay()}
       goalPowerFilter={goalFilter}
       cardBlurbOverrides={overrides.blurbOverrides}
+      resetKey={`${String(sessionEpoch)}|${String(session.rewindEpoch())}|${session.replayIndex() === null ? 'live' : String(session.replayIndex())}`}
     />
   </main>
 

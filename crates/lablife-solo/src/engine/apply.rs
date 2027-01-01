@@ -2,6 +2,7 @@ use super::legal_actions::is_power_live;
 use super::movement::resolve_step_move;
 use super::powers::apply_power_resolution;
 use super::turn_flow::{advance_after_power, begin_primary_move_phase, resume_after_move};
+use super::validate::validate_single_action;
 use crate::cards::{draw_top, push_bottom_known};
 use crate::config::{OtherYouSynergy, SoloArchetypeConfig, SoloLuckMode, SoloTurnOrderMode};
 use crate::error::SoloError;
@@ -12,8 +13,9 @@ use crate::types::{
 use lablife_rules::hex::hex_distance;
 use lablife_rules::types::{PlacedCard, Power};
 
-/// Applies a single legal `SoloAction` purely, returning a new `SoloState`.
+/// Validates and applies a single `SoloAction` purely, returning a new `SoloState`.
 pub fn apply_action(prev: &SoloState, action: SoloAction) -> Result<SoloState, SoloError> {
+    validate_single_action(prev, action)?;
     let mut state = prev.clone();
     apply_action_mut(&mut state, action)?;
     Ok(state)
@@ -122,6 +124,11 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
             else {
                 return Err(SoloError::InvalidPhase("not in ChoosePower"));
             };
+            if !state.card(played_card_id).powers.contains(&power) {
+                return Err(SoloError::IllegalAction {
+                    action: SoloAction::ChoosePower { power },
+                });
+            }
             if !is_power_live(state, power) {
                 return Err(SoloError::PowerNotLive);
             }
@@ -237,16 +244,17 @@ pub fn apply_action_mut(state: &mut SoloState, action: SoloAction) -> Result<(),
         | SoloAction::PowerGreed
         | SoloAction::PowerLust { .. }) => {
             let SoloPhase::ResolvePower {
+                power: expected_power,
                 is_greed_bonus,
                 greed_depth,
                 source_card_id,
-                ..
             } = state.phase
             else {
                 return Err(SoloError::InvalidPhase("not in ResolvePower"));
             };
             apply_power_resolution(
                 state,
+                expected_power,
                 power_act,
                 source_card_id,
                 is_greed_bonus,

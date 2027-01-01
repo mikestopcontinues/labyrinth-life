@@ -242,7 +242,34 @@ fn pure_on_demand_surrogate_and_cqr_v3_contract_parity() {
         );
     }
 
-    // Invalid blob unpacking returns typed LabError
+    // Invalid blob unpacking and short cell vectors return typed LabError without panicking
     assert!(unpack_beta_f32(&[0u8; 3], 1).is_err());
     assert!(unpack_cov_upper_f32(&[0u8; 4], 3).is_err());
+    assert!(
+        engine_hv
+            .evaluate_from_cells(&ax, [24, 20, 18, 16, 15], Vec::new(), None)
+            .is_err()
+    );
+    assert!(
+        engine_hv
+            .evaluate_from_cells(
+                &ax,
+                [24, 20, 18, 16, 15],
+                vec![engine_hv.evaluate_cell(&ax, 2, 24)],
+                None
+            )
+            .is_err()
+    );
+    // Exact player-count set {2, 3, 4, 5} required: duplicate 2P substituting for 3P must fail.
+    let dup_cells = vec![
+        engine_hv.evaluate_cell(&ax, 2, 24),
+        engine_hv.evaluate_cell(&ax, 2, 24),
+        engine_hv.evaluate_cell(&ax, 4, 18),
+        engine_hv.evaluate_cell(&ax, 5, 16),
+    ];
+    assert!(
+        engine_hv
+            .evaluate_from_cells(&ax, [24, 20, 18, 16, 15], dup_cells, None)
+            .is_err()
+    );
 }

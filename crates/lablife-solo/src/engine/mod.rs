@@ -6,6 +6,7 @@ mod placement;
 mod power_targets;
 mod powers;
 mod turn_flow;
+mod validate;
 
 pub use apply::{apply_action, apply_action_mut};
 pub use legal_actions::{get_all_legal_actions, get_legal_actions, is_power_live};

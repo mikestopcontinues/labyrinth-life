@@ -18,7 +18,7 @@ use crate::error::{StoreError, StoreResult};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -87,13 +87,13 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> StoreResult<()> {
             .map_err(|err| StoreError::io("create parent dir", parent, err))?;
     }
     let tmp = unique_sibling_tmp_path(path, "");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|err| StoreError::io("create temp", &tmp, err))?;
 
     let write_res = (|| -> StoreResult<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|err| StoreError::io("create temp", &tmp, err))?;
         file.write_all(bytes)
             .map_err(|err| StoreError::io("write temp", &tmp, err))?;
         file.sync_all()
@@ -148,22 +148,56 @@ where
     Ok(())
 }
 
-/// Atomically serializes `value` as JSON (pretty with trailing newline, or compact) and persists
-/// it to `path` via `atomic_write_bytes`.
+/// Atomically serializes `value` as JSON (pretty with trailing newline, or compact) and streams
+/// it directly through a buffered sibling temp file -> `flush` -> `sync_all` -> `rename`,
+/// avoiding gigabyte-scale contiguous `Vec<u8>` heap spikes on large WAL/state sidecars.
 pub fn write_json_atomic<T: Serialize + ?Sized>(
     path: &Path,
     value: &T,
     pretty: bool,
 ) -> StoreResult<()> {
-    let mut bytes = if pretty {
-        serde_json::to_vec_pretty(value)?
-    } else {
-        serde_json::to_vec(value)?
-    };
-    if pretty {
-        bytes.push(b'\n');
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| StoreError::io("create parent dir", parent, err))?;
     }
-    atomic_write_bytes(path, &bytes)
+    let tmp = unique_sibling_tmp_path(path, "");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|err| StoreError::io("create temp", &tmp, err))?;
+
+    let write_res = (|| -> StoreResult<()> {
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
+        if pretty {
+            serde_json::to_writer_pretty(&mut writer, value)?;
+            writer
+                .write_all(b"\n")
+                .map_err(|err| StoreError::io("write temp newline", &tmp, err))?;
+        } else {
+            serde_json::to_writer(&mut writer, value)?;
+        }
+        writer
+            .flush()
+            .map_err(|err| StoreError::io("flush temp", &tmp, err))?;
+        let file = writer
+            .into_inner()
+            .map_err(|err| StoreError::io("flush temp", &tmp, err.into_error()))?;
+        file.sync_all()
+            .map_err(|err| StoreError::io("fsync temp", &tmp, err))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(StoreError::io("rename temp", path, err));
+    }
+    Ok(())
 }
 
 /// Alias for `write_json_atomic` preserving ergonomic naming for trainer callers.
@@ -173,4 +207,38 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(
     pretty: bool,
 ) -> StoreResult<()> {
     write_json_atomic(path, value, pretty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_json_atomic_streams_exact_compact_and_pretty_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let val = serde_json::json!({"alpha": 1, "beta": ["x", "y"]});
+
+        let compact_path = dir.path().join("compact.json");
+        write_json_atomic(&compact_path, &val, false).expect("compact write");
+        assert_eq!(
+            std::fs::read(&compact_path).expect("read compact"),
+            serde_json::to_vec(&val).expect("compact expected")
+        );
+
+        let pretty_path = dir.path().join("pretty.json");
+        write_json_atomic(&pretty_path, &val, true).expect("pretty write");
+        let mut expected_pretty = serde_json::to_vec_pretty(&val).expect("pretty expected");
+        expected_pretty.push(b'\n');
+        assert_eq!(
+            std::fs::read(&pretty_path).expect("read pretty"),
+            expected_pretty
+        );
+
+        // Ensure no leftover temporary files remain in the directory.
+        let entries: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("readdir")
+            .filter_map(|e| e.ok().and_then(|d| d.file_name().into_string().ok()))
+            .collect();
+        assert_eq!(entries.len(), 2, "unexpected temp files: {entries:?}");
+    }
 }

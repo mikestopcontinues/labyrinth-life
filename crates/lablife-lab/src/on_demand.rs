@@ -333,9 +333,46 @@ impl OnDemandSurrogateEngine {
         cells: Vec<OnDemandCellPrediction>,
         cqr_model: Option<&BggCqrModelV3>,
     ) -> LabResult<OnDemandEvaluation> {
+        if cells.len() != PRIMARY_PLAYERS.len() {
+            return Err(LabError::InvalidBlob(format!(
+                "evaluate_from_cells expected {} primary player cells ({PRIMARY_PLAYERS:?}), got {}",
+                PRIMARY_PLAYERS.len(),
+                cells.len()
+            )));
+        }
+        let mut seen_mask = 0u8;
+        let mut p2_pm = None;
+        let mut p4_pm = None;
+        for cell in &cells {
+            let Some(pos) = PRIMARY_PLAYERS.iter().position(|&p| p == cell.players) else {
+                return Err(LabError::InvalidBlob(format!(
+                    "evaluate_from_cells unexpected player count {} (expected {PRIMARY_PLAYERS:?})",
+                    cell.players
+                )));
+            };
+            let bit = 1u8 << pos;
+            if (seen_mask & bit) != 0 {
+                return Err(LabError::InvalidBlob(format!(
+                    "evaluate_from_cells duplicate player count {} (expected exact {PRIMARY_PLAYERS:?})",
+                    cell.players
+                )));
+            }
+            seen_mask |= bit;
+            if cell.players == 2 {
+                p2_pm = Some(cell.ai.pm);
+            } else if cell.players == 4 {
+                p4_pm = Some(cell.ai.pm);
+            }
+        }
         let n_p = PRIMARY_PLAYERS.len() as f64;
         let ai_eb5 = cells.iter().map(|c| c.ai.pm).sum::<f64>() / n_p;
-        let ai_eb246 = f64::midpoint(cells[0].ai.pm, cells[2].ai.pm);
+        let p2_pm = p2_pm.ok_or_else(|| {
+            LabError::InvalidBlob("evaluate_from_cells missing 2P cell".to_owned())
+        })?;
+        let p4_pm = p4_pm.ok_or_else(|| {
+            LabError::InvalidBlob("evaluate_from_cells missing 4P cell".to_owned())
+        })?;
+        let ai_eb246 = f64::midpoint(p2_pm, p4_pm);
         let ok_all = cells.iter().all(|c| c.ai.ok);
 
         let targets_7 = [

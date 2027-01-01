@@ -1,11 +1,11 @@
 //! Exact single-knob counterfactual neighbor computation across historical and live solo
-//! SQLite configurations, reusing `lablife_lab::surrogate::find_single_knob_neighbors`.
+//! SQLite configurations via an `O(N * D)` 1-masked-axis hash-bucket index.
 
 use super::audience::pick_primary_tier_json;
-use lablife_lab::surrogate::find_single_knob_neighbors;
+use super::tuner_fit::{encode_mode_levels, try_canonical_wave6_multi_mode_space};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Single-axis counterfactual swap from a selected solo config to a verified 1-edit neighbor.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -111,6 +111,81 @@ fn finite_opt(val: Option<f64>) -> Option<f64> {
     val.filter(|v| v.is_finite())
 }
 
+fn axis_entry_hash(ax_idx: usize, val: &str) -> u64 {
+    let mut h = lablife_core::fnv1a_64_mix(lablife_core::FNV1A_64_OFFSET, ax_idx as u64);
+    for b in val.as_bytes() {
+        h = lablife_core::fnv1a_64_mix(h, u64::from(*b));
+    }
+    let mut z = h.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn matches_all_other_axes(a: &[&str], b: &[&str], skip_idx: usize) -> bool {
+    a[..skip_idx] == b[..skip_idx] && a[skip_idx + 1..] == b[skip_idx + 1..]
+}
+
+/// Identifies configs whose `POST /api/solo/tuner` request returns `supported: false` (controls,
+/// non-finite scores, missing tuner tiers, or configs outside the Wave-6 4-mode parameter space)
+/// so large Bayes payloads still preserve exact inline 1-knob neighbors for unsupported configs.
+#[must_use]
+pub(super) fn collect_tuner_unsupported_config_ids(
+    configs: &[Value],
+    config_jsons: &HashMap<String, String>,
+) -> Option<HashSet<String>> {
+    let space = try_canonical_wave6_multi_mode_space().ok()?;
+    let mut unsupported = HashSet::new();
+    for cfg in configs {
+        let Some(cfg_id) = cfg.get("configId").and_then(Value::as_str) else {
+            continue;
+        };
+        let is_control = cfg
+            .get("isControl")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let finite_total = cfg
+            .get("score")
+            .and_then(|s| s.get("total"))
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+        let has_tuner_tier = cfg
+            .get("tiers")
+            .and_then(Value::as_array)
+            .is_some_and(|tiers| {
+                let (mut high, mut rnd, mut grd, mut clb) = (false, false, false, false);
+                for t in tiers {
+                    match t.get("agentTier").and_then(Value::as_str) {
+                        Some("az" | "exp128") => high = true,
+                        Some("rnd") => rnd = true,
+                        Some("grd") => grd = true,
+                        Some("clb32") => clb = true,
+                        _ => {}
+                    }
+                }
+                high || (rnd && grd && clb)
+            });
+        let has_live_bgg = cfg
+            .get("liveAudience")
+            .and_then(|a| a.get("soloBgg"))
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+        let mapped = !is_control
+            && finite_total
+            && has_tuner_tier
+            && has_live_bgg
+            && config_jsons
+                .get(cfg_id)
+                .and_then(|raw| lablife_audience::solo_space::solo_config_json_to_wave6_parts(raw))
+                .and_then(|(mode_id, levels)| encode_mode_levels(space, mode_id, &levels))
+                .is_some();
+        if !mapped {
+            unsupported.insert(cfg_id.to_owned());
+        }
+    }
+    Some(unsupported)
+}
+
 /// Computes exact 1-knob counterfactual swaps grouped by archetype so candidates share
 /// compatible axis schemas, keyed by `configId`.
 #[must_use]
@@ -118,6 +193,27 @@ pub fn compute_single_knob_swaps_by_config<S: std::hash::BuildHasher>(
     configs: &[Value],
     config_jsons: &HashMap<String, String, S>,
 ) -> BTreeMap<String, Vec<SoloSingleKnobSwap>> {
+    compute_single_knob_swaps_by_config_filtered::<S, std::collections::hash_map::RandomState>(
+        configs,
+        config_jsons,
+        None,
+    )
+}
+
+/// Computes exact 1-knob counterfactual swaps, optionally restricting emitted source keys to
+/// `only_source_ids` (while still indexing all configs as candidate neighbors).
+#[must_use]
+pub fn compute_single_knob_swaps_by_config_filtered<
+    S: std::hash::BuildHasher,
+    S2: std::hash::BuildHasher,
+>(
+    configs: &[Value],
+    config_jsons: &HashMap<String, String, S>,
+    only_source_ids: Option<&HashSet<String, S2>>,
+) -> BTreeMap<String, Vec<SoloSingleKnobSwap>> {
+    if only_source_ids.is_some_and(HashSet::is_empty) {
+        return BTreeMap::new();
+    }
     let mut by_arch: BTreeMap<String, Vec<ConfigSwapMeta>> = BTreeMap::new();
     for cfg in configs {
         let Some(cfg_id) = cfg.get("configId").and_then(Value::as_str) else {
@@ -176,59 +272,139 @@ pub fn compute_single_knob_swaps_by_config<S: std::hash::BuildHasher>(
 
     let mut out: BTreeMap<String, Vec<SoloSingleKnobSwap>> = BTreeMap::new();
     for group in by_arch.values() {
-        let candidates: Vec<(String, BTreeMap<String, String>)> = group
-            .iter()
-            .map(|m| (m.config_id.clone(), m.axes.clone()))
-            .collect();
-        let meta_by_id: HashMap<&str, &ConfigSwapMeta> =
-            group.iter().map(|m| (m.config_id.as_str(), m)).collect();
+        // Partition configs within an archetype by identical sorted axis-key schema so Hamming-1
+        // neighbors share the exact same key vector and can be indexed in O(N * D) via 1-masked
+        // axis buckets instead of O(N^2 * D) pairwise map scans.
+        let mut by_schema: HashMap<Vec<&str>, Vec<usize>> = HashMap::new();
+        for (idx, meta) in group.iter().enumerate() {
+            let keys: Vec<&str> = meta.axes.keys().map(String::as_str).collect();
+            by_schema.entry(keys).or_default().push(idx);
+        }
 
-        for me in group {
-            let diffs = find_single_knob_neighbors(&me.axes, &candidates);
-            if diffs.is_empty() {
+        for (schema_keys, indices) in by_schema {
+            if indices.len() < 2 {
                 continue;
             }
-            let mut swaps: Vec<SoloSingleKnobSwap> = diffs
-                .into_iter()
-                .filter_map(|diff| {
-                    let other = meta_by_id.get(diff.candidate_id.as_str())?;
-                    if other.config_id == me.config_id {
-                        return None;
-                    }
-                    let delta_solo_score = match (other.total_score, me.total_score) {
-                        (Some(o), Some(m)) => round4(o - m),
-                        _ => 0.0,
-                    };
-                    let delta_solo_bgg = match (other.solo_bgg, me.solo_bgg) {
-                        (Some(o), Some(m)) => Some(round4(o - m)),
-                        _ => None,
-                    };
-                    let delta_win_rate = match (other.win_rate, me.win_rate) {
-                        (Some(o), Some(m)) => Some(round4(o - m)),
-                        _ => None,
-                    };
-                    Some(SoloSingleKnobSwap {
-                        axis: diff.axis_name,
-                        from_value: diff.from_level,
-                        to_value: diff.to_level,
-                        neighbor_config_id: other.config_id.clone(),
-                        neighbor_label: other.label.clone(),
-                        neighbor_is_control: other.is_control,
-                        delta_solo_score,
-                        delta_solo_bgg,
-                        delta_win_rate,
-                    })
+            let values_by_pos: Vec<Vec<&str>> = indices
+                .iter()
+                .map(|&idx| group[idx].axes.values().map(String::as_str).collect())
+                .collect();
+            let include_source: Vec<bool> = indices
+                .iter()
+                .map(|&idx| {
+                    only_source_ids.is_none_or(|allowed| allowed.contains(&group[idx].config_id))
                 })
                 .collect();
-            swaps.sort_by(|a, b| {
-                a.neighbor_is_control
-                    .cmp(&b.neighbor_is_control)
-                    .then_with(|| a.axis.cmp(&b.axis))
-                    .then_with(|| a.to_value.cmp(&b.to_value))
-                    .then_with(|| a.neighbor_config_id.cmp(&b.neighbor_config_id))
-            });
-            if !swaps.is_empty() {
-                out.insert(me.config_id.clone(), swaps);
+            if !include_source.iter().any(|&flag| flag) {
+                continue;
+            }
+
+            // Precompute per-axis hashes and full XOR fingerprints once in O(N * D) so each
+            // 1-masked axis bucket key is computed in O(1) without cloning masked value vectors.
+            let axis_hashes: Vec<Vec<u64>> = values_by_pos
+                .iter()
+                .map(|vals| {
+                    vals.iter()
+                        .enumerate()
+                        .map(|(ax_idx, val)| axis_entry_hash(ax_idx, val))
+                        .collect()
+                })
+                .collect();
+            let full_hashes: Vec<u64> = axis_hashes
+                .iter()
+                .map(|hs| hs.iter().fold(0u64, |acc, &h| acc ^ h))
+                .collect();
+
+            let mut swaps_by_pos: Vec<Vec<SoloSingleKnobSwap>> =
+                (0..indices.len()).map(|_| Vec::new()).collect();
+
+            for (ax_idx, &axis_name) in schema_keys.iter().enumerate() {
+                let mut buckets: HashMap<u64, Vec<usize>> = HashMap::with_capacity(indices.len());
+                for pos in 0..indices.len() {
+                    let masked_fp = full_hashes[pos] ^ axis_hashes[pos][ax_idx];
+                    buckets.entry(masked_fp).or_default().push(pos);
+                }
+                for bucket in buckets.into_values() {
+                    if bucket.len() < 2 || !bucket.iter().any(|&pos| include_source[pos]) {
+                        continue;
+                    }
+                    // Group by differing axis value so duplicate configs with identical values
+                    // never compare quadratically against one another.
+                    let mut by_val: HashMap<&str, Vec<usize>> = HashMap::new();
+                    for &pos in &bucket {
+                        by_val
+                            .entry(values_by_pos[pos][ax_idx])
+                            .or_default()
+                            .push(pos);
+                    }
+                    if by_val.len() < 2 {
+                        continue;
+                    }
+                    for (&from_val, group_a) in &by_val {
+                        for &pos_a in group_a {
+                            if !include_source[pos_a] {
+                                continue;
+                            }
+                            let me = &group[indices[pos_a]];
+                            let vals_a = &values_by_pos[pos_a];
+                            for (&to_val, group_b) in &by_val {
+                                if to_val == from_val {
+                                    continue;
+                                }
+                                for &pos_b in group_b {
+                                    let other = &group[indices[pos_b]];
+                                    if other.config_id == me.config_id
+                                        || !matches_all_other_axes(
+                                            vals_a,
+                                            &values_by_pos[pos_b],
+                                            ax_idx,
+                                        )
+                                    {
+                                        continue;
+                                    }
+                                    let delta_solo_score = match (other.total_score, me.total_score)
+                                    {
+                                        (Some(o), Some(m)) => round4(o - m),
+                                        _ => 0.0,
+                                    };
+                                    let delta_solo_bgg = match (other.solo_bgg, me.solo_bgg) {
+                                        (Some(o), Some(m)) => Some(round4(o - m)),
+                                        _ => None,
+                                    };
+                                    let delta_win_rate = match (other.win_rate, me.win_rate) {
+                                        (Some(o), Some(m)) => Some(round4(o - m)),
+                                        _ => None,
+                                    };
+                                    swaps_by_pos[pos_a].push(SoloSingleKnobSwap {
+                                        axis: axis_name.to_owned(),
+                                        from_value: from_val.to_owned(),
+                                        to_value: to_val.to_owned(),
+                                        neighbor_config_id: other.config_id.clone(),
+                                        neighbor_label: other.label.clone(),
+                                        neighbor_is_control: other.is_control,
+                                        delta_solo_score,
+                                        delta_solo_bgg,
+                                        delta_win_rate,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (pos, mut swaps) in swaps_by_pos.into_iter().enumerate() {
+                if swaps.is_empty() {
+                    continue;
+                }
+                swaps.sort_by(|a, b| {
+                    a.neighbor_is_control
+                        .cmp(&b.neighbor_is_control)
+                        .then_with(|| a.axis.cmp(&b.axis))
+                        .then_with(|| a.to_value.cmp(&b.to_value))
+                        .then_with(|| a.neighbor_config_id.cmp(&b.neighbor_config_id))
+                });
+                out.insert(group[indices[pos]].config_id.clone(), swaps);
             }
         }
     }
@@ -394,5 +570,67 @@ mod tests {
         assert_eq!(a_swaps[1].neighbor_config_id, "ctrl");
         assert!(a_swaps[1].neighbor_is_control);
         assert!(!swaps.contains_key("other"));
+    }
+
+    #[test]
+    fn indexed_single_knob_swaps_match_bruteforce_find_single_knob_neighbors() {
+        use lablife_lab::surrogate::find_single_knob_neighbors;
+
+        let mut configs = Vec::new();
+        let mut jsons = HashMap::new();
+        for deck in [24, 28, 32] {
+            for torches in [2, 3] {
+                for target in [6, 8] {
+                    let id = format!("c-{deck}-{torches}-{target}");
+                    let raw = format!(
+                        r#"{{"common":{{"clock":{{"deck-as-clock":{{"deck_size":{deck}}}}}}},"archetype":{{"archetype":"shadow-hunt","torches":{torches},"target_points":{target}}}}}"#
+                    );
+                    let score =
+                        70.0 + f64::from(deck) * 0.2 + f64::from(torches) + f64::from(target);
+                    configs.push(json!({
+                        "configId": id, "archetype": "shadow-hunt", "label": id, "isControl": false,
+                        "score": { "total": score }, "liveAudience": { "soloBgg": 7.0 + score * 0.01 },
+                        "tiers": [{ "agentTier": "az", "winRate": 0.5 }]
+                    }));
+                    jsons.insert(id, raw);
+                }
+            }
+        }
+
+        let indexed = compute_single_knob_swaps_by_config(&configs, &jsons);
+        let all_axes: Vec<(String, BTreeMap<String, String>)> = jsons
+            .iter()
+            .map(|(k, v)| (k.clone(), flatten_solo_config_axes(v).expect("flat")))
+            .collect();
+        for (cfg_id, axes) in &all_axes {
+            let mut expected: Vec<(String, String, String)> =
+                find_single_knob_neighbors(axes, &all_axes)
+                    .into_iter()
+                    .filter(|d| d.candidate_id != *cfg_id)
+                    .map(|d| (d.axis_name, d.to_level, d.candidate_id))
+                    .collect();
+            expected.sort();
+            let got: Vec<(String, String, String)> = indexed
+                .get(cfg_id)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|s| {
+                    (
+                        s.axis.clone(),
+                        s.to_value.clone(),
+                        s.neighbor_config_id.clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, expected, "mismatch for {cfg_id}");
+        }
+
+        // Filtered mode emits swaps ONLY for requested source IDs while still finding all
+        // matching neighbors in the full config pool.
+        let mut only = HashSet::new();
+        only.insert("c-24-2-6".to_owned());
+        let filtered = compute_single_knob_swaps_by_config_filtered(&configs, &jsons, Some(&only));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered.get("c-24-2-6"), indexed.get("c-24-2-6"));
     }
 }

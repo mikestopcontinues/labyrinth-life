@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import TriangleAlert from '@lucide/svelte/icons/triangle-exclamation-point';
@@ -6,7 +7,11 @@
   import * as v from 'valibot';
   import { evaluateSoloTuner } from '~/lib/client/api';
   import { soloQuerySpec, useQuery } from '~/lib/client/queries.svelte';
-  import { parseSoloSearch, updateSearchParams } from '~/lib/client/searchParams';
+  import {
+    buildUpdatedSearchHref,
+    parseSoloSearch,
+    updateSearchParams,
+  } from '~/lib/client/searchParams';
   import SoloEvaluatedVariationsPlate from '~/lib/components/SoloEvaluatedVariationsPlate.svelte';
   import SoloRulesModeCard from '~/lib/components/SoloRulesModeCard.svelte';
   import SoloSharedBoxPlate from '~/lib/components/SoloSharedBoxPlate.svelte';
@@ -109,8 +114,12 @@
     const dataset = data?.dataset ?? null;
     const updatedAt = data?.updatedAt ?? '';
     const cell = searchParams.cell;
-    const configId = selectedConfig?.configId ?? searchParams.config;
-    const modeId = selectedConfig?.archetype ?? searchParams.archetype;
+    // When deep-linking via `?cell=...`, do not track `selectedConfig` (which depends on `tuner`),
+    // otherwise resolving `tuner` flips `selectedConfig` and fires a redundant second POST.
+    const configId = cell ? undefined : (selectedConfig?.configId ?? searchParams.config);
+    const modeId = cell
+      ? searchParams.archetype
+      : (selectedConfig?.archetype ?? searchParams.archetype);
     const base = searchParams.base;
     const retry = tunerRetryTick;
 
@@ -154,13 +163,14 @@
       })
       .catch((err: unknown) => {
         if (seq === tunerSeq) {
+          tuner = null;
           tunerError = err instanceof Error ? err.message : String(err);
           tunerPending = false;
         }
       });
   });
 
-  const tunerActive = $derived(Boolean(tuner?.supported && tuner?.axes?.length));
+  const tunerActive = $derived(Boolean(!tunerError && tuner?.supported && tuner?.axes?.length));
   const activeSurrogateEval = $derived(
     searchParams.cell && tuner?.selected?.source === 'surrogate' ? (tuner.selected ?? null) : null,
   );
@@ -259,43 +269,34 @@
       : '/rules/solo/progress',
   );
 
-  function selectConfig(configId: string): void {
+  let pendingPushStep = false;
+
+  function pushSoloSearchPatch(patch: Readonly<Record<string, string | null | undefined>>): void {
+    const currentHref = `${page.url.pathname}${page.url.search}${page.url.hash}`;
+    const nextHref = buildUpdatedSearchHref(page.url, patch);
+    if (nextHref === currentHref) return;
     previousTunerEval = tuner?.selected ?? null;
-    stepBackDepth += 1;
-    void updateSearchParams(
-      page.url,
-      { config: configId, cell: undefined, archetype: undefined },
-      { replace: false, reset: false },
-    );
+    pendingPushStep = true;
+    void updateSearchParams(page.url, patch, { replace: false, reset: false }).catch(() => {
+      pendingPushStep = false;
+    });
+  }
+
+  function selectConfig(configId: string): void {
+    pushSoloSearchPatch({ config: configId, cell: undefined, archetype: undefined });
   }
 
   function selectMode(modeId: string): void {
-    previousTunerEval = tuner?.selected ?? null;
-    stepBackDepth += 1;
     const champ = champions.find((c) => c.archetype === modeId);
-    void updateSearchParams(
-      page.url,
-      { archetype: modeId, config: champ?.configId, cell: undefined },
-      { replace: false, reset: false },
-    );
+    pushSoloSearchPatch({ archetype: modeId, config: champ?.configId, cell: undefined });
   }
 
   function selectTunerOption(_axisName: string, opt: SoloTunerOption): void {
     if (!opt.coherent || opt.isCurrent) return;
-    previousTunerEval = tuner?.selected ?? null;
-    stepBackDepth += 1;
     if (opt.source === 'measured' && opt.configId) {
-      void updateSearchParams(
-        page.url,
-        { config: opt.configId, cell: undefined, archetype: undefined },
-        { replace: false, reset: false },
-      );
+      pushSoloSearchPatch({ config: opt.configId, cell: undefined, archetype: undefined });
     } else if (opt.cellKey) {
-      void updateSearchParams(
-        page.url,
-        { cell: opt.cellKey, config: undefined, archetype: undefined },
-        { replace: false, reset: false },
-      );
+      pushSoloSearchPatch({ cell: opt.cellKey, config: undefined, archetype: undefined });
     }
   }
 
@@ -315,13 +316,20 @@
 
   function stepBack(): void {
     if (stepBackDepth <= 0 || typeof window === 'undefined') return;
-    stepBackDepth = Math.max(0, stepBackDepth - 1);
     window.history.back();
   }
 
-  function onPopState(): void {
-    stepBackDepth = Math.max(0, stepBackDepth - 1);
-  }
+  afterNavigate((nav) => {
+    if (nav.type === 'goto' && pendingPushStep) {
+      pendingPushStep = false;
+      stepBackDepth += 1;
+    } else if (nav.type === 'popstate') {
+      pendingPushStep = false;
+      stepBackDepth = Math.max(0, stepBackDepth + (nav.delta ?? -1));
+    } else {
+      pendingPushStep = false;
+    }
+  });
 
   function onKeyDown(ev: KeyboardEvent): void {
     if (
@@ -339,10 +347,8 @@
 
   $effect(() => {
     if (typeof window === 'undefined') return undefined;
-    window.addEventListener('popstate', onPopState);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('popstate', onPopState);
       window.removeEventListener('keydown', onKeyDown);
     };
   });

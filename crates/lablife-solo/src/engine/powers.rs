@@ -1,6 +1,7 @@
 use super::apply::record_power_activation;
 use super::legal_actions::is_power_live;
 use super::turn_flow::advance_after_power;
+use super::validate::validate_power_action_fast;
 use super::{get_actor_explorer, get_actor_explorer_mut, reset_actor_idle};
 use crate::board::{discard_hex_with_stack, flush_pending_wake_collapses, queue_wake_collapse};
 use crate::cards::draw_top;
@@ -18,11 +19,13 @@ use lablife_rules::types::{CardId, ExplorerState, PlacedCard, Power};
 
 pub(super) fn apply_power_resolution(
     state: &mut SoloState,
+    expected_power: Power,
     action: SoloAction,
     source_card_id: CardId,
     is_greed_bonus: bool,
     greed_depth: u8,
 ) -> Result<(), SoloError> {
+    validate_power_action_fast(state, expected_power, action)?;
     match action {
         SoloAction::PowerCuriosity { facing } => {
             let lead = lead_actor(state);

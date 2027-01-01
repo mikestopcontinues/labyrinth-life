@@ -1,5 +1,5 @@
 use crate::config::{RulesetToSoloAdapter, SoloConfig};
-use crate::engine::{create_solo_game, get_all_legal_actions, get_legal_actions};
+use crate::engine::{create_solo_game, get_legal_actions};
 use crate::error::SoloError;
 use crate::modes::{cumulative_score, lead_actor, target_points};
 use crate::types::{ArchetypeState, SoloAction, SoloActor, SoloOutcome, SoloPhase, SoloState};
@@ -221,14 +221,11 @@ impl SoloSession {
         Ok(replay)
     }
 
-    /// Strictly validates `action` against the full legal-action set before applying it,
+    /// Strictly validates `action` in single-action time before applying it,
     /// appending deterministic `SoloEvent`s and recording the action log atomically.
     pub fn apply(&mut self, action: SoloAction) -> Result<SoloTurnDelta, SoloError> {
         if self.is_game_over() {
             return Err(SoloError::GameOver);
-        }
-        if !get_all_legal_actions(&self.state).contains(&action) {
-            return Err(SoloError::IllegalAction { action });
         }
         let next_state = crate::engine::apply_action(&self.state, action)?;
         let delta_events =

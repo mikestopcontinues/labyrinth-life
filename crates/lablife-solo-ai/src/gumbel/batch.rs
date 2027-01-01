@@ -368,11 +368,15 @@ impl ActiveMcts {
             return;
         }
         self.active_pos += 1;
-        if self.active_pos >= self.active.len() || self.sims_left == 0 {
+        let completed_full_round = self.active_pos >= self.active.len();
+        if completed_full_round || self.sims_left == 0 {
             self.active_pos = 0;
-            self.visit_idx += 1;
+            if completed_full_round {
+                self.visit_idx += 1;
+            }
             if self.visit_idx >= self.visits_each || self.sims_left == 0 {
-                if self.active.len() > 1 && self.phase_idx + 1 < self.phases {
+                if completed_full_round && self.active.len() > 1 && self.phase_idx + 1 < self.phases
+                {
                     halve_active_candidates(
                         &self.arena,
                         self.root_v,
@@ -385,5 +389,65 @@ impl ActiveMcts {
                 self.begin_phase();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_round_exhausting_sims_does_not_halve_active_candidates() {
+        let edges = (0..4)
+            .map(|i| ObsEdge {
+                action: SoloAction::DeclinePower,
+                prior: 0.25,
+                visits: 1,
+                value_sum: (i as f32) * 0.1,
+                pwin_sum: 0.5,
+                children: Vec::new(),
+            })
+            .collect();
+        let root = ObsNode {
+            v_eval: 0.0,
+            v_sum: 0.0,
+            pwin_eval: 0.5,
+            visits: 4,
+            edges,
+        };
+        let mut m = ActiveMcts {
+            arena: vec![root],
+            cache: new_leaf_cache(16),
+            root_ev: Arc::new(SoloNetEval {
+                val_z: 0.0,
+                val_pwin: 0.5,
+                logits: vec![0.0; 4],
+                priors: vec![0.25; 4],
+            }),
+            root_v: 0.0,
+            gumbels: vec![0.1, 0.2, 0.3, 0.4],
+            active: vec![0, 1, 2, 3],
+            phases: 2,
+            phase_idx: 0,
+            sims_left: 2,
+            sim_counter: 0,
+            visits_each: 1,
+            visit_idx: 0,
+            active_pos: 0,
+            in_leftover: false,
+            path: Vec::new(),
+            pending_leaf: None,
+        };
+        // Simulate 2 out of 4 active candidates (sims_left reaches 0 mid-round).
+        m.sims_left -= 1;
+        m.after_sim_complete();
+        assert_eq!(m.active.len(), 4);
+        m.sims_left -= 1;
+        m.after_sim_complete();
+        assert_eq!(
+            m.active.len(),
+            4,
+            "exhausting sims mid-round must not halve active candidates asymmetrically"
+        );
     }
 }

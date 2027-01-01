@@ -9,7 +9,7 @@
   import X from '@lucide/svelte/icons/x';
   import { untrack } from 'svelte';
   import type { TableCardView, TableHandPlayerView } from '../controllers/tableSessionAdapter';
-  import { shouldIgnoreGlobalShortcut } from '../playHelpers';
+  import { hasBlockingPlaytestOverlay, shouldIgnoreGlobalShortcut } from '../playHelpers';
   import { getCardRolePrintText } from '../rulesetCardCopy';
   import styles from './FloatingHandDock.module.css';
   import liftedStyles from './LiftedCardOverlay.module.css';
@@ -123,10 +123,7 @@
   function onKeyDown(e: KeyboardEvent): void {
     if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="menu"]')
-      ) {
+      if (hasBlockingPlaytestOverlay()) {
         return;
       }
       if (liftedCardId !== null) {
@@ -140,7 +137,9 @@
       blurActiveInsideDock();
       return;
     }
-    if (liftedCardId === null || shouldIgnoreGlobalShortcut(e)) return;
+    if (liftedCardId === null || hasBlockingPlaytestOverlay() || shouldIgnoreGlobalShortcut(e)) {
+      return;
+    }
     if (e.key === 'q' || e.key === 'Q') {
       e.preventDefault();
       e.stopImmediatePropagation();

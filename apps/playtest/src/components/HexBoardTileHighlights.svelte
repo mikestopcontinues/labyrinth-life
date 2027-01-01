@@ -59,8 +59,6 @@
     tileHighlights.map((hl) => {
       const stone = resolveSteppingStoneWorld(board, cardsById, hl.pos);
       const fallbackPt = getTileWorldPos(board, hl.pos);
-      const isSelectedStart =
-        selectedExplorerStart !== null && tilePosEqual(selectedExplorerStart.pos, hl.pos);
       const baseX = stone?.cx ?? fallbackPt.x;
       const baseY = stone?.cy ?? fallbackPt.y;
       const isOccupiedCue = hl.kind === 'dead-end' || hl.kind === 'void';
@@ -73,7 +71,6 @@
         hl,
         stone,
         fallbackPt,
-        isSelectedStart,
         baseX,
         baseY,
         labelX,
@@ -89,6 +86,10 @@
       };
     }),
   );
+
+  function isSelectedTileStart(pos: TilePos): boolean {
+    return selectedExplorerStart !== null && tilePosEqual(selectedExplorerStart.pos, pos);
+  }
 </script>
 
 <g data-layer="tile-highlights" style:--active-seat-color={activeColor}>
@@ -120,7 +121,7 @@
       class={[
         styles.tileTarget,
         tileTargetKindClass(item.hl.kind, item.hl.label),
-        { [styles.isSelected ?? '']: item.isSelectedStart },
+        { [styles.isSelected ?? '']: isSelectedTileStart(item.hl.pos) },
       ]}
       {...item.attrs}
     >
@@ -143,7 +144,7 @@
         <circle
           cx={item.baseX.toFixed(2)}
           cy={item.baseY.toFixed(2)}
-          r={item.isSelectedStart ? '3.6' : '2.3'}
+          r={isSelectedTileStart(item.hl.pos) ? '3.6' : '2.3'}
           class={styles.tileStartBead}
           pointer-events="none"
         />

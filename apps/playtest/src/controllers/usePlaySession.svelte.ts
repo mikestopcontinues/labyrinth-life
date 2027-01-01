@@ -103,6 +103,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
   let history = $state.raw<HistoryEntry[]>([]);
   let savedReplayId = $state<string | null>(null);
   let replayIndex = $state<number | null>(null);
+  let rewindEpoch = $state(0);
   let errorMsg = $state<string | null>(null);
   let aiSpeed = $state<AiSpeed>(initialConfig.speed);
   let highlightGoalMatches = $state(initialConfig.goals);
@@ -247,6 +248,21 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     setReplayIndex(null);
     setConfigLoadingState(true);
 
+    const syncUrlBackToActiveSession = () => {
+      if (typeof window === 'undefined') return;
+      replacePlaySearchParams(
+        serializePlaySearch({
+          seed,
+          ruleset,
+          basePresetId,
+          players: playerConfigs,
+          targetPoints: latestGameSnapshot.targetPoints,
+          speed: latestAiSpeed,
+          goals: highlightGoalMatches,
+        }),
+      );
+    };
+
     let deck: readonly CardDef[] | undefined;
     try {
       deck = await fetchOrStoreDeck(cfg.seed, controller.signal);
@@ -257,6 +273,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       }
       setConfigLoadingState(false);
       errorMsg = err instanceof Error ? err.message : 'Failed to load deck for configuration.';
+      syncUrlBackToActiveSession();
       return;
     }
     if (disposed || reqSeq !== configReqSeq || controller.signal.aborted) return;
@@ -279,6 +296,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       nextSession?.dispose();
       setConfigLoadingState(false);
       errorMsg = err instanceof Error ? err.message : 'Failed to initialize game session.';
+      syncUrlBackToActiveSession();
       return;
     }
 
@@ -481,6 +499,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
     latestRecordedActions = sliced.nextActions;
     history = latestHistory;
     savedReplayId = null;
+    rewindEpoch += 1;
     currentGame = rewoundState;
     hooks.onClearDrafts();
     return rewoundState;
@@ -566,6 +585,7 @@ export function usePlaySession(hooks: PlaySessionHooks) {
       savedReplayId = id;
     },
     replayIndex: () => replayIndex,
+    rewindEpoch: () => rewindEpoch,
     setReplayIndex,
     isReplayMode: () => isReplayMode,
     errorMsg: () => errorMsg,

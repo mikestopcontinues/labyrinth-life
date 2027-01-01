@@ -376,4 +376,77 @@ describe('FloatingHandDock lifted selected card', () => {
     expect(host.querySelector('[aria-label="Selected card ready to place"]')).not.toBeNull();
     expect(rotation).toBe(1);
   });
+
+  it('yields Escape and Q/E/R shortcuts when an overlay drawer is open over a lifted card', () => {
+    const state = createGame({
+      seed: 'hand-dock-overlay-guard',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#0f9aa8' },
+      ],
+    });
+    const player = toHandPlayerView(state.players[0]);
+    let selectedId = $state<number | null>(player.hand[0] ?? null);
+    let rotation = $state<EdgeIdx>(0);
+    const onRotate = vi.fn((delta: -1 | 1) => {
+      rotation = ((rotation + delta + 6) % 6) as EdgeIdx;
+    });
+
+    const host = registry.mountHost();
+    const instance = mount(FloatingHandDock, {
+      target: host,
+      props: {
+        player,
+        cardsById: state.cardsById,
+        get selectedHandCardId() {
+          return selectedId;
+        },
+        get selectedRotation() {
+          return rotation;
+        },
+        interactionResetKey: 's1|1|0|play-card',
+        canLift: true,
+        elevated: false,
+        isReplayMode: false,
+        blurbOverrides: {},
+        onSelectHandCard: (id: number) => {
+          selectedId = id;
+        },
+        onRotate,
+        onInspectCard: vi.fn(),
+      },
+    });
+    flushSync();
+    registry.track(instance, host);
+
+    host.querySelector<HTMLButtonElement>('button[aria-pressed]')?.click();
+    flushSync();
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+
+    // Simulate an open drawer carrying `data-playtest-overlay="true"`.
+    const drawer = document.createElement('aside');
+    drawer.setAttribute('data-playtest-overlay', 'true');
+    host.appendChild(drawer);
+
+    const escEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(false);
+    expect(host.querySelector('[aria-label^="Selected card:"]')).not.toBeNull();
+
+    const rotEvent = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+    window.dispatchEvent(rotEvent);
+    expect(rotEvent.defaultPrevented).toBe(false);
+    expect(onRotate).not.toHaveBeenCalled();
+
+    // Removing the drawer restores Escape & Q/E/R handling on the lifted card.
+    drawer.remove();
+    const rotAfter = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+    window.dispatchEvent(rotAfter);
+    expect(rotAfter.defaultPrevented).toBe(true);
+    expect(onRotate).toHaveBeenCalledTimes(1);
+  });
 });

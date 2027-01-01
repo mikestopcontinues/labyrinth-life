@@ -279,17 +279,24 @@ impl SoloFastNet {
         }
     }
 
-    /// Evaluates `(val_z, val_pwin, logits, priors)` for a single state and up to `64` actions.
+    /// Evaluates `(val_z, val_pwin, logits, priors)` for a single state and up to `64` actions
+    /// using a thread-local reusable workspace (zero per-call heap allocations).
     pub fn evaluate_with_logits(
         &self,
         input: &[f32; INPUT_DIM],
         action_feats: &[[f32; ACTION_DIM]],
     ) -> SoloNetEval {
+        thread_local! {
+            static SOLO_SCRATCH: std::cell::RefCell<Box<SoloFastWorkspace>> =
+                std::cell::RefCell::new(Box::new(SoloFastWorkspace::new()));
+        }
         let mut rule_feat = [0.0f32; RULE_DIM];
         rule_feat.copy_from_slice(&input[0..RULE_DIM]);
         let rule_cache = self.prepare_rule_cache(&rule_feat);
-        let mut ws = SoloFastWorkspace::new();
-        self.evaluate_with_rule_cache_ws(input, action_feats, &rule_cache, &mut ws)
+        SOLO_SCRATCH.with(|cell| {
+            let mut ws = cell.borrow_mut();
+            self.evaluate_with_rule_cache_ws(input, action_feats, &rule_cache, &mut ws)
+        })
     }
 
     /// Verifies every parameter tensor in this `SoloFastNet` is finite (and `f16`-safe for weights).

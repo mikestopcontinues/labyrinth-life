@@ -34,7 +34,7 @@ describe('syncRouting', () => {
     });
     expect(getRouteSyncTarget('/rules/solo/progress')).toEqual({
       screen: 'solo',
-      queryKeys: ['lllab:solo'],
+      queryKeys: ['lllab:solo', 'lllab:solo-sweep-config'],
     });
     expect(getRouteSyncTarget('/reports/ablations')).toEqual({
       screen: 'ablations',
@@ -145,5 +145,19 @@ describe('syncRouting', () => {
     const onInsights = diffScreenFingerprints(BASE_FPS, next, '/roles/insights');
     expect(onInsights.revalidateNow).toEqual(['lllab:role-rate']);
     expect(onInsights.markStaleForLater).toEqual([]);
+  });
+
+  it('revalidates lllab:solo-sweep-config on /rules/solo/progress when solo fingerprint changes', () => {
+    const next: ScreenFingerprints = {
+      ...BASE_FPS,
+      solo: 's2',
+    };
+    const onSoloProgress = diffScreenFingerprints(BASE_FPS, next, '/rules/solo/progress');
+    expect(onSoloProgress.revalidateNow).toEqual(['lllab:solo', 'lllab:solo-sweep-config']);
+    expect(onSoloProgress.markStaleForLater).toEqual([]);
+
+    const onSoloRules = diffScreenFingerprints(BASE_FPS, next, '/rules/solo');
+    expect(onSoloRules.revalidateNow).toEqual(['lllab:solo']);
+    expect(onSoloRules.markStaleForLater).toEqual(['lllab:solo-sweep-config']);
   });
 });

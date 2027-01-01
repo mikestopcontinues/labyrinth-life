@@ -239,7 +239,7 @@ impl MetalFastNetEngine {
     /// `Vec` allocations and double `memcpy` on the single Metal server thread.
     pub fn finish_slot_with_slices<R>(
         &self,
-        mut in_flight: MetalInFlight,
+        in_flight: MetalInFlight,
         on_ready: impl FnOnce(&[f32], &[f32], &[usize]) -> R,
     ) -> Result<R> {
         assert!(
@@ -247,6 +247,7 @@ impl MetalFastNetEngine {
             "MetalInFlight belongs to a different MetalFastNetEngine instance"
         );
         autoreleasepool(|_| {
+            let mut in_flight = in_flight;
             in_flight.cmd_buf.waitUntilCompleted();
             let err_opt = in_flight.cmd_buf.error();
             let slot_idx = in_flight.slot_idx;
@@ -256,6 +257,7 @@ impl MetalFastNetEngine {
             if let Some(err) = err_opt {
                 in_flight.completed = true;
                 self.slot_busy[slot_idx].store(false, Ordering::Release);
+                drop(in_flight);
                 bail!("Metal FP16 command buffer failed: {err:?}");
             }
 
@@ -276,6 +278,9 @@ impl MetalFastNetEngine {
             };
             in_flight.completed = true;
             self.slot_busy[slot_idx].store(false, Ordering::Release);
+            // Explicitly drop `MetalInFlight` (and its Objective-C `MTLCommandBuffer`) inside the
+            // active autorelease pool so any internal Metal teardown objects drain immediately.
+            drop(in_flight);
             Ok(res)
         })
     }

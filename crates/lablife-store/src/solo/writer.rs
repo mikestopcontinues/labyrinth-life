@@ -375,5 +375,19 @@ async fn init_solo_schema(pool: &SqlitePool) -> StoreResult<()> {
     .execute(pool)
     .await?;
 
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_solo_evals_run_cfg_tier
+         ON solo_evaluations(run_id, config_id, agent_tier)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_solo_scores_run_total
+         ON solo_scores(run_id, total DESC)",
+    )
+    .execute(pool)
+    .await?;
+
     Ok(())
 }

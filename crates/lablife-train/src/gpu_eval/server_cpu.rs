@@ -4,13 +4,18 @@ use super::protocol::{
     k_bucket_index,
 };
 use anyhow::Result;
-use lablife_ai::encoder::MAX_PLAYERS;
+use lablife_ai::encoder::{ACTION_DIM, MAX_PLAYERS, STATE_DIM};
 use lablife_ai::fast_net::FastNet;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-fn eval_submission_cpu(sub: &WorkerSubmission, fast_nets: &[FastNet], metrics: &SharedMetrics) {
+fn eval_submission_cpu(
+    sub: &WorkerSubmission,
+    fast_nets: &[FastNet],
+    metrics: &SharedMetrics,
+    state_scratch: &mut Vec<[f32; STATE_DIM]>,
+) {
     let count = sub.items.len();
     if count == 0 {
         let _ = sub.reply_tx.send(WorkerReply {
@@ -31,12 +36,29 @@ fn eval_submission_cpu(sub: &WorkerSubmission, fast_nets: &[FastNet], metrics: &
         let k = item.actions.len();
         tokens += k as u64;
         kb_counts[k_bucket_index(k)] += 1;
-        let (ego_v, raw_logits, _) = net.evaluate_with_logits(
-            &item.state,
-            &item.actions,
-            item.player_count.clamp(1, MAX_PLAYERS),
-        );
-        outputs.push((ego_v, raw_logits));
+    }
+
+    // Group contiguous runs of identical `player_count` so `FastNet::evaluate_batch` can run
+    // `MAX_LEAF_BATCH = 8` batched trunk GEMMs and reuse `MpRuleCache` FiLM across matching rules.
+    let mut start = 0usize;
+    let mut act_slices: Vec<&[[f32; ACTION_DIM]]> = Vec::with_capacity(count);
+    while start < count {
+        let pc = sub.items[start].player_count.clamp(1, MAX_PLAYERS);
+        let mut end = start + 1;
+        while end < count && sub.items[end].player_count.clamp(1, MAX_PLAYERS) == pc {
+            end += 1;
+        }
+        state_scratch.clear();
+        act_slices.clear();
+        for item in &sub.items[start..end] {
+            state_scratch.push(item.state);
+            act_slices.push(item.actions.as_slice());
+        }
+        let batch_out = net.evaluate_batch(state_scratch, &act_slices, pc);
+        for (ego_v, raw_logits, _) in batch_out {
+            outputs.push((ego_v, raw_logits));
+        }
+        start = end;
     }
 
     let elapsed_us = t0.elapsed().as_micros() as u64;
@@ -68,6 +90,7 @@ pub(super) struct CpuFastNetBackend {
     fast_nets: Vec<FastNet>,
     queue: VecDeque<WorkerSubmission>,
     queued_leaves: usize,
+    state_scratch: Vec<[f32; STATE_DIM]>,
 }
 
 impl CpuFastNetBackend {
@@ -76,6 +99,7 @@ impl CpuFastNetBackend {
             fast_nets,
             queue: VecDeque::with_capacity(64),
             queued_leaves: 0,
+            state_scratch: Vec::with_capacity(64),
         }
     }
 }
@@ -130,7 +154,7 @@ impl BatchEvalBackend for CpuFastNetBackend {
     ) -> Result<Option<Self::InFlight>> {
         if let Some(sub) = self.queue.pop_front() {
             self.queued_leaves = self.queued_leaves.saturating_sub(sub.items.len());
-            eval_submission_cpu(&sub, &self.fast_nets, ctx.metrics);
+            eval_submission_cpu(&sub, &self.fast_nets, ctx.metrics, &mut self.state_scratch);
         }
         Ok(None)
     }

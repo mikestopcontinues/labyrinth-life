@@ -26,8 +26,12 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-fn assemble_loops_data(cfg: &LabdConfig, manifest: &Value) -> Value {
-    let loops_hit = safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
+fn assemble_loops_data(
+    cfg: &LabdConfig,
+    manifest: &Value,
+    loops_val: Option<&Value>,
+    loops_mtime: Option<&str>,
+) -> Value {
     let datasets: Vec<Value> = manifest
         .get("datasets")
         .and_then(Value::as_array)
@@ -46,8 +50,8 @@ fn assemble_loops_data(cfg: &LabdConfig, manifest: &Value) -> Value {
         })
         .collect();
     json!({
-        "loops": loops_hit.as_ref().map(|(v, _, _)| v),
-        "loopsMtime": loops_hit.as_ref().map(|(_, _, iso)| iso),
+        "loops": loops_val,
+        "loopsMtime": loops_mtime,
         "datasets": datasets,
         "dataDir": cfg.data_dir.display().to_string(),
     })
@@ -59,15 +63,38 @@ pub async fn load_loops_data_cached(
     cache: &LabdCache,
     has_cqr_model: bool,
 ) -> Value {
-    let manifest = load_manifest_cached(cfg, cache, has_cqr_model).await;
-    assemble_loops_data(cfg, &manifest)
+    let loops_path = safe_resolve(&cfg.data_dir, "loops.json");
+    let (manifest, loops_hit) =
+        tokio::join!(load_manifest_cached(cfg, cache, has_cqr_model), async {
+            match loops_path.as_deref() {
+                Some(p) => {
+                    cache
+                        .json_files
+                        .get_or_load_path(p, read_json_value_blocking)
+                        .await
+                }
+                None => None,
+            }
+        });
+    assemble_loops_data(
+        cfg,
+        &manifest,
+        loops_hit.as_ref().map(|(v, _)| v.as_ref()),
+        loops_hit.as_ref().map(|(_, iso)| iso.as_str()),
+    )
 }
 
 /// `GET /api/loops`
 #[must_use]
 pub fn load_loops_data(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
     let manifest = load_manifest(cfg, has_cqr_model);
-    assemble_loops_data(cfg, &manifest)
+    let loops_hit = safe_resolve(&cfg.data_dir, "loops.json").and_then(|p| read_json_with_stat(&p));
+    assemble_loops_data(
+        cfg,
+        &manifest,
+        loops_hit.as_ref().map(|(v, _, _)| v),
+        loops_hit.as_ref().map(|(_, _, iso)| iso.as_str()),
+    )
 }
 
 /// `GET /api/ablations` backed by `StatFileCache` (avoids synchronous disk reads on Tokio workers).

@@ -81,6 +81,8 @@ export type AiWorkerClient = {
 export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerClient => {
   let worker: WorkerLike | null = null;
   let nextRequestId = 1;
+  let wantsWarmUp = false;
+  let disposed = false;
   const pending = new Map<number, PendingRequest>();
 
   const rejectAllPending = (err: unknown) => {
@@ -168,6 +170,8 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
   };
 
   const warmUp = () => {
+    if (disposed) return;
+    wantsWarmUp = true;
     const w = ensureWorker();
     w.postMessage({ type: 'warm-up', requestId: 0 });
   };
@@ -191,9 +195,13 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
         current.cleanupAbort();
         current.reject(createAbortError('AI turn cancelled'));
 
-        // Hard-cancel heavy AlphaZero MCTS in-flight so CPU frees immediately.
+        // Hard-cancel heavy AlphaZero MCTS in-flight so CPU frees immediately, then re-warm
+        // the replacement worker so the next AI turn doesn't pay multi-MB LLNN reload latency.
         if (isAlphaZeroDifficulty(params.difficulty)) {
           resetWorker(createAbortError('AI turn cancelled'));
+          if (wantsWarmUp && !disposed) {
+            warmUp();
+          }
         } else {
           w.postMessage({ type: 'cancel-batch', requestId });
         }
@@ -275,6 +283,8 @@ export const createAiWorkerClient = (createWorker: () => WorkerLike): AiWorkerCl
   };
 
   const dispose = () => {
+    disposed = true;
+    wantsWarmUp = false;
     resetWorker(createAbortError('AI worker disposed'));
   };
 

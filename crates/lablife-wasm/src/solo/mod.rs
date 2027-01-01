@@ -1,5 +1,6 @@
 pub mod models;
 pub mod presets;
+mod view;
 pub mod wire;
 mod wire_action;
 
@@ -20,13 +21,17 @@ pub use wire::{
     WireSoloState, core_solo_state_to_wire,
 };
 
+use self::view::{
+    append_solo_wire_event_json, build_solo_wire_events_cache,
+    serialize_solo_state_with_cached_events,
+};
 use crate::error::{WasmError, WasmResult};
 use crate::wire::WireCardDef;
 use crate::{WireEngineError, WireResult, invalid_action_err_json};
 use lablife_core::{MAX_REPLAY_BYTES, ReplayValidationError, Seed};
 use lablife_rules::types::CardDef;
 use lablife_solo::error::SoloError;
-use lablife_solo::{SoloEvent, SoloReplay, SoloSession, assert_solo_invariants};
+use lablife_solo::{SoloReplay, SoloSession, assert_solo_invariants};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -75,17 +80,6 @@ fn make_solo_init_event(preset_id: &str, config_label: &str) -> WireSoloEvent {
     }
 }
 
-fn build_wire_events(init_event: &WireSoloEvent, core_events: &[SoloEvent]) -> Vec<WireSoloEvent> {
-    let mut out = Vec::with_capacity(core_events.len() + 1);
-    out.push(init_event.clone());
-    for ev in core_events {
-        let mut shifted = WireSoloEvent::from(ev);
-        shifted.seq += 1;
-        out.push(shifted);
-    }
-    out
-}
-
 /// Returns JSON metadata for all 8 playable solo presets (4 `v7` baselines + 4 `wave1` winners).
 #[wasm_bindgen]
 pub fn wasm_solo_mode_presets_json() -> Result<String, JsValue> {
@@ -105,6 +99,7 @@ pub struct WasmSoloSession {
     cards_by_id: BTreeMap<String, WireCardDef>,
     init_event: WireSoloEvent,
     wire_events: Vec<WireSoloEvent>,
+    wire_events_json: String,
 }
 
 impl WasmSoloSession {
@@ -114,7 +109,8 @@ impl WasmSoloSession {
         let (prebuilt_deck, cards_by_id) = build_solo_deck(seed.as_str())?;
         let init_event = make_solo_init_event(preset_id, &config.label);
         let inner = SoloSession::new(seed.as_str(), config, Arc::clone(&prebuilt_deck))?;
-        let wire_events = build_wire_events(&init_event, inner.events());
+        let (wire_events, wire_events_json) =
+            build_solo_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             preset_id: preset_id.to_owned(),
@@ -122,6 +118,7 @@ impl WasmSoloSession {
             cards_by_id,
             init_event,
             wire_events,
+            wire_events_json,
         })
     }
 
@@ -140,7 +137,8 @@ impl WasmSoloSession {
         let preset_id = detect_solo_preset_id(&replay.config);
         let init_event = make_solo_init_event(&preset_id, &replay.config.label);
         let inner = SoloSession::replay_from(&replay, Arc::clone(&prebuilt_deck))?;
-        let wire_events = build_wire_events(&init_event, inner.events());
+        let (wire_events, wire_events_json) =
+            build_solo_wire_events_cache(&init_event, inner.events())?;
         Ok(Self {
             inner,
             preset_id,
@@ -148,24 +146,27 @@ impl WasmSoloSession {
             cards_by_id,
             init_event,
             wire_events,
+            wire_events_json,
         })
     }
 
     pub fn state_json_inner(&self, include_cards: bool) -> WasmResult<String> {
-        let cards = if include_cards {
-            self.cards_by_id.clone()
+        let empty_cards = BTreeMap::new();
+        let cards_ref = if include_cards {
+            &self.cards_by_id
         } else {
-            BTreeMap::new()
+            &empty_cards
         };
-        let wire = core_solo_state_to_wire(
+        serialize_solo_state_with_cached_events(
             self.inner.state(),
             &self.preset_id,
             self.inner.seed().as_str(),
-            cards,
-            self.wire_events.clone(),
+            cards_ref,
+            &self.wire_events,
+            &self.wire_events_json,
             self.inner.action_log().len(),
-        );
-        Ok(serde_json::to_string(&wire)?)
+            false,
+        )
     }
 
     pub fn legal_actions_json_inner(&self, max_actions: usize) -> WasmResult<String> {
@@ -187,16 +188,14 @@ impl WasmSoloSession {
         let wire_act: WireSoloAction = serde_json::from_str(action_json)?;
         let core_act = wire_act.to_core()?;
         let delta = self.inner.apply(core_act)?;
-        let shifted_events: Vec<WireSoloEvent> = delta
-            .events
-            .iter()
-            .map(|ev| {
-                let mut shifted = WireSoloEvent::from(ev);
-                shifted.seq += 1;
-                shifted
-            })
-            .collect();
-        self.wire_events.extend(shifted_events.iter().cloned());
+        let mut shifted_events = Vec::with_capacity(delta.events.len());
+        for ev in &delta.events {
+            let mut shifted = WireSoloEvent::from(ev);
+            shifted.seq += 1;
+            append_solo_wire_event_json(&mut self.wire_events_json, &shifted)?;
+            self.wire_events.push(shifted.clone());
+            shifted_events.push(shifted);
+        }
         Ok(serde_json::to_string(&WireSoloTurnDeltaWire {
             events: shifted_events,
             is_game_over: delta.is_game_over,
@@ -221,25 +220,25 @@ impl WasmSoloSession {
                 for ev in &delta.events {
                     let mut shifted = WireSoloEvent::from(ev);
                     shifted.seq += 1;
+                    append_solo_wire_event_json(&mut self.wire_events_json, &shifted)?;
                     self.wire_events.push(shifted);
                 }
-                let cards = if include_cards {
-                    self.cards_by_id.clone()
+                let empty_cards = BTreeMap::new();
+                let cards_ref = if include_cards {
+                    &self.cards_by_id
                 } else {
-                    BTreeMap::new()
+                    &empty_cards
                 };
-                let wire = core_solo_state_to_wire(
+                serialize_solo_state_with_cached_events(
                     self.inner.state(),
                     &self.preset_id,
                     self.inner.seed().as_str(),
-                    cards,
-                    self.wire_events.clone(),
+                    cards_ref,
+                    &self.wire_events,
+                    &self.wire_events_json,
                     self.inner.action_log().len(),
-                );
-                Ok(serde_json::to_string(&WireResult::Ok {
-                    ok: true,
-                    value: wire,
-                })?)
+                    true,
+                )
             }
             Err(e) => Ok(serde_json::to_string(&WireResult::<()>::Err {
                 ok: false,
@@ -269,7 +268,10 @@ impl WasmSoloSession {
                 rebuilt.apply(act)?;
             }
             self.inner = rebuilt;
-            self.wire_events = build_wire_events(&self.init_event, self.inner.events());
+            let (wire_events, wire_events_json) =
+                build_solo_wire_events_cache(&self.init_event, self.inner.events())?;
+            self.wire_events = wire_events;
+            self.wire_events_json = wire_events_json;
         }
         self.state_json_inner(include_cards)
     }
@@ -280,7 +282,11 @@ impl WasmSoloSession {
     }
 
     pub fn events_json_inner(&self) -> WasmResult<String> {
-        Ok(serde_json::to_string(&self.wire_events)?)
+        let mut out = String::with_capacity(self.wire_events_json.len() + 2);
+        out.push('[');
+        out.push_str(&self.wire_events_json);
+        out.push(']');
+        Ok(out)
     }
 
     pub fn validate_invariants_json_inner(&self) -> WasmResult<String> {

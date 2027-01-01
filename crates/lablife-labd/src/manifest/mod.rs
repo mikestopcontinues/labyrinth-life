@@ -406,8 +406,11 @@ pub async fn load_manifest_cached(
     cache: &LabdCache,
     has_cqr_model: bool,
 ) -> Value {
+    let cfg_scan = cfg.clone();
+    let dirs = tokio::task::spawn_blocking(move || scan_manifest_dirs(&cfg_scan))
+        .await
+        .unwrap_or_else(|_| scan_manifest_dirs(cfg));
     let dir = &cfg.data_dir;
-    let dirs = scan_manifest_dirs(cfg);
     let manifest_doc = match safe_resolve(dir, "manifest.json") {
         Some(p) => cache
             .json_files
@@ -429,16 +432,21 @@ pub async fn load_manifest_cached(
         }
     }
     let solo_report = load_solo_rules_report_cached(cfg, cache).await;
-    assemble_manifest(
-        cfg,
-        has_cqr_model,
-        ManifestPreloaded {
-            dirs,
-            manifest_doc,
-            page_specs,
-            solo_report,
-        },
-    )
+    let cfg_asm = cfg.clone();
+    tokio::task::spawn_blocking(move || {
+        assemble_manifest(
+            &cfg_asm,
+            has_cqr_model,
+            ManifestPreloaded {
+                dirs,
+                manifest_doc,
+                page_specs,
+                solo_report,
+            },
+        )
+    })
+    .await
+    .unwrap_or_else(|_| json!({}))
 }
 
 /// Builds the exact `ResolvedManifest` JSON payload consumed by `GET /api/manifest` and `liveSync`.

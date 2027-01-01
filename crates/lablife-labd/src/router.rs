@@ -23,7 +23,7 @@ use crate::rules::{
     load_tuner_neighborhood_bytes_arc_cached,
 };
 use crate::solo::sweep::{
-    load_solo_sweep_config_response, save_solo_sweep_config, sync_solo_from_cosmo,
+    load_solo_sweep_config_response, save_solo_sweep_config_locked, sync_solo_from_cosmo,
 };
 use crate::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
 use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
@@ -183,8 +183,14 @@ async fn post_priority(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.priority_requests_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
-    let batch = enqueue_priority_batch(&st.cfg, &[input])?;
+    let guard = st.file_locks.lock(&lock_path).await;
+    let cfg = st.cfg.clone();
+    let batch = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        enqueue_priority_batch(&cfg, &[input])
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("priority task failed: {e}")))??;
     let req = batch
         .get("requests")
         .and_then(Value::as_array)
@@ -208,8 +214,15 @@ async fn post_priority_batch(
     Json(inputs): Json<Vec<Value>>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.priority_requests_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(enqueue_priority_batch(&st.cfg, &inputs)?))
+    let guard = st.file_locks.lock(&lock_path).await;
+    let cfg = st.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        enqueue_priority_batch(&cfg, &inputs)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("priority batch task failed: {e}")))??;
+    Ok(Json(res))
 }
 
 async fn get_loops(State(st): State<Arc<LabdState>>) -> Json<Value> {
@@ -230,8 +243,15 @@ async fn post_sweep(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.sweep_config_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(save_sweep_config(&st.cfg, input)?))
+    let guard = st.file_locks.lock(&lock_path).await;
+    let cfg = st.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        save_sweep_config(&cfg, input)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("save sweep task failed: {e}")))??;
+    Ok(Json(res))
 }
 
 async fn get_roles_studio(State(st): State<Arc<LabdState>>) -> JsonBytesResponse {
@@ -251,8 +271,15 @@ async fn post_roles_browser_state(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.role_browser_state_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(save_role_browser_state(&st.cfg, &input)?))
+    let guard = st.file_locks.lock(&lock_path).await;
+    let cfg = st.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        save_role_browser_state(&cfg, &input)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("role browser state task failed: {e}")))??;
+    Ok(Json(res))
 }
 
 async fn get_roles_rater(State(st): State<Arc<LabdState>>) -> Json<Value> {
@@ -264,9 +291,9 @@ async fn post_roles_rater(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.ratings_store_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
+    let guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(
-        save_human_role_rating_cached(&st.cfg, &st.cache, &input).await?,
+        save_human_role_rating_cached(&st.cfg, &st.cache, &input, guard).await?,
     ))
 }
 
@@ -275,9 +302,9 @@ async fn delete_roles_rater(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.ratings_store_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
+    let guard = st.file_locks.lock(&lock_path).await;
     Ok(Json(
-        delete_human_role_rating_cached(&st.cfg, &st.cache, &input).await?,
+        delete_human_role_rating_cached(&st.cfg, &st.cache, &input, guard).await?,
     ))
 }
 
@@ -371,8 +398,10 @@ async fn post_solo_sweep_config(
     Json(input): Json<Value>,
 ) -> LabdResult<Json<Value>> {
     let lock_path = st.cfg.solo_sweep_config_path();
-    let _guard = st.file_locks.lock(&lock_path).await;
-    Ok(Json(save_solo_sweep_config(&st.cfg, input).await?))
+    let guard = st.file_locks.lock(&lock_path).await;
+    Ok(Json(
+        save_solo_sweep_config_locked(&st.cfg, input, Some(guard)).await?,
+    ))
 }
 
 async fn post_solo_sync_cosmo(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {

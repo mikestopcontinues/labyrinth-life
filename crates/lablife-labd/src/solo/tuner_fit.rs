@@ -518,6 +518,10 @@ pub(super) async fn load_surrogate_session(
     if let Some(hit) = cache.get_solo_surrogate(&key) {
         return Ok(hit);
     }
+    let _rebuild_guard = cache.lock_solo_surrogate_rebuild().await;
+    if let Some(hit) = cache.get_solo_surrogate(&key) {
+        return Ok(hit);
+    }
     let space = try_canonical_wave6_multi_mode_space()?;
     let Some((_, post_wal_stamp, _, (pre_wal, snap))) = cache
         .pools

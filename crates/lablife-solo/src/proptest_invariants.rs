@@ -712,6 +712,21 @@ fn indirect_faith_and_wit_chains_set_turn_loud_and_track_sanctuary_and_chains() 
     let deck = shared_deck();
     let cfg = SoloConfig::shadow_hunt_baseline();
     let mut state = create_solo_game("sh-indirect-loud", cfg, deck).expect("create sh");
+    let gusto_goal = state
+        .cards
+        .iter()
+        .find(|c| c.powers.contains(&Power::Gusto))
+        .expect("gusto card")
+        .id;
+    let knowhow_goal = state
+        .cards
+        .iter()
+        .find(|c| c.powers.contains(&Power::KnowHow))
+        .expect("knowhow card")
+        .id;
+    if let ArchetypeState::ShadowHunt(ref mut sh) = state.mode {
+        sh.goals = vec![Some(gusto_goal), Some(knowhow_goal)];
+    }
     state.phase = SoloPhase::ResolvePower {
         power: Power::Faith,
         source_card_id: state.hand[0],

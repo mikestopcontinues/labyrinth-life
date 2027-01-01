@@ -102,6 +102,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   let hintLoading = $state(false);
   let savedReplayId = $state<string | null>(null);
   let sessionEpoch = $state(0);
+  let rewindEpoch = $state(0);
 
   let rawSelectedHandId = $state<number | null>(null);
   let rawPhilosophySlot = $state<number | null>(null);
@@ -204,6 +205,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
     savedReplayId = null;
     hintLabel = null;
     hintEngine = null;
+    rewindEpoch += 1;
     syncFromClient(client);
   };
 
@@ -520,7 +522,13 @@ export function useSoloSession(options: UseSoloSessionOptions) {
   const hudSummary = $derived(currentSolo ? buildSoloHudSummary(currentSolo) : null);
   const tileHighlights = $derived(
     currentSolo
-      ? computeSoloTileHighlights(currentSolo, legalActions, dispatch, handleSelectStealthDest)
+      ? computeSoloTileHighlights(
+          currentSolo,
+          legalActions,
+          dispatch,
+          handleSelectStealthDest,
+          boardViewState,
+        )
       : [],
   );
 
@@ -536,6 +544,7 @@ export function useSoloSession(options: UseSoloSessionOptions) {
       savedReplayId = id;
     },
     sessionEpoch: () => sessionEpoch,
+    rewindEpoch: () => rewindEpoch,
     selectedHandCardId: () => selectedHandCardId,
     selectedRotation: () => selectedRotation,
     philosophySlots: () => philosophySlots,

@@ -64,6 +64,14 @@ pub(super) fn run_stage3_mc(
         .cfg
         .mc_draws
         .min(if pool.len() <= 4500 { 120 } else { 64 });
+    // Hoist invariant per-player-count BGG gradients once before `pool.par_iter()` instead of
+    // doing ~45M redundant HashMap lookups + clones inside the `(pool x s_draws x 5)` loop.
+    let bgg_grads = std::array::from_fn::<_, 5, _>(|pi| {
+        ctx.bgg_grad_by_p
+            .get(&PLAYERS[pi])
+            .cloned()
+            .unwrap_or_default()
+    });
 
     let post_and_slices: Vec<([PosteriorCell; 5], Vec<PlayerCountTelemetrySlice>)> = pool
         .par_iter()
@@ -172,7 +180,7 @@ pub(super) fn run_stage3_mc(
                 }
                 for pi in 0..5 {
                     let p = PLAYERS[pi];
-                    let g_p = ctx.bgg_grad_by_p.get(&p).cloned().unwrap_or_default();
+                    let g_p = &bgg_grads[pi];
                     let sc = score_cell_ai(&tmp_by_p[pi], p);
                     pm_draws_5[pi][s] = sc.pm as f32;
                     ok_draws_5[pi][s] = u8::from(sc.ok);

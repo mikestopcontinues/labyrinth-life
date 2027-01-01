@@ -30,6 +30,7 @@ class QuerySlot<T> {
   version = $state(0);
   hasValue = false;
   fetchedVersion = -1;
+  latestSeq = 0;
   inFlight: Promise<T> | null = null;
 }
 
@@ -87,12 +88,13 @@ function executeFetch<T>(
   }
 
   const targetVersion = slot.version;
+  const seq = ++slot.latestSeq;
   slot.loading = true;
   slot.error = undefined;
 
   const promise = fetcher()
     .then((result) => {
-      if (slot.inFlight === promise || slot.version === targetVersion) {
+      if (slot.latestSeq === seq && (slot.inFlight === promise || slot.version === targetVersion)) {
         slot.data = result;
         slot.hasValue = true;
         slot.error = undefined;
@@ -102,7 +104,7 @@ function executeFetch<T>(
       return result;
     })
     .catch((err: unknown) => {
-      if (slot.inFlight === promise || slot.version === targetVersion) {
+      if (slot.latestSeq === seq && (slot.inFlight === promise || slot.version === targetVersion)) {
         slot.error = err;
         slot.fetchedVersion = targetVersion;
       }
@@ -111,6 +113,8 @@ function executeFetch<T>(
     .finally(() => {
       if (slot.inFlight === promise) {
         slot.inFlight = null;
+      }
+      if (slot.latestSeq === seq) {
         slot.loading = false;
       }
     });

@@ -90,6 +90,9 @@ pub(super) fn apply_power_action(
             return Err(EngineError::InvalidAction("power cannot fizzle"));
         }
         state.telemetry.power_fizzles[pending.power.index()] += 1;
+        if !is_greed_bonus {
+            state.side_hustle_followup = None;
+        }
         finish_after_power(state, is_greed_bonus);
         return Ok(());
     }

@@ -396,3 +396,51 @@ fn side_hustle_and_hazard_ricochet_and_fresh_hex_work() {
     }
     let _ = (SanctuaryTarget::None, BoardTopology::Open);
 }
+
+#[test]
+fn power_fizzle_clears_side_hustle_followup() {
+    let rs = RulesetSpec {
+        side_hustle: SideHustleMode::LuckOnly,
+        ..RulesetSpec::canonical()
+    };
+    let mut state =
+        advance_past_setup(create_game("v13-fizzle-sh", 2, 16, rs, None).expect("game"));
+    // Empty both draw and discard piles so Luck has no legal actions and must fizzle.
+    let active = usize::from(state.active_player_index);
+    let luck_card = state
+        .cards
+        .iter()
+        .find(|c| c.powers.contains(&Power::Luck))
+        .expect("luck card")
+        .id;
+    if !state.players[active].hand.contains(&luck_card) {
+        let old = state.players[active].hand[0];
+        state.players[active].hand[0] = luck_card;
+        let _ = old;
+    }
+    state.draw_pile.clear();
+    state.discard_pile.clear();
+    let other_power = {
+        let ps = state.card(luck_card).powers;
+        if ps[0] == Power::Luck { ps[1] } else { ps[0] }
+    };
+    state.side_hustle_followup = Some((luck_card, other_power, Power::Luck.bit()));
+    let src = lablife_rules::types::PowerSourceKey::Played(luck_card);
+    state.phase = GamePhase::ResolvePower {
+        pending: lablife_rules::types::PendingPowerContext {
+            power: Power::Luck,
+            source_key: src,
+            chain_sources: vec![src],
+            chain_powers_mask: Power::Luck.bit(),
+            greed_depth: 0,
+        },
+        is_greed_bonus: false,
+    };
+
+    apply_action_mut(&mut state, GameAction::PowerFizzle).expect("fizzle legal when piles empty");
+    assert_eq!(
+        state.side_hustle_followup, None,
+        "PowerFizzle must clear side_hustle_followup so fizzled powers never grant a free follow-up"
+    );
+    assert_eq!(state.telemetry.side_hustle_triggers, 0);
+}

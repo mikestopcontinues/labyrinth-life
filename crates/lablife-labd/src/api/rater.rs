@@ -134,21 +134,25 @@ pub async fn load_rater_overview_stats_cached(cfg: &LabdConfig, cache: &LabdCach
 
 /// `GET /api/roles/rater` (cached calibration pool & ratings store via `LabdCache`).
 pub async fn load_human_role_rater_bundle_cached(cfg: &LabdConfig, cache: &LabdCache) -> Value {
-    let (pool, store_opt) = tokio::join!(
+    let (pool, store_opt, tile_loops) = tokio::join!(
         load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json"),
         load_ratings_store_cached(cfg, cache),
+        super::deck_tiles::load_canonical_tile_loops_async(cfg),
     );
-    let default_store = HumanRoleRatingsStore::default();
-    let store = store_opt.as_deref().unwrap_or(&default_store);
-    let pool_ref = pool.as_ref().map(|(v, _, _)| v.as_ref());
-    let summary = compute_rater_calibration_summary(pool_ref, store);
-    let tile_loops = super::deck_tiles::load_canonical_tile_loops_async(cfg).await;
-    json!({
-        "pool": pool_ref,
-        "store": store,
-        "summary": summary,
-        "canonicalTileLoops": tile_loops.as_deref(),
+    tokio::task::spawn_blocking(move || {
+        let default_store = HumanRoleRatingsStore::default();
+        let store = store_opt.as_deref().unwrap_or(&default_store);
+        let pool_ref = pool.as_ref().map(|(v, _, _)| v.as_ref());
+        let summary = compute_rater_calibration_summary(pool_ref, store);
+        json!({
+            "pool": pool_ref,
+            "store": store,
+            "summary": summary,
+            "canonicalTileLoops": tile_loops.as_deref(),
+        })
     })
+    .await
+    .unwrap_or_else(|_| json!({}))
 }
 
 /// `GET /api/roles/rater`
@@ -223,17 +227,31 @@ fn save_human_role_rating_inner(
     Ok((next, entry))
 }
 
-/// `POST /api/roles/rater` (cached pool lookup for summary).
+/// `POST /api/roles/rater` (cached pool lookup for summary, blocking write + stats offloaded).
+/// Owns `guard` inside the blocking write task so HTTP cancellation cannot release the file lock
+/// while a read-modify-write mutation is still in flight.
 pub async fn save_human_role_rating_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     input: &Value,
+    guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> LabdResult<Value> {
-    let (next, entry) = save_human_role_rating_inner(cfg, input)?;
+    let cfg_owned = cfg.clone();
+    let input_owned = input.clone();
+    let (next, entry) = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        save_human_role_rating_inner(&cfg_owned, &input_owned)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("save rater task failed: {e}")))??;
     let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
-    let summary =
-        compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
-    Ok(json!({ "store": next, "entry": entry, "summary": summary }))
+    tokio::task::spawn_blocking(move || {
+        let summary =
+            compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
+        json!({ "store": next, "entry": entry, "summary": summary })
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("rater summary task failed: {e}")))
 }
 
 /// `POST /api/roles/rater`
@@ -264,17 +282,31 @@ fn delete_human_role_rating_inner(
     Ok(next)
 }
 
-/// `DELETE /api/roles/rater` (cached pool lookup for summary).
+/// `DELETE /api/roles/rater` (cached pool lookup for summary, blocking write + stats offloaded).
+/// Owns `guard` inside the blocking write task so HTTP cancellation cannot release the file lock
+/// while a read-modify-write mutation is still in flight.
 pub async fn delete_human_role_rating_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     input: &Value,
+    guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> LabdResult<Value> {
-    let next = delete_human_role_rating_inner(cfg, input)?;
+    let cfg_owned = cfg.clone();
+    let input_owned = input.clone();
+    let next = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        delete_human_role_rating_inner(&cfg_owned, &input_owned)
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("delete rater task failed: {e}")))??;
     let pool = load_audience_file_cached(cfg, cache, "human-role-calibration-pool.json").await;
-    let summary =
-        compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
-    Ok(json!({ "store": next, "summary": summary }))
+    tokio::task::spawn_blocking(move || {
+        let summary =
+            compute_rater_calibration_summary(pool.as_ref().map(|(v, _, _)| v.as_ref()), &next);
+        json!({ "store": next, "summary": summary })
+    })
+    .await
+    .map_err(|e| LabdError::Internal(anyhow::anyhow!("rater summary task failed: {e}")))
 }
 
 /// `DELETE /api/roles/rater`

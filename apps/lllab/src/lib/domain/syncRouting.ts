@@ -32,7 +32,7 @@ const SCREEN_TO_QUERY_KEYS: Readonly<Record<ScreenKey, readonly string[]>> = {
   rules: ['lllab:rules'],
   progress: ['lllab:loops', 'lllab:sweep'],
   ablations: ['lllab:ablations'],
-  solo: ['lllab:solo'],
+  solo: ['lllab:solo', 'lllab:solo-sweep-config'],
   roles: ['lllab:roles'],
   roleRate: ['lllab:role-rate'],
   icons: ['lllab:icons'],
@@ -54,8 +54,11 @@ export function getRouteSyncTarget(pathname: string): RouteSyncTarget {
   if (clean === '/rules/ablations') {
     return { screen: 'ablations', queryKeys: ['lllab:ablations'] };
   }
-  if (clean === '/rules/solo' || clean === '/rules/solo/progress') {
+  if (clean === '/rules/solo') {
     return { screen: 'solo', queryKeys: ['lllab:solo'] };
+  }
+  if (clean === '/rules/solo/progress') {
+    return { screen: 'solo', queryKeys: ['lllab:solo', 'lllab:solo-sweep-config'] };
   }
   if (clean === '/reports/ablations') {
     return { screen: 'ablations', queryKeys: ['lllab:ablations'] };

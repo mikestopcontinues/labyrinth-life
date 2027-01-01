@@ -17,6 +17,33 @@
 
   let { title, chips, openCards, cardsById, turn, onInspectCard }: Props = $props();
 
+  let popoverOpen = $state(false);
+  let inspectTimer: number | null = null;
+
+  function handleInspectOpenCard(cardId: number, tag: string): void {
+    popoverOpen = false;
+    if (inspectTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(inspectTimer);
+      inspectTimer = null;
+    }
+    if (typeof window === 'undefined') {
+      onInspectCard(cardId, tag);
+      return;
+    }
+    // Let bits-ui Popover teardown finish before mounting the Dialog FocusScope / BodyScrollLock.
+    inspectTimer = window.setTimeout(() => {
+      inspectTimer = null;
+      onInspectCard(cardId, tag);
+    }, 40);
+  }
+
+  $effect(() => () => {
+    if (inspectTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(inspectTimer);
+      inspectTimer = null;
+    }
+  });
+
   const openCardItems = $derived(
     openCards.map((oc) => ({
       ...oc,
@@ -26,7 +53,7 @@
 </script>
 
 <div class={`${styles.scoreHud ?? ''} ${soloStyles.soloHud ?? ''}`} aria-label="Solo status">
-  <Popover.Root>
+  <Popover.Root bind:open={popoverOpen}>
     <Popover.Trigger class={`${styles.stripTrigger ?? ''} ${soloStyles.soloTrigger ?? ''}`}>
       <span class={styles.statusTag}>Solo</span>
       <span class={soloStyles.soloTitle}>{title}</span>
@@ -66,7 +93,7 @@
             <button
               type="button"
               class={styles.goalInspectBtn}
-              onclick={() => onInspectCard(oc.id, oc.tag)}
+              onclick={() => handleInspectOpenCard(oc.id, oc.tag)}
             >
               <Eye size={13} />
               <strong>{oc.tag}</strong>

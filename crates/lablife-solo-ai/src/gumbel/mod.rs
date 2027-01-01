@@ -522,9 +522,11 @@ pub fn run_solo_gumbel_mcts_with_cache(
         };
         let visits_each = (phase_budget / active.len()).max(1);
 
+        let mut completed_full_round = true;
         for _ in 0..visits_each {
             for &root_ei in &active {
                 if sims_left == 0 {
+                    completed_full_round = false;
                     break;
                 }
                 sims_left -= 1;
@@ -556,7 +558,7 @@ pub fn run_solo_gumbel_mcts_with_cache(
             }
         }
 
-        if active.len() > 1 && phase_idx + 1 < phases {
+        if completed_full_round && active.len() > 1 && phase_idx + 1 < phases {
             halve_active_candidates(&arena, root_v, &root_ev.logits, &gumbels, &mut active);
         }
     }

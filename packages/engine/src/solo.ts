@@ -244,10 +244,10 @@ export class SoloSessionClient {
 
   private hydrateState(raw: WireSoloState, includedCards: boolean): WireSoloState {
     if (includedCards) {
-      this.cachedCardsById = { ...raw.cardsById };
+      this.cachedCardsById = raw.cardsById;
       return raw;
     }
-    return { ...raw, cardsById: { ...this.cachedCardsById } };
+    return { ...raw, cardsById: this.cachedCardsById ?? {} };
   }
 
   getState(): Result<WireSoloState, WireEngineError> {

@@ -47,6 +47,16 @@ export default defineConfig({
     fs: {
       allow: ['.', repoRoot],
     },
+    watch: {
+      ignored: [
+        '**/.test/**',
+        '**/.e2e-data/**',
+        '**/test-results/**',
+        '**/dist/**',
+        '**/target/**',
+        '**/checkpoints/**',
+      ],
+    },
   },
   preview: {
     port: 4174,

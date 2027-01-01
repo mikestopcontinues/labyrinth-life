@@ -49,9 +49,16 @@ const parseSafeCoordKey = (raw: string): CoordKey => {
   return coordKey({ q: Number(m[1]), r: Number(m[2]) });
 };
 
+const normalizedCardsCache = new WeakMap<
+  Readonly<Record<string, WireCardDef>>,
+  Readonly<Record<number, TableCardView>>
+>();
+
 const normalizeCardsById = (
   raw: Readonly<Record<string, WireCardDef>>,
 ): Readonly<Record<number, TableCardView>> => {
+  const cached = normalizedCardsCache.get(raw);
+  if (cached) return cached;
   const out: Record<number, TableCardView> = {};
   for (const [k, def] of Object.entries(raw)) {
     const id = Number(k);
@@ -66,6 +73,7 @@ const normalizeCardsById = (
       roleSpin: def.roleSpin === 1 ? 1 : 0,
     };
   }
+  normalizedCardsCache.set(raw, out);
   return out;
 };
 
@@ -482,6 +490,7 @@ export const computeSoloTileHighlights = (
   legal: readonly WireSoloAction[],
   onDispatch: (action: WireSoloAction) => void,
   onSelectStealthDest?: (pos: TilePos, facings: readonly Facing[]) => void,
+  normalizedView?: Pick<TableBoardViewState, 'board' | 'cardsById'> | null,
 ): TileHighlight[] => {
   const stepActs = legal.filter(
     (a): a is Extract<WireSoloAction, { type: 'step-move' }> => a.type === 'step-move',
@@ -494,8 +503,8 @@ export const computeSoloTileHighlights = (
       worldEdge: toEdgeIdx(actorExp.pos.worldEdge),
       portal: actorExp.pos.portal,
     };
-    const board = normalizeBoard(state.board);
-    const cardsById = normalizeCardsById(state.cardsById);
+    const board = normalizedView?.board ?? normalizeBoard(state.board);
+    const cardsById = normalizedView?.cardsById ?? normalizeCardsById(state.cardsById);
     const step = stepExplorer(board, cardsById, { pos, facing: actorExp.facing }, null);
     const dispatchBranch = (branch?: TilePos['portal']) => {
       const matched =
