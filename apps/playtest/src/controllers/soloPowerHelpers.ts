@@ -80,7 +80,7 @@ export const formatSoloHintLabel = (act: WireSoloAction): string => {
     case 'power-know-how':
       return `Hint: remove (${String(act.coord.q)}, ${String(act.coord.r)})`;
     case 'power-sanctuary':
-      return 'Hint: activate Sanctuary';
+      return 'Hint: shield 1 turn (Know-How)';
     case 'power-luck':
       return 'Hint: draw Luck';
     case 'power-philosophy':

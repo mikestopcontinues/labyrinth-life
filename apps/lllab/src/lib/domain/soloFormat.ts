@@ -19,85 +19,86 @@ export interface SoloVariationSpec {
 
 const VALUE_LABELS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   erosion: {
-    none: 'No erosion',
-    'wake-collapse': 'Wake collapse',
+    none: 'Intact maze',
+    'wake-collapse': 'Crumbling tiles',
   },
   hunter_motion: {
     'always-1': 'Hunter steps 1 toward',
     'always-one-hex-toward': 'Hunter steps 1 toward',
-    'score-1': 'Hunter advances on score',
-    'score-triggered-one-hex': 'Hunter advances on score',
-    'clockwork-pursue': 'Clockwork pursuit',
+    'score-1': 'Hunter steps after score',
+    'score-triggered-one-hex': 'Hunter steps after score',
+    'clockwork-pursue': 'Follow arrow or pivot',
   },
   strike_severity: {
-    'torch-only': 'Torch-only strike',
-    'one-torch-only': 'Torch-only strike',
-    'torch-minus1': 'Strike: −1 torch & −1 pt',
-    'one-torch-minus1': 'Strike: −1 torch & −1 pt',
+    'torch-only': 'Lose 1 torch',
+    'one-torch-only': 'Lose 1 torch',
+    'torch-minus1': 'Lose 1 torch & 1 pt',
+    'one-torch-minus1': 'Lose 1 torch & 1 pt',
   },
   rival_board_mode: {
-    advance: 'Clockwork advance',
-    'clockwork-advance': 'Clockwork advance',
-    'gap-pause': 'Moat pause',
-    'clockwork-advance-gap-pause': 'Moat pause',
-    'seek-fast': 'Fast seek',
-    'hex-arrow-seek-fast': 'Fast seek',
+    advance: 'Step & turn',
+    'clockwork-advance': 'Step & turn',
+    'gap-pause': 'Pause at gaps',
+    'clockwork-advance-gap-pause': 'Pause at gaps',
+    'seek-fast': 'Direct chase',
+    'hex-arrow-seek-fast': 'Direct chase',
   },
   obsession: {
-    none: 'No obsession',
+    none: 'No Obsession',
     'fixed-stun': 'Obsession stun',
     'fixed-redirect-deny-stun': 'Obsession stun',
   },
   synergy: {
-    'cross-twin': 'Cross-twin resonance',
-    'twin-sightline': 'Twin sightline',
+    'cross-twin': 'Orbit link (2–3 hexes)',
+    'twin-sightline': 'Straight sightline',
   },
   collision_rule: {
-    'lose-life': 'Collision loses life',
+    'lose-life': 'Cost life / card',
     'swap-goals': 'Collision swaps goals',
   },
   motion: {
-    wandering: 'Wandering patron',
-    'wandering-celebrity': 'Wandering patron',
-    'rotate-60': 'Rotate 60° CW',
-    'rotate-60-cw': 'Rotate 60° CW',
-    'rotate60-cw': 'Rotate 60° CW',
+    wandering: 'Wandering Patron',
+    'wandering-celebrity': 'Wandering Patron',
+    'rotate-60': 'Spin in place (60°)',
+    'rotate-60-cw': 'Spin in place (60°)',
+    'rotate60-cw': 'Spin in place (60°)',
   },
   scoring: {
-    'panorama-3': 'Distance-scaled (cap 3)',
-    'dual-lens': 'Dual lens',
-    strict: 'Strict sightline',
-    'strict-sightline': 'Strict sightline',
+    'panorama-2': 'Distance (max 2)',
+    'panorama-3': 'Distance (max 3)',
+    'dual-lens': 'Dual lens (+3 pair)',
+    strict: 'Adjacent 1 / Vista 2',
+    'strict-sightline': 'Adjacent 1 / Vista 2',
   },
 };
 
 const FLAT_SWAP_VALUE_LABELS: Readonly<Record<string, string>> = {
   'always-1': 'Hunter steps 1 toward',
   'always-one-hex-toward': 'Hunter steps 1 toward',
-  'score-1': 'Advances on score',
-  'score-triggered-one-hex': 'Advances on score',
-  'clockwork-pursue': 'Clockwork pursuit',
-  'torch-only': 'Torch only',
-  'one-torch-only': 'Torch only',
-  'torch-minus1': '−1 torch & −1 pt',
-  'one-torch-minus1': '−1 torch & −1 pt',
-  'clockwork-advance': 'Clockwork advance',
-  'clockwork-advance-gap-pause': 'Moat pause',
-  'seek-fast': 'Fast seek',
-  'hex-arrow-seek-fast': 'Fast seek',
+  'score-1': 'Steps after score',
+  'score-triggered-one-hex': 'Steps after score',
+  'clockwork-pursue': 'Follow arrow or pivot',
+  'torch-only': 'Lose 1 torch',
+  'one-torch-only': 'Lose 1 torch',
+  'torch-minus1': 'Lose 1 torch & 1 pt',
+  'one-torch-minus1': 'Lose 1 torch & 1 pt',
+  'clockwork-advance': 'Step & turn',
+  'clockwork-advance-gap-pause': 'Pause at gaps',
+  'seek-fast': 'Direct chase',
+  'hex-arrow-seek-fast': 'Direct chase',
   'fixed-redirect-deny-stun': 'Obsession stun',
   'fixed-stun': 'Obsession stun',
-  'cross-twin': 'Cross-twin resonance',
-  'cross-twin-resonance': 'Cross-twin resonance',
-  'twin-sightline': 'Twin sightline',
-  'lose-life': 'Lose life',
+  'cross-twin': 'Orbit link (2–3 hexes)',
+  'cross-twin-resonance': 'Orbit link (2–3 hexes)',
+  'twin-sightline': 'Straight sightline',
+  'lose-life': 'Cost life / card',
   'swap-goals': 'Swap goals',
-  'wandering-celebrity': 'Wandering patron',
-  'rotate-60-cw': 'Rotate 60° CW',
-  'rotate60-cw': 'Rotate 60° CW',
-  'dual-lens': 'Dual lens',
-  'strict-sightline': 'Strict sightline',
-  'wake-collapse': 'Wake collapse',
+  'wandering-celebrity': 'Wandering Patron',
+  'rotate-60-cw': 'Spin in place (60°)',
+  'rotate60-cw': 'Spin in place (60°)',
+  'dual-lens': 'Dual lens (+3 pair)',
+  'strict-sightline': 'Adjacent 1 / Vista 2',
+  'wake-collapse': 'Crumbling tiles',
   'stay-put-stun1': 'Stay put (stun 1)',
   'verbatim-pawn': 'Verbatim pawn',
   'mode-verb': 'Mode verb',
@@ -168,7 +169,7 @@ function formatKnownKv(key: string, value: string): string | null {
     case 'goal_quota_each':
       return `${value} goals/twin`;
     case 'goal_entries_to_bank':
-      return value === '1' ? '1 entry/goal' : `${value} entries/goal`;
+      return value === '1' ? '1 visit/goal' : `${value} visits/goal`;
     case 'open_goal_count':
       return `${value} open goals`;
     case 'open_commissions':
@@ -176,17 +177,21 @@ function formatKnownKv(key: string, value: string): string | null {
     case 'follow_steps':
       return `Follow ${value} steps`;
     case 'restless_burn_cards':
-      return `Burn ${value}/stall`;
+      return value === '1' ? 'Stall −1 card' : `Stall −${value} cards`;
     case 'zero_death_burn_cards':
-      return value === '0' ? 'No death burn' : `Death burn ${value}`;
+      return value === '0'
+        ? '3 shared lives'
+        : value === '1'
+          ? 'Deck clock (−1/stall)'
+          : `Deck clock (−${value}/stall)`;
     case 'stalker_stun_on_match':
-      return formatBoolToken(value, 'Stalker stun', 'No stalker stun');
+      return formatBoolToken(value, 'Stalker stun', 'No Stalker card');
     case 'taste_persona':
-      return formatBoolToken(value, 'Taste persona', 'No taste persona');
+      return formatBoolToken(value, "Patron's Taste", 'No Taste card');
     case 'diva_selfie':
-      return formatBoolToken(value, 'Diva selfie', 'No diva selfie');
+      return formatBoolToken(value, 'Selfie turnover', 'No Selfie turnover');
     case 'muse_on_bank':
-      return formatBoolToken(value, 'Twin muse', 'No twin muse');
+      return formatBoolToken(value, 'Twin Muse', 'No Twin Muse');
     case 'erosion':
     case 'hunter_motion':
     case 'strike_severity':
@@ -300,29 +305,37 @@ function parseHistoricalWaveLabel(label: string): SoloVariationSpec | null {
     } else if ((m = /^r(\d+)$/.exec(seg)) && isRival && i > 0) {
       rivalToken = `Rival ${m[1]} claims`;
     } else if ((m = /^burn(\d+)$/.exec(seg))) {
-      modifierTokens.push(isOrbit ? `Death burn ${m[1]}` : `Burn ${m[1]}/stall`);
+      modifierTokens.push(
+        isOrbit
+          ? m[1] === '1'
+            ? 'Deck clock (−1/stall)'
+            : `Deck clock (−${m[1]}/stall)`
+          : m[1] === '1'
+            ? 'Stall −1 card'
+            : `Stall −${m[1]} cards`,
+      );
     } else if ((m = /^(\d+)entry$/.exec(seg))) {
-      ruleTokens.push(m[1] === '1' ? '1 entry/goal' : `${m[1]} entries/goal`);
+      ruleTokens.push(m[1] === '1' ? '1 visit/goal' : `${m[1]} visits/goal`);
     } else if (seg === 'lives' && isOrbit) {
-      if (!ruleTokens.includes('Collision loses life')) {
-        ruleTokens.push('Collision loses life');
+      if (!ruleTokens.includes('Cost life / card')) {
+        ruleTokens.push('Cost life / card');
       }
     } else if (isShadow && (seg === 's5' || seg === 'stun')) {
       stalkerToken = 'Stalker stun';
     } else if (seg === 'moatpause') {
-      ruleTokens.push('Moat pause');
+      ruleTokens.push('Pause at gaps');
     } else if (seg === 'panorama') {
       ruleTokens.push('Distance-scaled');
     } else if (seg === 'diva') {
-      modifierTokens.push('Diva selfie');
+      modifierTokens.push('Selfie turnover');
     } else if (seg === 'taste1' || seg === 'taste') {
-      modifierTokens.push('Taste persona');
+      modifierTokens.push("Patron's Taste");
     } else if (seg === 'notaste') {
-      modifierTokens.push('No taste persona');
+      modifierTokens.push('No Taste card');
     } else if (seg === 'muse') {
-      modifierTokens.push('Twin muse');
+      modifierTokens.push('Twin Muse');
     } else if (seg === 'zerodeath') {
-      modifierTokens.push('Zero-death');
+      modifierTokens.push('Deck-only clock');
     } else if (seg === '53') {
       ruleTokens.push('5-lead / 3-follow');
     } else if (seg === 'cozy') {
@@ -333,7 +346,7 @@ function parseHistoricalWaveLabel(label: string): SoloVariationSpec | null {
     if (stalkerToken) {
       modifierTokens.unshift(stalkerToken);
     } else if (segments.some((s) => /^s[23]$/.test(s))) {
-      modifierTokens.unshift('No stalker stun');
+      modifierTokens.unshift('No Stalker card');
     }
   }
   const primaryTokens = [targetToken, deckToken, resourceToken, rivalToken].filter(

@@ -160,6 +160,16 @@ test('shows only the 4 top solo modes (no variant switcher) and runs Solo + D1 f
   await expect(page).toHaveURL(/\/play\?.*mode=solo.*solo=usurpers-wake-clean/);
   await expect(page.getByLabel('Solo status').getByText('0/4')).toBeVisible();
 
+  // Verify 1P Solo How to Play opens the mode-specific Solo guide (never MP v13 rules)
+  await page.getByRole('button', { name: 'Game menu' }).click();
+  await page.getByRole('menuitem', { name: 'How to Play' }).click();
+  const soloHelpDialog = page.getByRole('dialog', { name: "How to Play — Auditor's Spotlight" });
+  await expect(soloHelpDialog).toBeVisible();
+  await expect(soloHelpDialog.getByText("How to Play — Auditor's Spotlight")).toBeVisible();
+  await expect(soloHelpDialog.getByText(/v13 Rules/)).toHaveCount(0);
+  await soloHelpDialog.getByRole('button', { name: 'Got it' }).click();
+  await expect(soloHelpDialog).toBeHidden();
+
   expect(httpErrors, `Unexpected HTTP errors: ${JSON.stringify(httpErrors)}`).toEqual([]);
   expect(strictUntrackedWarnings).toEqual([]);
   expect(consoleErrors).toEqual([]);

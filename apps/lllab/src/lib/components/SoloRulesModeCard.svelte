@@ -2,7 +2,7 @@
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import type { Snippet } from 'svelte';
   import { resolveSoloPlaytestTarget } from '~/lib/domain/playtestLink';
-  import type { SoloRulesModeSpec } from '~/lib/domain/solo';
+  import type { SoloDatasetKey, SoloRulesModeSpec } from '~/lib/domain/solo';
   import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
   import {
     Badge,
@@ -19,12 +19,14 @@
   interface Props {
     readonly number?: string;
     readonly mode: SoloRulesModeSpec;
+    readonly dataset?: SoloDatasetKey;
     readonly headerAction?: Snippet;
   }
 
-  let { number, mode, headerAction }: Props = $props();
+  let { number, mode, dataset, headerAction }: Props = $props();
 
-  const playTarget = $derived(resolveSoloPlaytestTarget(mode.archetype));
+  const playTarget = $derived(resolveSoloPlaytestTarget(mode.archetype, { dataset }));
+  const playLabel = $derived(playTarget?.variant === 'v7' ? 'Play v7 Solo' : 'Play Solo');
 </script>
 
 <Plate aria-label={`${mode.name} rules`}>
@@ -41,10 +43,14 @@
             href={playTarget.href}
             target="_blank"
             rel="noopener noreferrer"
-            title="Open the v7 preset matching these documented rules in Playtest"
-            aria-label={`Play v7 Solo: ${mode.name} in Playtest`}
+            title={
+              playTarget.variant === 'v7'
+                ? 'Open the v7 preset matching these documented rules in Playtest'
+                : 'Open the active 1P Solo preset for this mode in Playtest'
+            }
+            aria-label={`${playLabel}: ${mode.name} in Playtest`}
           >
-            <span>Play v7 Solo</span>
+            <span>{playLabel}</span>
             <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" />
           </LinkButton>
         {/if}

@@ -11,7 +11,7 @@
   } from '@lablife/ui';
   import X from '@lucide/svelte/icons/x';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
-  import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
+  import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
   import styles from './GoalCardOverlay.module.css';
 
   interface Props {
@@ -20,7 +20,6 @@
     readonly knownHandCards?: readonly TableCardView[];
     readonly targetPoints: number;
     readonly ruleset: RulesetSpec;
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
     readonly onClose: () => void;
   }
@@ -31,7 +30,6 @@
     knownHandCards = [],
     targetPoints,
     ruleset,
-    titleOverrides,
     blurbOverrides,
     onClose,
   }: Props = $props();
@@ -68,7 +66,6 @@
       corridors={card.tiles}
       roleSpin={card.roleSpin}
       clipId={`goal-overlay-${String(player.id)}-${String(card.id)}`}
-      {titleOverrides}
       {blurbOverrides}
       class={styles.hexSvg}
     />
@@ -80,19 +77,11 @@
 
   <div class={styles.powerSummary}>
     <div class={styles.powerRow}>
-      <PowerPill
-        power={card.powers[0]}
-        size="sm"
-        label={getPowerPillLabel(card.powers[0], ruleset)}
-      />
+      <PowerPill power={card.powers[0]} size="sm" />
       <span>{power0Copy.blurb}</span>
     </div>
     <div class={styles.powerRow}>
-      <PowerPill
-        power={card.powers[1]}
-        size="sm"
-        label={getPowerPillLabel(card.powers[1], ruleset)}
-      />
+      <PowerPill power={card.powers[1]} size="sm" />
       <span>{power1Copy.blurb}</span>
     </div>
     {#if knownHandCards.length > 0}

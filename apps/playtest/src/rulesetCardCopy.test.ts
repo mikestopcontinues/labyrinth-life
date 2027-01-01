@@ -4,14 +4,13 @@ import {
   getActivePowerCopy,
   getCardFacePowerOverrides,
   getCardRolePrintText,
-  getPowerPillLabel,
   isSanctuarySlot,
 } from './rulesetCardCopy';
 
 describe('rulesetCardCopy', () => {
-  it('maps Canonical v13 Know-How->Sanctuary (self-or-perim), Luck D3K3, and Hijack-3 Command', () => {
+  it('preserves original power names when Sanctuary occupies a slot and overrides only ability text', () => {
     const overrides = getCardFacePowerOverrides(CANONICAL_RULESET);
-    expect(overrides.titleOverrides).toEqual({ 'know-how': 'SANCTUARY' });
+    expect('titleOverrides' in overrides).toBe(false);
     expect(overrides.blurbOverrides).toEqual({
       'know-how': 'shield self or ring',
       luck: 'draw 3, keep 3',
@@ -20,9 +19,9 @@ describe('rulesetCardCopy', () => {
     expect(isSanctuarySlot('know-how', CANONICAL_RULESET)).toBe(true);
     expect(isSanctuarySlot('luck', CANONICAL_RULESET)).toBe(false);
     expect(isSanctuarySlot('philosophy', CANONICAL_RULESET)).toBe(false);
-    expect(getPowerPillLabel('know-how', CANONICAL_RULESET)).toBe('SANCTUARY');
-    expect(getPowerPillLabel('luck', CANONICAL_RULESET)).toBeUndefined();
-    expect(getActivePowerCopy('know-how', CANONICAL_RULESET).label).toBe('KNOW-HOW → SANCTUARY');
+    const activeKnowHow = getActivePowerCopy('know-how', CANONICAL_RULESET);
+    expect(activeKnowHow.label).toBe('KNOW-HOW');
+    expect(activeKnowHow.blurb).toBe('Shield self OR 7-card ring');
   });
 
   it('covers all 5 Sanctuary scopes across know-how, luck, and philosophy slots plus defense.slot === none', () => {
@@ -30,7 +29,9 @@ describe('rulesetCardCopy', () => {
       defense: { slot: 'none', luck: 'replace-hand', philosophy: 'discard-blind-top' },
     });
     expect(isSanctuarySlot('know-how', noneDefense)).toBe(false);
-    expect(getCardFacePowerOverrides(noneDefense).titleOverrides).toEqual({});
+    expect(getCardFacePowerOverrides(noneDefense).blurbOverrides).toEqual({
+      command: 'hijack 3 (you score)',
+    });
     expect(getActivePowerCopy('luck', noneDefense).blurb).toBe('Replace hand (draw 3)');
     expect(getActivePowerCopy('philosophy', noneDefense).blurb).toBe('Discard Goal, draw top card');
     expect(getActivePowerCopy('philosophy', noneDefense).description).toContain(
@@ -40,18 +41,31 @@ describe('rulesetCardCopy', () => {
     const cases = [
       {
         slot: 'know-how' as const,
+        expectedLabel: 'KNOW-HOW',
         sanctuary: 'self-or-perim' as const,
         blurb: 'shield self or ring',
       },
       {
         slot: 'know-how' as const,
+        expectedLabel: 'KNOW-HOW',
         sanctuary: 'self-and-perim' as const,
         blurb: 'shield self + ring',
       },
-      { slot: 'luck' as const, sanctuary: 'card-only' as const, blurb: 'shield 1 card' },
-      { slot: 'luck' as const, sanctuary: 'self-or-card' as const, blurb: 'shield self or card' },
+      {
+        slot: 'luck' as const,
+        expectedLabel: 'LUCK',
+        sanctuary: 'card-only' as const,
+        blurb: 'shield 1 card',
+      },
+      {
+        slot: 'luck' as const,
+        expectedLabel: 'LUCK',
+        sanctuary: 'self-or-card' as const,
+        blurb: 'shield self or card',
+      },
       {
         slot: 'philosophy' as const,
+        expectedLabel: 'PHILOSOPHY',
         sanctuary: 'self-and-card' as const,
         blurb: 'shield self + card',
       },
@@ -83,11 +97,12 @@ describe('rulesetCardCopy', () => {
                 },
               });
       expect(isSanctuarySlot(c.slot, rs)).toBe(true);
-      expect(getPowerPillLabel(c.slot, rs)).toBe('SANCTUARY');
       const overrides = getCardFacePowerOverrides(rs);
-      expect(overrides.titleOverrides[c.slot]).toBe('SANCTUARY');
       expect(overrides.blurbOverrides[c.slot]).toBe(c.blurb);
-      expect(getActivePowerCopy(c.slot, rs).label).toContain('SANCTUARY');
+      const copy = getActivePowerCopy(c.slot, rs);
+      expect(copy.label).toBe(c.expectedLabel);
+      expect(copy.label).not.toContain('SANCTUARY');
+      expect(copy.blurb.toLowerCase()).toContain('shield');
     }
   });
 

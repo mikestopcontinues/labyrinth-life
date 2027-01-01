@@ -6,18 +6,17 @@
   import styles from '../pages/PlayPage.module.css';
   import { shouldIgnoreGlobalShortcut } from '../playHelpers';
   import { paths } from '../router';
+  import { getSoloPowerDescriptionOverrides, SOLO_CARD_BLURB_OVERRIDES } from '../soloRulesCopy';
   import FloatingHandDock from './FloatingHandDock.svelte';
   import HexBoard from './HexBoard.svelte';
   import HistoryDrawer from './HistoryDrawer.svelte';
-  import type HowToPlayModalType from './HowToPlayModal.svelte';
   import InspectCardModal from './InspectCardModal.svelte';
   import PlaytestFeedbackModal from './PlaytestFeedbackModal.svelte';
+  import type SoloHowToPlayModalType from './SoloHowToPlayModal.svelte';
   import SoloHudStrip from './SoloHudStrip.svelte';
   import SoloPromptBar from './SoloPromptBar.svelte';
   import TableMenuBar from './TableMenuBar.svelte';
   import ui from './ui.module.css';
-
-  const EMPTY_OVERRIDES: Readonly<Record<string, string>> = {};
 
   interface Props {
     readonly presetId: SoloPresetId;
@@ -29,7 +28,9 @@
   let historyOpen = $state(false);
   let feedbackOpen = $state(false);
   let showHowToPlay = $state(false);
-  let howToPlayPromise = $state.raw<Promise<{ default: typeof HowToPlayModalType }> | null>(null);
+  let howToPlayPromise = $state.raw<Promise<{ default: typeof SoloHowToPlayModalType }> | null>(
+    null,
+  );
   let inspectedCard = $state.raw<{ readonly cardId: number; readonly subtitle?: string } | null>(
     null,
   );
@@ -41,7 +42,7 @@
 
   function openHowToPlay(): void {
     showHowToPlay = true;
-    howToPlayPromise = import('./HowToPlayModal.svelte');
+    howToPlayPromise = import('./SoloHowToPlayModal.svelte');
   }
 
   function closeHowToPlay(): void {
@@ -123,6 +124,7 @@
   const presetMeta = $derived(
     SOLO_MODE_PRESETS.find((p) => p.id === presetId) ?? SOLO_MODE_PRESETS[0]!,
   );
+  const soloDescriptionOverrides = $derived(getSoloPowerDescriptionOverrides(presetId));
   const soloState = $derived(solo.state());
   const boardViewState = $derived(solo.boardViewState());
   const handView = $derived(solo.handView());
@@ -172,6 +174,7 @@
         selectedExplorerStart={solo.stealthDraft()}
         stagedOverlay={solo.stagedOverlay()}
         soloEntities={solo.soloEntities()}
+        cardBlurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
       />
     </main>
 
@@ -216,8 +219,7 @@
         elevated={isHandElevated}
         isReplayMode={false}
         showGoalCard={true}
-        titleOverrides={EMPTY_OVERRIDES}
-        blurbOverrides={EMPTY_OVERRIDES}
+        blurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
         onSelectHandCard={solo.handleSelectHandCard}
         onRotate={solo.rotateDraft}
         onInspectCard={(cardId, subtitle) => {
@@ -275,8 +277,8 @@
         card={inspectedCardDef}
         ruleset={CANONICAL_RULESET}
         subtitle={inspectedCard.subtitle}
-        titleOverrides={EMPTY_OVERRIDES}
-        blurbOverrides={EMPTY_OVERRIDES}
+        blurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
+        descriptionOverrides={soloDescriptionOverrides}
         onClose={() => {
           inspectedCard = null;
         }}
@@ -287,11 +289,7 @@
       {#await howToPlayPromise}
         <!-- loading guide chunk -->
       {:then mod}
-        <mod.default
-          ruleset={CANONICAL_RULESET}
-          targetPoints={soloState.targetPoints}
-          onClose={closeHowToPlay}
-        />
+        <mod.default {presetId} onClose={closeHowToPlay} />
       {:catch}
         <div class={ui.modalFallbackBackdrop}>
           <div role="alert" class={ui.modalFallbackCard}>
@@ -301,7 +299,7 @@
                 type="button"
                 class={ui.btnPrimary}
                 onclick={() => {
-                  howToPlayPromise = import('./HowToPlayModal.svelte');
+                  howToPlayPromise = import('./SoloHowToPlayModal.svelte');
                 }}
               >
                 Retry

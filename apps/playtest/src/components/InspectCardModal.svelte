@@ -2,7 +2,7 @@
   import type { RulesetSpec } from '@lablife/contract';
   import { CardSvg, Dialog, PowerPill } from '@lablife/ui';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
-  import { getActivePowerCopy, getCardRolePrintText, getPowerPillLabel } from '../rulesetCardCopy';
+  import { getActivePowerCopy, getCardRolePrintText } from '../rulesetCardCopy';
   import styles from './InspectCardModal.module.css';
   import ui from './ui.module.css';
 
@@ -10,15 +10,21 @@
     readonly card: TableCardView;
     readonly ruleset: RulesetSpec;
     readonly subtitle?: string;
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
+    readonly descriptionOverrides?: Readonly<Record<string, string>>;
     readonly onClose: () => void;
   }
 
-  let { card, ruleset, subtitle, titleOverrides, blurbOverrides, onClose }: Props = $props();
+  let { card, ruleset, subtitle, blurbOverrides, descriptionOverrides, onClose }: Props = $props();
 
-  const power0Copy = $derived(getActivePowerCopy(card.powers[0], ruleset));
-  const power1Copy = $derived(getActivePowerCopy(card.powers[1], ruleset));
+  const power0Desc = $derived(
+    descriptionOverrides?.[card.powers[0]] ??
+      getActivePowerCopy(card.powers[0], ruleset).description,
+  );
+  const power1Desc = $derived(
+    descriptionOverrides?.[card.powers[1]] ??
+      getActivePowerCopy(card.powers[1], ruleset).description,
+  );
 </script>
 
 <Dialog
@@ -39,19 +45,18 @@
     corridors={card.tiles}
     roleSpin={card.roleSpin}
     clipId={`inspect-${String(card.id)}`}
-    {titleOverrides}
     {blurbOverrides}
     class={styles.inspectSvg}
   />
 
   <div class={styles.inspectPowerList}>
     <div class={styles.inspectPowerRow}>
-      <PowerPill power={card.powers[0]} label={getPowerPillLabel(card.powers[0], ruleset)} />
-      <span>{power0Copy.description}</span>
+      <PowerPill power={card.powers[0]} />
+      <span>{power0Desc}</span>
     </div>
     <div class={styles.inspectPowerRow}>
-      <PowerPill power={card.powers[1]} label={getPowerPillLabel(card.powers[1], ruleset)} />
-      <span>{power1Copy.description}</span>
+      <PowerPill power={card.powers[1]} />
+      <span>{power1Desc}</span>
     </div>
   </div>
 

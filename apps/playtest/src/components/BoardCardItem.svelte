@@ -25,7 +25,6 @@
     readonly isDimmed: boolean;
     readonly isRecent: boolean;
     readonly highlightKind: 'selected' | 'target' | 'goal-match' | null;
-    readonly titleOverrides?: Readonly<Record<string, string>>;
     readonly blurbOverrides?: Readonly<Record<string, string>>;
     readonly onSelectBoardCard: (key: CoordKey) => void;
     readonly onInspectBoardCard?: (cardId: number, coord: PlacedCard['coord']) => void;
@@ -45,7 +44,6 @@
     isDimmed,
     isRecent,
     highlightKind,
-    titleOverrides,
     blurbOverrides,
     onSelectBoardCard,
     onInspectBoardCard,
@@ -89,7 +87,6 @@
       rotation={placed.rotation}
       clipId={`board-card-${keyId.replace(',', '_')}`}
       sharedClipPrefix="ll-board"
-      {titleOverrides}
       {blurbOverrides}
       highlight={null}
       dimmed={isDimmed}

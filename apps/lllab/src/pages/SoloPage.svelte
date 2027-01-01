@@ -556,7 +556,7 @@
       {/if}
 
       {#if selectedRulesMode}
-        <SoloRulesModeCard mode={selectedRulesMode}>
+        <SoloRulesModeCard mode={selectedRulesMode} dataset={data.dataset}>
           {#snippet headerAction()}
             <a href="/reports/solo-rules" class="mono" style="font-size: 11px;">Full Report →</a>
           {/snippet}

@@ -49,7 +49,6 @@
     readonly isReplayMode: boolean;
     readonly showGoalCard?: boolean;
     readonly disabledCardIds?: ReadonlySet<number>;
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
     readonly onSelectHandCard: (cardId: number) => void;
     readonly onRotate: (delta: -1 | 1) => void;
@@ -67,7 +66,6 @@
     isReplayMode,
     showGoalCard = false,
     disabledCardIds,
-    titleOverrides,
     blurbOverrides,
     onSelectHandCard,
     onRotate,
@@ -306,7 +304,6 @@
             corridors={goalCard.tiles}
             roleSpin={goalCard.roleSpin}
             clipId={`dock-goal-${String(goalCard.id)}`}
-            {titleOverrides}
             {blurbOverrides}
             class={styles.goalSvg}
           />
@@ -411,7 +408,6 @@
               corridors={item.card.tiles}
               roleSpin={item.card.roleSpin}
               clipId={`hand-${String(item.cardId)}`}
-              {titleOverrides}
               {blurbOverrides}
               class={styles.handSvg}
             />
@@ -476,7 +472,6 @@
               corridors={liftedCard.tiles}
               roleSpin={liftedCard.roleSpin}
               clipId={`lifted-${String(liftedCard.id)}`}
-              {titleOverrides}
               {blurbOverrides}
               class={liftedStyles.liftedSvg}
             />

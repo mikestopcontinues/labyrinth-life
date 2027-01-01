@@ -270,7 +270,6 @@
       }
       stagedOverlay={staging.stagedOverlay()}
       goalPowerFilter={goalFilter}
-      cardTitleOverrides={overrides.titleOverrides}
       cardBlurbOverrides={overrides.blurbOverrides}
     />
   </main>
@@ -323,7 +322,6 @@
       isReplayMode={session.isReplayMode()}
       showGoalCard={false}
       disabledCardIds={disabledHandCardIds}
-      titleOverrides={overrides.titleOverrides}
       blurbOverrides={overrides.blurbOverrides}
       onSelectHandCard={staging.handleSelectHandCard}
       onRotate={staging.rotatePreview}
@@ -346,7 +344,6 @@
       selectedBoardKey1={staging.selectedBoardKey1()}
       selectedBoardKey2={staging.selectedBoardKey2()}
       handElevated={isHandElevated}
-      titleOverrides={overrides.titleOverrides}
       blurbOverrides={overrides.blurbOverrides}
       onDispatch={(act) => {
         session.dispatch(act);
@@ -412,7 +409,6 @@
       knownHandCards={goalOverlayEntry.knownHandCards}
       targetPoints={displayedState.targetPoints}
       ruleset={displayedState.ruleset}
-      titleOverrides={overrides.titleOverrides}
       blurbOverrides={overrides.blurbOverrides}
       onClose={() => {
         goalOverlayPlayerId = null;
@@ -425,7 +421,6 @@
       card={inspectedCardDef}
       ruleset={displayedState.ruleset}
       subtitle={inspectedCard.subtitle}
-      titleOverrides={overrides.titleOverrides}
       blurbOverrides={overrides.blurbOverrides}
       onClose={() => {
         inspectedCard = null;

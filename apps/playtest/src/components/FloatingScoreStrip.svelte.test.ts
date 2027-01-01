@@ -50,4 +50,38 @@ describe('FloatingScoreStrip goal power pills', () => {
     playerBtns[1]?.click();
     expect(onSelectPlayerGoal).toHaveBeenCalledWith(1);
   });
+
+  it('never renames the Sanctuary defense slot power to SAN in goal chips', () => {
+    const base = createGame({
+      seed: 'score-bar-sanctuary-name-test',
+      players: [
+        { name: 'Mike', control: 'human', color: '#e05347' },
+        { name: 'Aria', control: 'easy', color: '#2d7dd2' },
+      ],
+    });
+    const knowHowCard = Object.values(base.cardsById).find((c) => c.powers.includes('know-how'));
+    expect(knowHowCard).toBeDefined();
+    const state = {
+      ...base,
+      players: base.players.map((p) => ({ ...p, goalCardId: knowHowCard!.id })),
+    };
+
+    const host = registry.mountHost();
+    const instance = mount(FloatingScoreStrip, {
+      target: host,
+      props: {
+        state,
+        aiThinking: false,
+        isReplayMode: false,
+        onSelectPlayerGoal: vi.fn(),
+      },
+    });
+    flushSync();
+    registry.track(instance, host);
+
+    const knowHowChip = host.querySelector('[data-goal-power="know-how"]');
+    expect(knowHowChip).not.toBeNull();
+    expect(knowHowChip?.textContent?.trim()).toBe('KNO');
+    expect(knowHowChip?.getAttribute('title')).toBe('KNOW-HOW');
+  });
 });

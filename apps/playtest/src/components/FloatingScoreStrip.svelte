@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { getPowerThemeMeta, type RulesetSpec } from '@lablife/contract';
+  import { getPowerThemeMeta } from '@lablife/contract';
   import type { GameState, PowerName } from '@lablife/engine';
   import { SeatDot } from '@lablife/ui';
   import Shield from '@lucide/svelte/icons/shield';
   import { isCardKnownToPlayer } from '../playHelpers';
-  import { getActivePowerCopy, isSanctuarySlot } from '../rulesetCardCopy';
+  import { getActivePowerCopy } from '../rulesetCardCopy';
   import { computeShieldVisuals } from '../shieldVisuals';
   import styles from './FloatingScoreStrip.module.css';
 
-  const getGoalPowerCode = (power: PowerName, ruleset: RulesetSpec): string =>
-    isSanctuarySlot(power, ruleset) ? 'SAN' : power.slice(0, 3).toUpperCase();
+  const getGoalPowerCode = (power: PowerName): string => power.slice(0, 3).toUpperCase();
 
   interface Props {
     readonly state: GameState;
@@ -51,7 +50,7 @@
               power: pw,
               hex: meta?.hex ?? '#e5e7eb',
               iconPath: meta?.iconPath,
-              code: getGoalPowerCode(pw, gameState.ruleset),
+              code: getGoalPowerCode(pw),
               label: getActivePowerCopy(pw, gameState.ruleset).label,
             };
           })

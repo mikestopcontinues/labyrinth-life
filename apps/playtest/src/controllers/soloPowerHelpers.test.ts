@@ -489,7 +489,7 @@ describe('soloPowerHelpers & soloStaging', () => {
     expect(formatSoloHintLabel({ type: 'power-know-how', coord: { q: -1, r: 1 } })).toBe(
       'Hint: remove (-1, 1)',
     );
-    expect(formatSoloHintLabel({ type: 'power-sanctuary' })).toBe('Hint: activate Sanctuary');
+    expect(formatSoloHintLabel({ type: 'power-sanctuary' })).toBe('Hint: shield 1 turn (Know-How)');
     expect(formatSoloHintLabel({ type: 'power-luck' })).toBe('Hint: draw Luck');
     expect(formatSoloHintLabel({ type: 'power-faith', power: 'wit' })).toBe('Hint: faith → wit');
     expect(formatSoloHintLabel({ type: 'power-wit', power: 'luck' })).toBe('Hint: wit → luck');

@@ -314,7 +314,6 @@
               rotation={item.tile.rotation}
               clipId={`splash-tile-${String(item.idx)}`}
               sharedClipPrefix="ll-splash"
-              titleOverrides={cardOverrides.titleOverrides}
               blurbOverrides={cardOverrides.blurbOverrides}
             />
           </g>

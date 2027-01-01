@@ -10,10 +10,12 @@
     formatSoloTargetActorName,
   } from '../controllers/soloPowerHelpers';
   import type { TableCardView } from '../controllers/tableSessionAdapter';
+  import { SOLO_CARD_BLURB_OVERRIDES } from '../soloRulesCopy';
   import CardChoiceOption from './CardChoiceOption.svelte';
   import styles from './TurnPromptPill.module.css';
 
-  const EMPTY_OVERRIDES: Readonly<Record<string, string>> = {};
+  const displayPowerName = (power: string): string =>
+    getPowerThemeMeta(power)?.displayName ?? power;
 
   const labelForSoloAction = (state: WireSoloState, a: WireSoloAction): string => {
     switch (a.type) {
@@ -22,9 +24,9 @@
       case 'power-gusto':
         return 'Move +5';
       case 'power-sanctuary':
-        return 'Activate Sanctuary';
+        return 'Shield 1 Turn';
       case 'power-luck':
-        return 'Draw Luck';
+        return 'Draw 2, Keep 3';
       case 'power-greed':
         return 'Draw & Play';
       case 'power-curiosity':
@@ -32,7 +34,7 @@
       case 'power-faith':
       case 'power-wit':
       case 'power-lust':
-        return a.power;
+        return displayPowerName(a.power);
       case 'power-charm-pawn':
         return `Charm ${formatSoloTargetActorName(state, a.target)} (${a.facing})`;
       case 'power-charm-hunter-dir':
@@ -66,7 +68,10 @@
     return a satisfies never;
   };
 
-  const getTargetedPowerInstruction = (state: WireSoloState): string | null => {
+  const getTargetedPowerInstruction = (
+    state: WireSoloState,
+    legalActions: readonly WireSoloAction[],
+  ): string | null => {
     if (state.phase.kind !== 'resolve-power') return null;
     switch (state.phase.power) {
       case 'brawn':
@@ -76,7 +81,9 @@
       case 'deviance':
         return '— pick two board cards to swap.';
       case 'know-how':
-        return '— tap an uninhabited board card to remove.';
+        return legalActions.some((a) => a.type === 'power-sanctuary')
+          ? null
+          : '— tap an uninhabited board card to remove.';
       case 'creativity':
         return '— pick a hand card, then a board card.';
       case 'stealth':
@@ -193,7 +200,7 @@
       return false;
     }),
   );
-  const targetInstruction = $derived(getTargetedPowerInstruction(soloState));
+  const targetInstruction = $derived(getTargetedPowerInstruction(soloState, legalActions));
 </script>
 
 <div class={styles.promptStack} aria-live="polite">
@@ -283,7 +290,7 @@
             style:background={getPowerThemeMeta(act.power)?.hex ?? '#dddddd'}
             onclick={() => onDispatch(act)}
           >
-            <strong>{act.power}</strong>
+            <strong>{displayPowerName(act.power)}</strong>
           </button>
         {/each}
         {#if canDecline}
@@ -313,7 +320,7 @@
       {:else if soloState.phase.kind === 'choose-luck-discard'}
         <span><strong>Discard</strong> — click a card in hand.</span>
       {:else if soloState.phase.kind === 'resolve-power'}
-        <span><strong>{soloState.phase.power}</strong></span>
+        <span><strong>{displayPowerName(soloState.phase.power)}</strong></span>
         {#if targetInstruction}
           <span>{targetInstruction}</span>
         {/if}
@@ -364,8 +371,7 @@
               card={item.card}
               clipId={`solo-crossroads-${String(item.act.cardId)}`}
               ariaLabel={`Swap goal to ${item.card.roleName}`}
-              titleOverrides={EMPTY_OVERRIDES}
-              blurbOverrides={EMPTY_OVERRIDES}
+              blurbOverrides={SOLO_CARD_BLURB_OVERRIDES}
               onSelect={() => onDispatch(item.act)}
             />
           {/each}

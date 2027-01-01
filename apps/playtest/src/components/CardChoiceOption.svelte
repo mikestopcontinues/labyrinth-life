@@ -9,13 +9,11 @@
     readonly clipId: string;
     readonly ariaLabel?: string;
     readonly selected?: boolean;
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
     readonly onSelect: () => void;
   }
 
-  let { card, clipId, ariaLabel, selected, titleOverrides, blurbOverrides, onSelect }: Props =
-    $props();
+  let { card, clipId, ariaLabel, selected, blurbOverrides, onSelect }: Props = $props();
 </script>
 
 <div class={styles.cardChoiceHexWrap}>
@@ -32,7 +30,6 @@
       corridors={card.tiles}
       roleSpin={card.roleSpin}
       {clipId}
-      {titleOverrides}
       {blurbOverrides}
       class={styles.cardChoiceSvg}
     />

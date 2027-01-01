@@ -48,7 +48,6 @@ describe('GoalCardOverlay (bits-ui Dialog)', () => {
           card,
           targetPoints: state.targetPoints,
           ruleset: state.ruleset,
-          titleOverrides: {},
           blurbOverrides: {},
           onClose: closeOverlay,
         },

@@ -2,6 +2,10 @@
 //! metadata, shared as the single source of truth across `lablife-solo-train` and `lablife-labd`
 //! (`43,200` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
 
+use super::solo_space_modes::{
+    PATRON_TOUR_AXES, PATRON_TOUR_FORBIDDEN, PATRON_TOUR_INTERACTIONS, THE_OTHER_YOU_AXES,
+    THE_OTHER_YOU_INTERACTIONS,
+};
 pub use super::solo_space_parse::{solo_config_json_to_wave6_key, solo_config_json_to_wave6_parts};
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +86,11 @@ pub struct SoloWave6SpaceDef {
     pub shared_axes: &'static [&'static str],
 }
 
-const fn opt(value: &'static str, label: &'static str, hint: &'static str) -> SoloWave6OptionDef {
+pub(crate) const fn opt(
+    value: &'static str,
+    label: &'static str,
+    hint: &'static str,
+) -> SoloWave6OptionDef {
     SoloWave6OptionDef { value, label, hint }
 }
 
@@ -95,16 +103,20 @@ const SH_DECK_SIZE: [SoloWave6OptionDef; 5] = [
     opt("32", "32 cards", "Long tactical arc"),
 ];
 const SH_HUNTER_MOTION: [SoloWave6OptionDef; 3] = [
-    opt("always-1", "Always +1 hex", "Hunter steps every turn"),
+    opt(
+        "always-1",
+        "Steps 1 toward you",
+        "Hunter advances 1 card closer every turn",
+    ),
     opt(
         "clockwork-pursue",
-        "Clockwork pursue",
-        "Follows gaze or pivots toward you",
+        "Follow arrow or pivot",
+        "Steps along its gaze or pivots toward you",
     ),
     opt(
         "score-1",
-        "Score-triggered",
-        "Advances only after you score",
+        "Steps after you score",
+        "Advances 1 card only on turns you score",
     ),
 ];
 const SH_TARGET_POINTS: [SoloWave6OptionDef; 6] = [
@@ -121,77 +133,93 @@ const SH_TORCHES: [SoloWave6OptionDef; 3] = [
     opt("4", "4 torches", "Forgiving buffer"),
 ];
 const SH_GOAL_ENTRIES: [SoloWave6OptionDef; 2] = [
-    opt("1", "1 entry", "Single hit banks the goal"),
-    opt("2", "2 entries", "Requires repeat visits to bank"),
+    opt(
+        "1",
+        "1 visit",
+        "Entering a matching hex banks the goal right away",
+    ),
+    opt(
+        "2",
+        "2 visits",
+        "Requires 2 matching entries to bank a goal",
+    ),
 ];
 const SH_OPEN_GOALS: [SoloWave6OptionDef; 2] = [
     opt("2", "2 open goals", "Tighter routing choices"),
     opt("3", "3 open goals", "Wider opportunistic routing"),
 ];
 const SH_STALKER_STUN: [SoloWave6OptionDef; 2] = [
-    opt("false", "Off", "No stun on Stalker match"),
-    opt("true", "Stun 1 turn", "Matching bank stuns the Hunter"),
+    opt("false", "Off", "No Stalker card"),
+    opt(
+        "true",
+        "Stun 1 turn",
+        "Banking a goal matching the tilted Stalker card stuns the Hunter",
+    ),
 ];
 const SH_STRIKE_SEVERITY: [SoloWave6OptionDef; 2] = [
-    opt("torch-only", "Torch only", "Lose 1 torch on strike"),
-    opt("torch-minus1", "Torch -1 pt", "Lose 1 torch and 1 point"),
+    opt("torch-only", "Lose 1 torch", "Hunter strike costs 1 torch"),
+    opt(
+        "torch-minus1",
+        "Lose 1 torch & 1 pt",
+        "Hunter strike costs 1 torch and 1 point",
+    ),
 ];
 
 const SHADOW_HUNT_AXES: [SoloWave6AxisDef; 8] = [
     SoloWave6AxisDef {
         name: "deck_size",
-        label: "Deck clock size",
+        label: "Solo deck size",
         group: "Shared",
-        description: "Draw deck size governing total turns before exhaustion.",
+        description: "Cards in the draw deck before time runs out.",
         options: &SH_DECK_SIZE,
     },
     SoloWave6AxisDef {
         name: "hunter_motion",
-        label: "Hunter motion",
+        label: "Hunter movement",
         group: "Threat & Pace",
-        description: "How the Hunter moves across the maze each turn.",
+        description: "How the Hunter moves across the maze at end of turn.",
         options: &SH_HUNTER_MOTION,
     },
     SoloWave6AxisDef {
         name: "target_points",
         label: "Target score",
         group: "Threat & Pace",
-        description: "Points needed to escape the Hunter and win.",
+        description: "Points needed to win.",
         options: &SH_TARGET_POINTS,
     },
     SoloWave6AxisDef {
         name: "torches",
         label: "Starting torches",
         group: "Threat & Pace",
-        description: "Hits you can absorb before losing.",
+        description: "Strikes or stalls you can survive before losing.",
         options: &SH_TORCHES,
     },
     SoloWave6AxisDef {
         name: "goal_entries_to_bank",
-        label: "Entries per goal",
+        label: "Visits per goal",
         group: "Mode Rules",
-        description: "Scoring entries required to bank an open goal.",
+        description: "Matching hex entries needed to finish an open goal.",
         options: &SH_GOAL_ENTRIES,
     },
     SoloWave6AxisDef {
         name: "open_goal_count",
         label: "Open goals",
         group: "Mode Rules",
-        description: "Number of simultaneously active goal cards.",
+        description: "Face-up goal cards beside the maze.",
         options: &SH_OPEN_GOALS,
     },
     SoloWave6AxisDef {
         name: "stalker_stun_on_match",
-        label: "Stalker stun on bank",
+        label: "Stalker stun",
         group: "Mode Rules",
-        description: "Banking a goal matching the Stalker reserve card stuns 1 turn.",
+        description: "Banking a hex matching the tilted Stalker card stuns the Hunter for 1 turn.",
         options: &SH_STALKER_STUN,
     },
     SoloWave6AxisDef {
         name: "strike_severity",
-        label: "Strike severity",
+        label: "Strike penalty",
         group: "Threat & Pace",
-        description: "Penalty applied when caught inside the Hunter's gaze.",
+        description: "Penalty when caught on the Hunter or inside its straight gaze.",
         options: &SH_STRIKE_SEVERITY,
     },
 ];
@@ -212,24 +240,28 @@ const UW_DECK_SIZE: [SoloWave6OptionDef; 6] = [
     opt("38", "38 cards", "Marathon market duel"),
 ];
 const UW_EROSION: [SoloWave6OptionDef; 2] = [
-    opt("none", "None", "Tiles stay on the table"),
-    opt("wake-collapse", "Wake collapse", "Tiles erode in the wake"),
+    opt("none", "Intact maze", "Cards stay on the table"),
+    opt(
+        "wake-collapse",
+        "Crumbling tiles",
+        "Claimed cards crumble into gaps when you step off",
+    ),
 ];
 const UW_RIVAL_BOARD_MODE: [SoloWave6OptionDef; 3] = [
     opt(
         "gap-pause",
-        "Gap pause",
-        "Rotates at empty edges instead of stepping",
+        "Pause at gaps",
+        "Pauses and turns clockwise when facing an empty gap or edge",
     ),
     opt(
         "advance",
-        "Clockwork advance",
-        "Pivots clockwise and steps in one turn",
+        "Step & turn",
+        "Steps forward along its arrow, turning clockwise if blocked",
     ),
     opt(
         "seek-fast",
-        "Seek fast",
-        "Shortest-path chase toward target hexes",
+        "Direct chase",
+        "Chases matching target hexes along the shortest path",
     ),
 ];
 const UW_WIN_RACE: [SoloWave6OptionDef; 6] = [
@@ -241,15 +273,15 @@ const UW_WIN_RACE: [SoloWave6OptionDef; 6] = [
     opt("14", "14 points", "Marathon climb"),
 ];
 const UW_RIVAL_RACE: [SoloWave6OptionDef; 4] = [
-    opt("3", "3 claims", "Very aggressive rival clock"),
-    opt("4", "4 claims", "Tight rival race"),
-    opt("5", "5 claims", "Balanced rival race"),
-    opt("6", "6 claims", "Lenient rival race"),
+    opt("3", "3 claims", "Very aggressive Auditor clock"),
+    opt("4", "4 claims", "Tight Auditor race"),
+    opt("5", "5 claims", "Balanced Auditor race"),
+    opt("6", "6 claims", "Lenient Auditor race"),
 ];
 const UW_RIVAL_START: [SoloWave6OptionDef; 3] = [
     opt("0", "0 claims", "Even opening"),
-    opt("1", "1 claim", "Rival opens ahead"),
-    opt("2", "2 claims", "Steep opening handicap"),
+    opt("1", "1 claim", "Auditor opens 1 ahead"),
+    opt("2", "2 claims", "Auditor opens 2 ahead"),
 ];
 const UW_MARKET_WIDTH: [SoloWave6OptionDef; 3] = [
     opt("3", "3 cards", "Tighter shared market"),
@@ -259,78 +291,78 @@ const UW_MARKET_WIDTH: [SoloWave6OptionDef; 3] = [
 const UW_OBSESSION: [SoloWave6OptionDef; 2] = [
     opt(
         "fixed-stun",
-        "Fixed stun",
-        "Denying the obsession slot stuns 1 turn",
+        "Obsession stun",
+        "Claiming an Obsession match while contested pauses the Auditor 1 turn",
     ),
-    opt("none", "None", "No obsession reserve rule"),
+    opt("none", "Off", "No tilted Obsession card"),
 ];
-const SHARED_BURN_CARDS: [SoloWave6OptionDef; 2] = [
-    opt("1", "1 card", "Mild restless burn penalty"),
-    opt("2", "2 cards", "Heavy restless burn penalty"),
+pub(crate) const SHARED_BURN_CARDS: [SoloWave6OptionDef; 2] = [
+    opt("1", "−1 card", "Discard 1 deck card on a 2-turn stall"),
+    opt("2", "−2 cards", "Discard 2 deck cards on a 2-turn stall"),
 ];
 
 const USURPERS_WAKE_AXES: [SoloWave6AxisDef; 9] = [
     SoloWave6AxisDef {
         name: "deck_size",
-        label: "Deck clock size",
+        label: "Solo deck size",
         group: "Shared",
-        description: "Draw deck size governing total turns before exhaustion.",
+        description: "Cards in the draw deck before time runs out.",
         options: &UW_DECK_SIZE,
     },
     SoloWave6AxisDef {
         name: "erosion",
-        label: "Tile erosion",
+        label: "Board erosion",
         group: "Mode Rules",
-        description: "Whether the Auditor collapses tiles behind it.",
+        description: "Whether cards you claim crumble into gaps when you leave them.",
         options: &UW_EROSION,
     },
     SoloWave6AxisDef {
         name: "rival_board_mode",
-        label: "Rival movement",
+        label: "Auditor movement",
         group: "Threat & Pace",
-        description: "Navigation policy for the Auditor on the board.",
+        description: "How the Auditor moves across the maze at end of turn.",
         options: &UW_RIVAL_BOARD_MODE,
     },
     SoloWave6AxisDef {
         name: "win_race_target",
-        label: "Player win target",
+        label: "Your win target",
         group: "Threat & Pace",
-        description: "Points or claims needed to beat the Auditor.",
+        description: "Points you need to beat the Auditor.",
         options: &UW_WIN_RACE,
     },
     SoloWave6AxisDef {
         name: "rival_race_target",
-        label: "Rival win target",
+        label: "Auditor win target",
         group: "Threat & Pace",
-        description: "Claims that let the Auditor win the race.",
+        description: "Market claims that let the Auditor win the race.",
         options: &UW_RIVAL_RACE,
     },
     SoloWave6AxisDef {
         name: "rival_starting_claims",
-        label: "Rival head start",
+        label: "Auditor head start",
         group: "Threat & Pace",
-        description: "Starting claims awarded to the Auditor at setup.",
+        description: "Starting claims given to the Auditor at setup.",
         options: &UW_RIVAL_START,
     },
     SoloWave6AxisDef {
         name: "market_width",
-        label: "Market width",
+        label: "Open market cards",
         group: "Mode Rules",
-        description: "Number of open contested cards in the market row.",
+        description: "Face-up contested market cards beside the maze.",
         options: &UW_MARKET_WIDTH,
     },
     SoloWave6AxisDef {
         name: "obsession",
-        label: "Obsession rule",
+        label: "Auditor's Obsession",
         group: "Mode Rules",
-        description: "Optional persona obsession redirect and deny-stun rule.",
+        description: "Optional tilted Obsession card granting +3 heists and pause-on-deny.",
         options: &UW_OBSESSION,
     },
     SoloWave6AxisDef {
         name: "restless_burn_cards",
-        label: "Restless burn",
+        label: "Stall penalty",
         group: "Shared",
-        description: "Cards burned from the draw deck on a restless violation.",
+        description: "Deck cards discarded if you stay on the same hex 2 turns in a row.",
         options: &SHARED_BURN_CARDS,
     },
 ];
@@ -345,268 +377,11 @@ const USURPERS_WAKE_INTERACTIONS: [SoloWave6PairDef; 4] = [
     ("win_race_target", "12", "rival_race_target", "3"),
 ];
 
-// ---- The Other You / Twin Sightline ----
-const TOY_DECK_SIZE: [SoloWave6OptionDef; 7] = [
-    opt("20", "20 cards", "Ultra-tight sprint puzzle"),
-    opt("22", "22 cards", "Tight dual-twin clock"),
-    opt("24", "24 cards", "Compact dual-twin puzzle"),
-    opt("26", "26 cards", "Brisk pace"),
-    opt("29", "29 cards", "Mid-length benchmark"),
-    opt("30", "30 cards", "Balanced margin"),
-    opt("32", "32 cards", "Generous deck clock"),
-];
-const TOY_SYNERGY: [SoloWave6OptionDef; 2] = [
-    opt(
-        "twin-sightline",
-        "Twin sightline",
-        "Straight facing arrows share goals",
-    ),
-    opt(
-        "cross-twin",
-        "Cross-twin resonance",
-        "Distance 2–3 harmonic orbit bonus",
-    ),
-];
-const TOY_COLLISION: [SoloWave6OptionDef; 2] = [
-    opt(
-        "swap-goals",
-        "Swap goals",
-        "Bumping swaps active goals once/turn",
-    ),
-    opt(
-        "lose-life",
-        "Lose life",
-        "Collision costs a shared life or burn",
-    ),
-];
-const TOY_ZERO_DEATH_BURN: [SoloWave6OptionDef; 3] = [
-    opt("0", "0 (3 lives)", "Classic 3-life loss mode"),
-    opt(
-        "1",
-        "1 card (deck-only)",
-        "No life loss; burn 1 on restless",
-    ),
-    opt(
-        "2",
-        "2 cards (deck-only)",
-        "No life loss; burn 2 on restless",
-    ),
-];
-const TOY_FOLLOW_STEPS: [SoloWave6OptionDef; 4] = [
-    opt("2", "2 steps", "Tight off-lead follow limit"),
-    opt("3", "3 steps", "Balanced follow limit"),
-    opt("4", "4 steps", "Flexible spacing"),
-    opt("5", "5 steps", "Full dual cadence"),
-];
-const TOY_MUSE: [SoloWave6OptionDef; 2] = [
-    opt("false", "Off", "No bank-time Muse bonus"),
-    opt(
-        "true",
-        "Muse on bank",
-        "Matching reserve Muse grants sibling +1 hit",
-    ),
-];
-const TOY_QUOTA: [SoloWave6OptionDef; 4] = [
-    opt("3", "3 each", "Quick dual win"),
-    opt("4", "4 each", "Short target"),
-    opt("5", "5 each", "Classic quota"),
-    opt("6", "6 each", "Demanding quota"),
-];
-
-const THE_OTHER_YOU_AXES: [SoloWave6AxisDef; 7] = [
-    SoloWave6AxisDef {
-        name: "deck_size",
-        label: "Deck clock size",
-        group: "Shared",
-        description: "Draw deck size governing total turns before exhaustion.",
-        options: &TOY_DECK_SIZE,
-    },
-    SoloWave6AxisDef {
-        name: "synergy",
-        label: "Twin synergy",
-        group: "Mode Rules",
-        description: "Geometry rule letting the two Twins share goals and bonus hits.",
-        options: &TOY_SYNERGY,
-    },
-    SoloWave6AxisDef {
-        name: "collision_rule",
-        label: "Collision rule",
-        group: "Mode Rules",
-        description: "Effect when one Twin steps onto the other's hex.",
-        options: &TOY_COLLISION,
-    },
-    SoloWave6AxisDef {
-        name: "zero_death_burn_cards",
-        label: "Damage / burn mode",
-        group: "Threat & Pace",
-        description: "Classic 3-life loss (0) vs single deck-only clock with burn penalties.",
-        options: &TOY_ZERO_DEATH_BURN,
-    },
-    SoloWave6AxisDef {
-        name: "follow_steps",
-        label: "Follow steps",
-        group: "Threat & Pace",
-        description: "Movement budget for the non-lead Twin.",
-        options: &TOY_FOLLOW_STEPS,
-    },
-    SoloWave6AxisDef {
-        name: "muse_on_bank",
-        label: "Muse on bank",
-        group: "Mode Rules",
-        description: "Grants the sibling Twin +1 hit when banking a Muse-matching goal.",
-        options: &TOY_MUSE,
-    },
-    SoloWave6AxisDef {
-        name: "goal_quota_each",
-        label: "Goal quota each",
-        group: "Threat & Pace",
-        description: "Goals each Twin must complete to win.",
-        options: &TOY_QUOTA,
-    },
-];
-
-const THE_OTHER_YOU_INTERACTIONS: [SoloWave6PairDef; 3] = [
-    ("collision_rule", "swap-goals", "muse_on_bank", "true"),
-    ("follow_steps", "2", "goal_quota_each", "6"),
-    ("zero_death_burn_cards", "0", "collision_rule", "lose-life"),
-];
-
-// ---- Patron Tour / The Grand Tour ----
-const PT_DECK_SIZE: [SoloWave6OptionDef; 8] = [
-    opt("18", "18 cards", "Sprint exhibit run"),
-    opt("20", "20 cards", "Very brisk tour"),
-    opt("22", "22 cards", "Compact exhibit run"),
-    opt("24", "24 cards", "Fast tour"),
-    opt("26", "26 cards", "Brisk pace"),
-    opt("28", "28 cards", "Balanced margin"),
-    opt("30", "30 cards", "Generous clock"),
-    opt("32", "32 cards", "Long panoramic run"),
-];
-const PT_MOTION: [SoloWave6OptionDef; 2] = [
-    opt("wandering", "Wandering", "Celebrity steps along its arrow"),
-    opt("rotate-60", "Rotate 60°", "Lighthouse sweep in place"),
-];
-const PT_DIVA_SELFIE: [SoloWave6OptionDef; 2] = [
-    opt("false", "Off", "Commissions remain until claimed"),
-    opt(
-        "true",
-        "Diva selfie",
-        "Wandering Patron discards matching commission",
-    ),
-];
-const PT_SCORING: [SoloWave6OptionDef; 4] = [
-    opt("strict", "Strict sightline", "1 pt portrait, 2 pt vista"),
-    opt(
-        "dual-lens",
-        "Dual lens",
-        "Adds +3 pt joint-power masterpiece",
-    ),
-    opt(
-        "panorama-2",
-        "Panorama cap 2",
-        "Distance-scaled up to 2 pts",
-    ),
-    opt(
-        "panorama-3",
-        "Panorama cap 3",
-        "Distance-scaled up to 3 pts",
-    ),
-];
-const PT_COMMISSIONS: [SoloWave6OptionDef; 4] = [
-    opt("2", "2 open", "Narrow commission choice"),
-    opt("3", "3 open", "Standard gallery"),
-    opt("4", "4 open", "Wide commission board"),
-    opt("5", "5 open", "Expansive commission gallery"),
-];
-const PT_TARGET_POINTS: [SoloWave6OptionDef; 5] = [
-    opt("10", "10 pts", "Short tour"),
-    opt("11", "11 pts", "Brisk target"),
-    opt("13", "13 pts", "Classic target"),
-    opt("14", "14 pts", "Extended target"),
-    opt("15", "15 pts", "Grand finale"),
-];
-const PT_TASTE: [SoloWave6OptionDef; 2] = [
-    opt("false", "Off", "No reserve taste bonus"),
-    opt(
-        "true",
-        "Taste persona",
-        "+1 bonus on reserve-matching commissions",
-    ),
-];
-
-const PATRON_TOUR_AXES: [SoloWave6AxisDef; 8] = [
-    SoloWave6AxisDef {
-        name: "deck_size",
-        label: "Deck clock size",
-        group: "Shared",
-        description: "Draw deck size governing total turns before exhaustion.",
-        options: &PT_DECK_SIZE,
-    },
-    SoloWave6AxisDef {
-        name: "motion",
-        label: "Patron motion",
-        group: "Mode Rules",
-        description: "How the Patron sweeps or strolls through the labyrinth.",
-        options: &PT_MOTION,
-    },
-    SoloWave6AxisDef {
-        name: "diva_selfie",
-        label: "Diva selfie",
-        group: "Threat & Pace",
-        description: "Wandering Patron discards and refills matching open commissions.",
-        options: &PT_DIVA_SELFIE,
-    },
-    SoloWave6AxisDef {
-        name: "scoring",
-        label: "Sightline scoring",
-        group: "Mode Rules",
-        description: "Points formula for shots framed in the Patron's sightline.",
-        options: &PT_SCORING,
-    },
-    SoloWave6AxisDef {
-        name: "open_commissions",
-        label: "Open commissions",
-        group: "Mode Rules",
-        description: "Open commission cards available to photograph.",
-        options: &PT_COMMISSIONS,
-    },
-    SoloWave6AxisDef {
-        name: "target_points",
-        label: "Target score",
-        group: "Threat & Pace",
-        description: "Points required to complete The Grand Tour.",
-        options: &PT_TARGET_POINTS,
-    },
-    SoloWave6AxisDef {
-        name: "taste_persona",
-        label: "Taste persona",
-        group: "Mode Rules",
-        description: "Bonus point when a commission matches the Patron's taste card.",
-        options: &PT_TASTE,
-    },
-    SoloWave6AxisDef {
-        name: "restless_burn_cards",
-        label: "Restless burn",
-        group: "Shared",
-        description: "Cards burned from the draw deck on a restless violation.",
-        options: &SHARED_BURN_CARDS,
-    },
-];
-
-const PATRON_TOUR_FORBIDDEN: [SoloWave6PairDef; 1] =
-    [("motion", "rotate-60", "diva_selfie", "true")];
-
-const PATRON_TOUR_INTERACTIONS: [SoloWave6PairDef; 3] = [
-    ("scoring", "panorama-3", "diva_selfie", "true"),
-    ("scoring", "panorama-2", "open_commissions", "4"),
-    ("scoring", "dual-lens", "taste_persona", "true"),
-];
-
 const SOLO_WAVE6_MODES: [SoloWave6ModeDef; 4] = [
     SoloWave6ModeDef {
         mode_id: MODE_SHADOW_HUNT,
         label: "Shadow Hunt",
-        short_description: "Evade a stalking Hunter's straight sightline gaze while banking goals.",
+        short_description: "Outmaneuver a stalking Hunter while banking open goals and +2 gaze dares.",
         axes: &SHADOW_HUNT_AXES,
         forbidden_pairs: &[],
         interactions: &SHADOW_HUNT_INTERACTIONS,
@@ -622,7 +397,7 @@ const SOLO_WAVE6_MODES: [SoloWave6ModeDef; 4] = [
     SoloWave6ModeDef {
         mode_id: MODE_THE_OTHER_YOU,
         label: "Twin Sightline",
-        short_description: "Coordinate two Twins sharing sightlines or orbit resonance to fill quotas.",
+        short_description: "Guide two linked explorers who share goals via orbit distance or straight sightlines.",
         axes: &THE_OTHER_YOU_AXES,
         forbidden_pairs: &[],
         interactions: &THE_OTHER_YOU_INTERACTIONS,
@@ -630,7 +405,7 @@ const SOLO_WAVE6_MODES: [SoloWave6ModeDef; 4] = [
     SoloWave6ModeDef {
         mode_id: MODE_PATRON_TOUR,
         label: "The Grand Tour",
-        short_description: "Stage intact-labyrinth photo commissions inside a Patron's sightline.",
+        short_description: "Lead a wandering Patron through the maze to frame commissions down its sightline.",
         axes: &PATRON_TOUR_AXES,
         forbidden_pairs: &PATRON_TOUR_FORBIDDEN,
         interactions: &PATRON_TOUR_INTERACTIONS,

@@ -58,7 +58,6 @@
     readonly stagedOverlay?: StagedHexOverlay | null;
     readonly goalPowerFilter?: readonly [PowerName, PowerName] | null;
     readonly soloEntities?: SoloBoardEntities | null;
-    readonly cardTitleOverrides?: Readonly<Record<string, string>>;
     readonly cardBlurbOverrides?: Readonly<Record<string, string>>;
   }
 
@@ -77,7 +76,6 @@
     stagedOverlay,
     goalPowerFilter,
     soloEntities,
-    cardTitleOverrides,
     cardBlurbOverrides,
   }: Props = $props();
 
@@ -389,7 +387,6 @@
               isDimmed={dimmedCardKeys.has(item.key)}
               isRecent={recentPlacedKey === item.key}
               highlightKind={highlightForCard(item.key, item.placed)}
-              titleOverrides={cardTitleOverrides}
               blurbOverrides={cardBlurbOverrides}
               {onSelectBoardCard}
               {onInspectBoardCard}
@@ -440,7 +437,6 @@
               rotation={item.p.rotation}
               clipId={`preview-card-${String(item.idx)}`}
               sharedClipPrefix="ll-board"
-              titleOverrides={cardTitleOverrides}
               blurbOverrides={cardBlurbOverrides}
               ghost={true}
               highlight={null}

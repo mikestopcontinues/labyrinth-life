@@ -106,7 +106,7 @@ export const CANONICAL_PRESET: RulesetPreset = makePreset(
     id: 'v13-open-canonical',
     name: 'Canonical (Open Table)',
     description:
-      'v13 baseline on an unbounded grid: Choice-per-Turn, Physical 0/−1/−1 (+3 match), Hijack-3 Command, Draw-2-Pick-1 Void Swap, Know-How → Sanctuary (Self or Perimeter), Luck Draw 3 Keep 3, Greed Reinvention.',
+      'v13 baseline on an unbounded grid: Choice-per-Turn, Physical 0/−1/−1 (+3 match), Hijack-3 Command, Draw-2-Pick-1 Void Swap, Know-How shields self or 7-card perimeter, Luck Draw 3 Keep 3, Greed Reinvention.',
   },
   {},
 );

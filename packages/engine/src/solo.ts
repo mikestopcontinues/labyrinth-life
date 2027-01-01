@@ -55,7 +55,8 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     configId: 'shadow-hunt-f5af78d6e2ae5c7b',
     recommendedHintEngine: 'az',
     title: 'Shadow Hunt',
-    description: "Score 11 points across 3 open goals while dodging the stalking Hunter's Gaze.",
+    description:
+      'Evade a stalking Hunter to score 11 points across 3 open goals—risk +2 dares in its gaze and stun it on Stalker matches.',
     configLabel: 'v7-shadow/r2-s5-1entry-t11-d30-l3',
     targetPoints: 11,
     deckSize: 30,
@@ -69,7 +70,8 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     configId: 'usurpers-wake-c776b361aa183094',
     recommendedHintEngine: 'az',
     title: "Auditor's Spotlight",
-    description: 'Out-score the roaming Rival to 12 points before it steals 4 market cards.',
+    description:
+      'Outrace a roaming Auditor to 12 points before it steals 4 market cards, daring spotlight heists across crumbling tiles.',
     configLabel: 'v7-rival/r3-r4-moatpause-burn2-t12-r4-d30',
     targetPoints: 12,
     deckSize: 30,
@@ -85,7 +87,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'az',
     title: 'Twin Sightline',
     description:
-      'Guide two linked explorers to bank 4 goals each before the 30-card deck runs dry.',
+      'Guide two linked explorers to finish 4 goals each—line up straight sightlines so matching hexes score for both.',
     configLabel: 'v7-orbit/r2-o5-muse-zerodeath-53-burn2-d30',
     targetPoints: 16,
     deckSize: 30,
@@ -100,7 +102,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'az',
     title: 'The Grand Tour',
     description:
-      "Score 14 points along the wandering Celebrity Patron's open commission sightlines.",
+      'Lead a wandering Patron through the maze and score 14 points by framing commissions along its straight sightline.',
     configLabel: 'v7-patron/r2-panorama-diva-taste1-t14-d30',
     targetPoints: 14,
     deckSize: 30,
@@ -115,7 +117,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'ismcts32',
     title: 'Shadow Hunt',
     description:
-      'Score 9 points (1 entry/goal) across 3 open goals with 3 torches and a 26-card deck — no Stalker Stun.',
+      'Evade a stalking Hunter to score 9 points across 3 open goals—risk +2 dares inside its straight gaze.',
     configLabel:
       'bx/shadow-hunt:deck_size=26|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3',
     targetPoints: 9,
@@ -131,7 +133,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'ismcts32',
     title: "Auditor's Spotlight",
     description:
-      'Race the advancing Auditor to 11 points before 4 claims (28-card deck) — cleaner rules with Erosion and Obsession removed.',
+      'Outrace a roaming Auditor to 11 points before it claims 4 market cards, risking +2 heists inside its spotlight.',
     configLabel:
       'bx/usurpers-wake:deck_size=28|erosion=none|obsession=none|restless_burn_cards=1|rival_board_mode=advance|rival_race_target=4|win_race_target=11',
     targetPoints: 11,
@@ -148,7 +150,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'ismcts32',
     title: 'Twin Sightline',
     description:
-      'Bank 5 goals per twin via Cross-Twin Resonance with Muse on Bank (29-card deck, no Death Burn).',
+      'Guide two linked explorers to finish 5 goals each—keep them 2–3 hexes apart so matching hexes score for both.',
     configLabel:
       'bx/the-other-you:collision_rule=swap-goals|deck_size=29|follow_steps=3|goal_quota_each=5|muse_on_bank=true|synergy=cross-twin|zero_death_burn_cards=0',
     targetPoints: 20,
@@ -164,7 +166,7 @@ export const SOLO_MODE_PRESETS: readonly SoloModePreset[] = [
     recommendedHintEngine: 'ismcts32',
     title: 'The Grand Tour',
     description:
-      "Score 13 points along the wandering Patron's 3 open commissions (Panorama cap 3, 1 burn, 26-card deck) — no Taste Persona or Diva Selfie.",
+      'Lead a wandering Patron through the maze and score 13 points by framing commissions down its straight sightline.',
     configLabel:
       'bx/patron-tour:deck_size=26|diva_selfie=false|motion=wandering|open_commissions=3|restless_burn_cards=1|scoring=panorama-3|target_points=13|taste_persona=false',
     targetPoints: 13,

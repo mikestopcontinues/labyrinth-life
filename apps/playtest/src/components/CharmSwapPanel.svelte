@@ -7,7 +7,6 @@
     readonly state: GameState;
     readonly targetPlayerId: number;
     readonly legalActions: readonly GameAction[];
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
     readonly onDispatch: (action: GameAction) => void;
   }
@@ -16,7 +15,6 @@
     state: gameState,
     targetPlayerId,
     legalActions,
-    titleOverrides,
     blurbOverrides,
     onDispatch,
   }: Props = $props();
@@ -90,7 +88,6 @@
         clipId={`charm-opp-${String(item.cardId)}`}
         selected={pickedOppId === item.cardId}
         ariaLabel={item.ariaLabel}
-        {titleOverrides}
         {blurbOverrides}
         onSelect={() => {
           pickedOppId = pickedOppId === item.cardId ? null : item.cardId;

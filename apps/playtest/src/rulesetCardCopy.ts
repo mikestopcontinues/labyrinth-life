@@ -13,7 +13,6 @@ export type ActivePowerCopy = {
 };
 
 export type CardFacePowerOverrides = {
-  readonly titleOverrides: Readonly<Record<string, string>>;
   readonly blurbOverrides: Readonly<Record<string, string>>;
 };
 
@@ -36,28 +35,28 @@ const getSanctuaryCopy = (
   switch (scope) {
     case 'self-and-perim':
       return {
-        blurb: 'Sanctuary: shield self & 7-card ring',
+        blurb: 'Shield self & 7-card ring',
         cardBlurb: 'shield self + ring',
         description:
           'Protect your explorer AND the 7-card neighborhood around you until your next turn.',
       };
     case 'card-only':
       return {
-        blurb: 'Sanctuary: shield one board card',
+        blurb: 'Shield one board card',
         cardBlurb: 'shield 1 card',
         description:
           'Place a cobalt crest on any unshielded placed board card to lock it against Brawn, Logic, Deviance, Creativity, and Know-How until your next turn.',
       };
     case 'self-or-card':
       return {
-        blurb: 'Sanctuary: shield self OR one card',
+        blurb: 'Shield self OR one card',
         cardBlurb: 'shield self or card',
         description:
           'Choose to protect your explorer OR place a cobalt crest on one unshielded board card until your next turn.',
       };
     case 'self-and-card':
       return {
-        blurb: 'Sanctuary: shield self & one card',
+        blurb: 'Shield self & one card',
         cardBlurb: 'shield self + card',
         description:
           'Protect your explorer AND place a cobalt crest on one unshielded board card until your next turn.',
@@ -65,7 +64,7 @@ const getSanctuaryCopy = (
     case 'self-or-perim':
     case null:
       return {
-        blurb: 'Sanctuary: shield self OR 7-card ring',
+        blurb: 'Shield self OR 7-card ring',
         cardBlurb: 'shield self or ring',
         description:
           'Choose to protect your explorer OR the 7-card neighborhood around you until your next turn.',
@@ -83,7 +82,7 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetSpec): ActivePow
   if (isSanctuarySlot(power, rs)) {
     const s = getSanctuaryCopy(defenseSanctuaryScope(rs.defense));
     return {
-      label: `${displayName.toUpperCase()} → SANCTUARY`,
+      label: displayName.toUpperCase(),
       blurb: s.blurb,
       description: s.description,
     };
@@ -232,13 +231,11 @@ export const getActivePowerCopy = (power: PowerName, rs: RulesetSpec): ActivePow
 };
 
 export const getCardFacePowerOverrides = (rs: RulesetSpec): CardFacePowerOverrides => {
-  const titleOverrides: Record<string, string> = {};
   const blurbOverrides: Record<string, string> = {};
 
   const sanctuaryCardBlurb = getSanctuaryCopy(defenseSanctuaryScope(rs.defense)).cardBlurb;
   for (const power of SANCTUARY_ELIGIBLE_POWERS) {
     if (isSanctuarySlot(power, rs)) {
-      titleOverrides[power] = 'SANCTUARY';
       blurbOverrides[power] = sanctuaryCardBlurb;
     }
   }
@@ -268,8 +265,5 @@ export const getCardFacePowerOverrides = (rs: RulesetSpec): CardFacePowerOverrid
   else if (rs.stealth === 'same-card-only') blurbOverrides.stealth = 'same-card jump';
   else if (rs.stealth === 'local-teleport') blurbOverrides.stealth = 'local teleport';
 
-  return { titleOverrides, blurbOverrides };
+  return { blurbOverrides };
 };
-
-export const getPowerPillLabel = (power: PowerName, rs: RulesetSpec): string | undefined =>
-  isSanctuarySlot(power, rs) ? 'SANCTUARY' : undefined;

@@ -55,4 +55,23 @@ describe('SoloRulesModeCard', () => {
     );
     expect(link?.getAttribute('title')).toContain('v7 preset matching these documented rules');
   });
+
+  it('links to the active Wave-1 clean preset when viewing a Bayes dataset', () => {
+    const host = mountHost();
+    const app = mount(SoloRulesModeCard, {
+      target: host,
+      props: { mode: SHADOW_V7_SPEC, dataset: 'bayes-wave65' },
+    });
+    cleanups.push(() => {
+      void unmount(app);
+      host.remove();
+    });
+    flushSync();
+
+    const link = host.querySelector('a');
+    expect(link?.textContent?.trim()).toBe('Play Solo');
+    expect(link?.getAttribute('href')).toBe(
+      'http://localhost:4173/play?mode=solo&solo=shadow-hunt-clean',
+    );
+  });
 });

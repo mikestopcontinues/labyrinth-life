@@ -29,7 +29,6 @@
     readonly selectedBoardKey1: CoordKey | null;
     readonly selectedBoardKey2: CoordKey | null;
     readonly handElevated?: boolean;
-    readonly titleOverrides: Readonly<Record<string, string>>;
     readonly blurbOverrides: Readonly<Record<string, string>>;
     readonly onDispatch: (action: GameAction) => void;
     readonly onPlayAgain: () => void;
@@ -56,7 +55,6 @@
     selectedBoardKey1,
     selectedBoardKey2,
     handElevated = false,
-    titleOverrides,
     blurbOverrides,
     onDispatch,
     onPlayAgain,
@@ -139,7 +137,6 @@
         <CardChoiceOption
           card={item.card}
           clipId={`swap-goal-${String(item.act.cardId)}`}
-          {titleOverrides}
           {blurbOverrides}
           onSelect={() => onDispatch(item.act)}
         />
@@ -153,7 +150,6 @@
     state={gameState}
     targetPlayerId={phase.targetPlayerId}
     {legalActions}
-    {titleOverrides}
     {blurbOverrides}
     {onDispatch}
   />

@@ -31,6 +31,7 @@ mod release_convergence_types;
 pub mod solo;
 mod solo_portfolio;
 pub mod solo_space;
+mod solo_space_modes;
 mod solo_space_parse;
 
 pub use axes::{

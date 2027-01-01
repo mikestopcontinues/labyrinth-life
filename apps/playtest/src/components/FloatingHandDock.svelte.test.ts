@@ -44,7 +44,6 @@ describe('FloatingHandDock lifted selected card', () => {
         canLift: true,
         elevated: false,
         isReplayMode: false,
-        titleOverrides: {},
         blurbOverrides: {},
         onSelectHandCard: (id: number) => {
           selectedId = id;
@@ -123,7 +122,6 @@ describe('FloatingHandDock lifted selected card', () => {
         canLift: true,
         elevated: false,
         isReplayMode: false,
-        titleOverrides: {},
         blurbOverrides: {},
         onSelectHandCard: (id: number) => {
           selectedId = id;
@@ -180,7 +178,6 @@ describe('FloatingHandDock lifted selected card', () => {
         },
         elevated: false,
         isReplayMode: false,
-        titleOverrides: {},
         blurbOverrides: {},
         onSelectHandCard: (id: number) => {
           selectedId = id;
@@ -241,7 +238,6 @@ describe('FloatingHandDock lifted selected card', () => {
         canLift: true,
         elevated: false,
         isReplayMode: false,
-        titleOverrides: {},
         blurbOverrides: {},
         onSelectHandCard: (id: number) => {
           selectedId = id;
@@ -337,7 +333,6 @@ describe('FloatingHandDock lifted selected card', () => {
         canLift: true,
         elevated: false,
         isReplayMode: false,
-        titleOverrides: {},
         blurbOverrides: {},
         onSelectHandCard: (id: number) => {
           selectedId = id;
