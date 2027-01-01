@@ -42,6 +42,56 @@ pub struct MultiModeActiveMask {
 }
 
 impl MultiModeActiveMask {
+    /// Builds an active mask strictly matching an explicit set of coherent cells.
+    ///
+    /// Useful for replay evaluation and bounded sub-pool experiments where eligibility must
+    /// match an exact subset of `space`.
+    #[must_use]
+    pub fn from_cell_set(space: &MultiModeFactorSpace, cells: &HashSet<MultiModeCellId>) -> Self {
+        let mut mode_enabled = vec![false; space.mode_count()];
+        let mut enabled_mode_ids = Vec::new();
+        let mut mode_cell_masks = Vec::with_capacity(space.mode_count());
+        let mut mode_active_counts = vec![0usize; space.mode_count()];
+        let mut active_cell_count = 0usize;
+
+        for mode_idx in 0..space.mode_count() {
+            let Some(adapter) = space.mode_adapter(mode_idx) else {
+                mode_cell_masks.push(Vec::new());
+                continue;
+            };
+            let sp = adapter.space();
+            let mut mask = vec![false; sp.total_size()];
+            let mut mode_active = 0usize;
+            for local_cell_idx in sp.enumerate_coherent_indices() {
+                let cell = MultiModeCellId {
+                    mode_idx,
+                    local_cell_idx,
+                };
+                if cells.contains(&cell) {
+                    mask[local_cell_idx] = true;
+                    mode_active += 1;
+                }
+            }
+            if mode_active > 0 {
+                mode_enabled[mode_idx] = true;
+                if let Some(mode_id) = space.mode_id(mode_idx) {
+                    enabled_mode_ids.push(mode_id.to_owned());
+                }
+            }
+            mode_active_counts[mode_idx] = mode_active;
+            active_cell_count += mode_active;
+            mode_cell_masks.push(mask);
+        }
+
+        Self {
+            mode_enabled,
+            enabled_mode_ids,
+            mode_cell_masks,
+            mode_active_counts,
+            active_cell_count,
+        }
+    }
+
     #[must_use]
     pub fn is_mode_enabled(&self, mode_idx: usize) -> bool {
         self.mode_enabled.get(mode_idx).copied().unwrap_or(false)

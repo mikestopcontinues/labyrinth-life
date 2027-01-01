@@ -6,12 +6,12 @@ pub mod option_perf;
 pub mod overlay;
 mod overlay_types;
 mod queries;
-mod screen_score;
+pub mod screen_score;
 pub mod swaps;
 pub mod sweep;
 mod sweep_proc;
 pub mod tuner;
-mod tuner_fit;
+pub mod tuner_fit;
 
 use audience::{
     DEFAULT_BASE_MP_BGG, DEFAULT_SOLO_VOTER_SHARE, LiveSharedBoxPortfolio, LiveSharedBoxSummary,

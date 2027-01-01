@@ -7,7 +7,7 @@ use lablife_store::solo::SoloDatasetEvalRow;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ReconstructedScreenScore {
+pub struct ReconstructedScreenScore {
     pub total: f64,
     pub sk: f64,
     pub dr: f64,
@@ -26,7 +26,7 @@ fn mode_metric_f64(raw_json: &str, key: &str, fallback: f64) -> f64 {
 /// Computes the exact Stage A (`Screen`) 4-pillar score `(SK, DR, TN[clb32-only], AE) / 0.80`
 /// from `(rnd, grd, clb32)` `solo_evaluations` rows.
 #[must_use]
-pub(super) fn compute_screen_score_from_rows(
+pub fn compute_screen_score_from_rows(
     rnd: &SoloDatasetEvalRow,
     grd: &SoloDatasetEvalRow,
     clb: &SoloDatasetEvalRow,

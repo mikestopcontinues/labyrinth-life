@@ -418,6 +418,16 @@ impl MultiModeSurrogate {
         self.pair_counts_by_mode.get(mode_idx).copied().unwrap_or(0)
     }
 
+    /// Returns the number of modes calibrated by this surrogate.
+    #[must_use]
+    pub const fn mode_count(&self) -> usize {
+        self.pair_counts_by_mode.len()
+    }
+
+    pub(super) const fn delta_noise_floors(&self) -> (f64, f64) {
+        (self.score_delta.noise_floor, self.appeal_delta.noise_floor)
+    }
+
     /// Returns the learned epistemic `(score_delta_mean, score_delta_sd)` discrepancy for `mode_idx`.
     #[must_use]
     pub fn mode_score_delta(&self, mode_idx: usize) -> (f64, f64) {
@@ -430,8 +440,107 @@ impl MultiModeSurrogate {
         self.appeal_delta.predict_mode(mode_idx)
     }
 
-    pub(super) const fn score_base_fit(&self) -> &RidgeFit {
+    #[must_use]
+    pub const fn score_base_fit(&self) -> &RidgeFit {
         &self.score_base
+    }
+
+    pub(super) const fn appeal_base_fit(&self) -> &RidgeFit {
+        &self.appeal_base
+    }
+
+    /// Returns the `(1+M) x (1+M)` joint hierarchical discrepancy posterior `(beta, cov, floor)`
+    /// for score (`is_appeal = false`) or appeal (`is_appeal = true`).
+    #[must_use]
+    pub fn delta_joint_posterior(
+        &self,
+        is_appeal: bool,
+        mode_count: usize,
+    ) -> (Vec<f64>, Vec<f64>, f64) {
+        let dp = if is_appeal {
+            &self.appeal_delta
+        } else {
+            &self.score_delta
+        };
+        let d = 1 + mode_count;
+        if let Some(fit) = &dp.fit
+            && fit.dim == d
+            && fit.beta.len() == d
+            && fit.cov_beta.len() == d * d
+        {
+            return (fit.beta.clone(), fit.cov_beta.clone(), dp.noise_floor);
+        }
+        // Uncalibrated exact prior covariance: `col 0 = mu_0` pinned at 0, `col 1+m = u_m ~ N(0, prior_sd^2)`.
+        let mut cov = vec![0.0f64; d * d];
+        let p2 = dp.prior_sd * dp.prior_sd;
+        for m in 0..mode_count {
+            let col = 1 + m;
+            cov[col * d + col] = p2;
+        }
+        (vec![0.0f64; d], cov, dp.noise_floor)
+    }
+
+    /// Returns median observed `(score_se, appeal_se)` across Screen cells (falling back to
+    /// canonical defaults `[3.5, 0.14]` when no Screen cells exist).
+    #[must_use]
+    pub fn typical_screen_se(&self) -> (f64, f64) {
+        let mut s: Vec<f64> = self
+            .screen_agg
+            .values()
+            .map(|a| a.score.1)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        let mut a: Vec<f64> = self
+            .screen_agg
+            .values()
+            .map(|a| a.appeal.1)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        s.sort_by(f64::total_cmp);
+        a.sort_by(f64::total_cmp);
+        (
+            s.get(s.len() / 2).copied().unwrap_or(3.5),
+            a.get(a.len() / 2).copied().unwrap_or(0.14),
+        )
+    }
+
+    /// Returns median observed `(score_se, appeal_se)` across High cells (falling back to
+    /// canonical defaults `[1.5, 0.06]` when no High cells exist).
+    #[must_use]
+    pub fn typical_high_se(&self) -> (f64, f64) {
+        let mut s: Vec<f64> = self
+            .high_agg
+            .values()
+            .map(|a| a.score.1)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        let mut a: Vec<f64> = self
+            .high_agg
+            .values()
+            .map(|a| a.appeal.1)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        s.sort_by(f64::total_cmp);
+        a.sort_by(f64::total_cmp);
+        (
+            s.get(s.len() / 2).copied().unwrap_or(1.5),
+            a.get(a.len() / 2).copied().unwrap_or(0.06),
+        )
+    }
+
+    pub(super) fn direct_screen_obs(
+        &self,
+        cell: MultiModeCellId,
+    ) -> Option<((f64, f64), (f64, f64))> {
+        self.screen_agg.get(&cell).map(|a| (a.score, a.appeal))
+    }
+
+    pub(super) fn has_screen_cell(&self, cell: MultiModeCellId) -> bool {
+        self.screen_cells.contains(&cell)
+    }
+
+    pub(super) fn has_high_cell(&self, cell: MultiModeCellId) -> bool {
+        self.high_cells.contains(&cell)
     }
 
     pub(super) const fn uses_high_as_base(&self) -> bool {

@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-const SCREEN_AUDIENCE_SF_PLACEHOLDER: f64 = 75.0;
-const SCREEN_AUDIENCE_MN_PLACEHOLDER: f64 = 65.0;
+pub const SCREEN_AUDIENCE_SF_PLACEHOLDER: f64 = 75.0;
+pub const SCREEN_AUDIENCE_MN_PLACEHOLDER: f64 = 65.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoloSurrogateCacheKey {
@@ -174,7 +174,8 @@ fn binomial_var(p: f64, n: u32) -> f64 {
     (pc * (1.0 - pc) + 0.01) / n.max(1) as f64
 }
 
-fn estimate_obs_se(
+#[must_use]
+pub fn estimate_obs_se(
     is_high: bool,
     clb_wr: f64,
     clb_games: u32,

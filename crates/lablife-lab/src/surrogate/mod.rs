@@ -16,6 +16,7 @@ mod multi_mode_space;
 mod multi_mode_sweep;
 mod ridge;
 mod scoring;
+mod solo_acq_adapter;
 mod solo_space;
 mod space_core;
 mod space_index;
@@ -23,6 +24,7 @@ mod space_sampling;
 mod space_validate;
 mod target_opt;
 mod types;
+mod unified_acq;
 
 pub use cokriging::{
     CrnControlVariateStats, adjust_cell_with_crn_cv, bivariate_margin_cokriging, cholesky_5x5,
@@ -54,6 +56,7 @@ pub use metrics::{
 pub use multi_mode_acq::{
     MultiModeBatchConfig, MultiModeBatchSelection, ParetoFrontierSummary, ParetoPoint,
     compute_multi_mode_pareto, select_multi_mode_batch, select_multi_mode_batch_masked,
+    select_multi_mode_batch_masked_with_kb,
 };
 pub use multi_mode_bayes::{
     CellPosterior, EvalFidelity, MultiModeObservation, MultiModeSurrogate,
@@ -72,6 +75,10 @@ pub use ridge::{
 pub use scoring::{
     AiCellScore, Mulberry32, NormalSampler, compute_hypervolume, quantile, score_cell_ai,
 };
+pub use solo_acq_adapter::{
+    SOLO_FROZEN_OBJECTIVE_SCALES, SoloStageAAdapter, SoloStageBAdapter,
+    select_solo_promote_unified, select_solo_screen_unified,
+};
 pub use solo_space::{SoloFactorSpaceAdapter, SoloFactorSpaceSpec};
 pub use space_core::{CartesianSpace, MpAxisSpaceAdapter};
 pub use space_index::GridConfigChoices;
@@ -86,4 +93,9 @@ pub use types::{
     NEIGHBOR_CAP_PER_BOARD, NEIGHBOR_LEADERS_PER_BOARD, PLAYERS, PRIMARY_PLAYERS,
     PROBE_TOTAL_BUDGET, RidgeFit, SkCombo, SparseRow, SweepAxesConfig, SweepConfig,
     SweepConstraints, SweepSamplerConfig, TOP_K_KITS, TargetRangeConfig,
+};
+pub use unified_acq::{
+    AcqBudget, AcqCandidateSpec, AcqDiagnostics, AcqDistribution, AcqSelector, JointActionDraw,
+    PosteriorAdapter, ScalarizationMode, StreamRng, UnifiedAcqConfig, UnifiedBatchResult,
+    cholesky_lower_with_diagnostics, draw_correlated_vector, select_unified_batch,
 };
