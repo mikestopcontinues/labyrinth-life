@@ -15,7 +15,7 @@ Transform LLLab from a sprawling collection of research views into a calm, high-
 
 ## Primary Write Ownership
 
-- **Research SPA & E2E:** `apps/lllab/` (Vite+ SolidJS 2, `@solidjs/router` v2, `@lablife/ui` `<Dialog>`, CSS Modules, runtime Valibot `apiSchemas.ts`, hermetic Playwright E2E)
+- **Research SPA & E2E:** `apps/lllab/` (Vite+ Svelte 5 Runes, SvelteKit 3 `@sveltejs/adapter-static`, `bits-ui` v2, `@lablife/ui` `<Dialog>`, CSS Modules, runtime Valibot `apiSchemas.ts`, hermetic Playwright E2E + `@axe-core/playwright`)
 - **Local Axum API daemon:** `crates/lablife-labd/` (`api/`, `cache/`, `jobs/`, `manifest/`, `rules/`, `solo/`)
 - **Lab runtime state:** `~/.local/share/lablife/{lllab-jobs.sqlite,priority-requests.json}`
 

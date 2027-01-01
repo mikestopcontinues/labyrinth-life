@@ -10,9 +10,9 @@ Labyrinth Life is a procedurally generated hexagonal board game platform: every 
   - **Research, Jury & Print:** `lablife-lab` (SQLite WAL sweep storage & Bayesian surrogate), `lablife-audience` (BGG CQR v3 model), `lablife-jury` (role-copy & icon evaluation + PPI++ calibration), `lablife-print` (120-card honeycomb layout, maze backs, SVG/PNG rendering, The Game Crafter shipping), and `lablife-labd` (local Axum research API daemon).
   - **WASM & Edge API:** `lablife-wasm` (browser WASM engine for Playtest) and `lablife-worker` (Cloudflare Workers + D1 + R2 + SQLite Durable Object `GameRoom` WebSockets).
 - **Web Applications (`apps/*`, `packages/*`):**
-  - **Playtest (`apps/playtest`):** SolidJS 2 + CSS Modules interactive SVG tabletop (`/` splash, `/settings`, `/play`) with infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, replay export, and in-browser AlphaZero Web Worker tiers.
-  - **LLLab (`apps/lllab`):** Pure SolidJS 2 research console backed by `lablife-labd` for 2P–6P rules & counterfactual target tuning, sweep progress, ablations, solo analysis, Role Studio & Human Rater, Icon/Style Studio, and reports.
-  - **Shared Packages:** `@lablife/contract` (Rust-generated TS types, `Card_N` geometry, catalogs, CSS tokens), `@lablife/engine` (WASM facade + headless CLI + `everystate` trace recorder), and `@lablife/ui` (shared SolidJS 2 components).
+  - **Playtest (`apps/playtest`):** Svelte 5 (Runes) + SvelteKit 3 (`@sveltejs/adapter-static`) + `bits-ui` v2 + CSS Modules interactive SVG tabletop (`/` splash, `/settings`, `/play`) with infinite hex pan/zoom/pinch, snapping card placement, scorekeeper, replay export, and in-browser AlphaZero Web Worker tiers.
+  - **LLLab (`apps/lllab`):** Svelte 5 (Runes) + SvelteKit 3 (`@sveltejs/adapter-static`) + `bits-ui` v2 research console backed by `lablife-labd` for 2P–6P rules & counterfactual target tuning, sweep progress, ablations, solo analysis, Role Studio & Human Rater, Icon/Style Studio, and reports.
+  - **Shared Packages:** `@lablife/contract` (Rust-generated TS types, `Card_N` geometry, catalogs, CSS tokens), `@lablife/engine` (WASM facade + headless CLI + `everystate` trace recorder), and `@lablife/ui` (shared Svelte 5 components).
 - **Formal Verification (`spec/`):** Exhaustive TLA+ model checks (`PowerChains.tla`, `DeckExhaustion.tla`, `LabyrinthLife.tla`) and live engine conformance traces via `everystate`. See [docs/ruleset-audit.md](docs/ruleset-audit.md).
 
 ## Quick Start
