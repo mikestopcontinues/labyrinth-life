@@ -71,7 +71,7 @@
   }
 
   .goalRoleName {
-    max-inline-size: 120px;
+    max-inline-size: 144px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -79,9 +79,9 @@
     font-size: 0.74rem;
   }
 
-  @media (max-width: 1460px) {
+  @media (max-width: 1360px) {
     .goalRoleName {
-      max-inline-size: 88px;
+      max-inline-size: 98px;
     }
   }
 
@@ -111,22 +111,32 @@
 
   @media (max-width: 720px) {
     .soloHud {
-      max-inline-size: calc(100vw - 188px);
+      max-inline-size: calc(100vw - 20px);
     }
 
     .soloBar {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      border-radius: var(--radius-md);
-      padding: 3px 6px 3px 4px;
-      gap: 4px;
+      flex-direction: column;
+      align-items: flex-start;
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+      backdrop-filter: none;
+      padding: 0;
+      gap: 5px;
     }
 
     .statusCluster {
       flex-wrap: nowrap;
-      flex: 0 0 auto;
+      max-inline-size: calc(100vw - 188px);
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      padding: 3px 6px 3px 4px;
       gap: 3px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-float);
+      box-shadow: var(--shadow-sm);
+      backdrop-filter: blur(10px);
     }
 
     .soloTitle,
@@ -137,8 +147,16 @@
 
     .goalPillsRow {
       flex-wrap: nowrap;
-      flex: 0 0 auto;
-      gap: 3px;
+      max-inline-size: calc(100vw - 84px);
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      padding: 3px 5px;
+      gap: 4px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-float);
+      box-shadow: var(--shadow-sm);
+      backdrop-filter: blur(10px);
     }
 
     .soloPowerChip {
