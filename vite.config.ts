@@ -129,7 +129,7 @@ export default defineConfig({
         },
       },
       {
-        files: ['**/*.svelte', 'packages/ui/src/svelte/**/*'],
+        files: ['**/*.svelte', '**/*.svelte.ts', 'packages/ui/src/svelte/**/*'],
         rules: {
           'solid2/no-module-scope-signal': 'off',
           'solid2/no-removed-v1-api': 'off',
@@ -141,7 +141,12 @@ export default defineConfig({
         },
       },
       {
-        files: ['apps/playtest/src/**/*', 'packages/ui/src/svelte/**/*'],
+        files: [
+          'apps/playtest/src/**/*',
+          'packages/ui/src/svelte/**/*',
+          'apps/lllab/src/**/*.svelte',
+          'apps/lllab/src/**/*.svelte.ts',
+        ],
         rules: {
           'svelte5/no-svelte4-legacy': 'error',
           'svelte5/no-pushstate-in-effect': 'error',
