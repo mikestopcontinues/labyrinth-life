@@ -192,6 +192,7 @@
               flashedRating === opt.value && styles.rateBtnFlash,
             ]}
             aria-pressed={currentExistingRating === opt.value}
+            onmousedown={(e) => e.preventDefault()}
             onclick={() => onSubmitRating(opt.value)}
           >
             <kbd class={styles.keycap}>{opt.keycap}</kbd>

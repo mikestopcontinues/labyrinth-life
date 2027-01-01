@@ -101,7 +101,7 @@ describe('playtest URL search schemas & helpers', () => {
 
   test('defaults to CANONICAL_RULESET and round-trips compact v13 presets and axis diffs', () => {
     expect(DEFAULT_RULESET).toEqual(CANONICAL_RULESET);
-    expect(MAX_TARGET_POINTS).toBe(34);
+    expect(MAX_TARGET_POINTS).toBe(50);
 
     const players = buildPlayersForOpponentMode(3, 'standard');
     expect(players.map((p) => p.control)).toEqual(['human', 'az-casual', 'az-casual']);

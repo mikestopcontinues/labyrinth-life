@@ -71,7 +71,7 @@ describe('FloatingHandDock lifted selected card', () => {
     flushSync();
     expect(onRotate).toHaveBeenCalledTimes(1);
     expect(onRotate).toHaveBeenCalledWith(1);
-    expect(rotation).toBe(1);
+    expect((() => rotation)()).toBe(1);
     expect(liftedRegion?.innerHTML).toContain('--lifted-rot: 60deg');
 
     host.querySelector<HTMLButtonElement>('button[aria-label="Place on Maze"]')?.click();
@@ -79,7 +79,7 @@ describe('FloatingHandDock lifted selected card', () => {
 
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(fan()?.dataset.handCount).toBe(String(player.hand.length));
-    expect(rotation).toBe(1);
+    expect((() => rotation)()).toBe(1);
     const chip = host.querySelector<HTMLElement>('[aria-label="Selected card ready to place"]');
     expect(chip).not.toBeNull();
 
@@ -374,7 +374,7 @@ describe('FloatingHandDock lifted selected card', () => {
     flushSync();
     expect(host.querySelector('[aria-label^="Selected card:"]')).toBeNull();
     expect(host.querySelector('[aria-label="Selected card ready to place"]')).not.toBeNull();
-    expect(rotation).toBe(1);
+    expect((() => rotation)()).toBe(1);
   });
 
   it('yields Escape and Q/E/R shortcuts when an overlay drawer is open over a lifted card', () => {

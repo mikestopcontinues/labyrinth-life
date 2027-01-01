@@ -164,12 +164,28 @@ const SoloTierEvalSchema = v.object({
   avgQGap: v.number(),
   avgMaxNoProgress: v.number(),
   minPowerPickRate: v.number(),
+  defeatReasons: v.optional(v.record(v.string(), v.number()), {}),
+  powerOffered: v.optional(v.array(v.number()), []),
+  powerPicked: v.optional(v.array(v.number()), []),
+  modeMetrics: v.optional(v.record(v.string(), v.number()), {}),
+});
+export type SoloTierEval = v.InferOutput<typeof SoloTierEvalSchema>;
+
+const SoloTierDiagnosticsSchema = v.object({
   defeatReasons: v.record(v.string(), v.number()),
   powerOffered: v.array(v.number()),
   powerPicked: v.array(v.number()),
   modeMetrics: v.record(v.string(), v.number()),
 });
-export type SoloTierEval = v.InferOutput<typeof SoloTierEvalSchema>;
+export type SoloTierDiagnostics = v.InferOutput<typeof SoloTierDiagnosticsSchema>;
+
+export const SoloConfigDetailsResponseSchema = v.object({
+  dataset: v.string(),
+  configId: v.string(),
+  updatedAt: v.optional(v.nullable(v.string())),
+  tiers: v.record(v.string(), SoloTierDiagnosticsSchema),
+});
+export type SoloConfigDetailsResponse = v.InferOutput<typeof SoloConfigDetailsResponseSchema>;
 
 const SoloAudienceCohortScoreSchema = v.object({
   score1To5: v.number(),
@@ -568,6 +584,7 @@ export const SoloDatasetPayloadSchema = v.object({
   liveSharedBoxSummary: v.optional(v.nullable(LiveSharedBoxSummarySchema)),
   livePortfolio: v.optional(v.nullable(LiveSharedBoxPortfolioSchema)),
   singleKnobSwapsByConfig: v.optional(v.record(v.string(), v.array(SoloSingleKnobSwapSchema)), {}),
+  tierDiagnosticsDeferred: v.optional(v.boolean()),
   bayesStatus: v.optional(v.nullable(SoloBayesStatusSchema)),
   convergenceByArchetype: v.record(v.string(), v.array(SoloWavePointSchema)),
   rulesReport: v.nullable(SoloRulesReportSchema),

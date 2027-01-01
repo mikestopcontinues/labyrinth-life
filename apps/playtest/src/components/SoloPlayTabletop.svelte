@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { CANONICAL_RULESET, SOLO_MODE_PRESETS, type SoloPresetId } from '@lablife/engine';
+  import { untrack } from 'svelte';
   import { buildSoloSearchParams, rollFreshSoloSeed } from '../controllers/soloPowerHelpers';
   import { useSoloSession } from '../controllers/useSoloSession.svelte';
   import styles from '../pages/PlayPage.module.css';
@@ -127,6 +128,21 @@
   $effect(() => {
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  });
+
+  let prevSoloEpoch: number | null = null;
+  $effect(() => {
+    const nextEpoch = solo.sessionEpoch();
+    if (prevSoloEpoch !== null && prevSoloEpoch !== nextEpoch) {
+      untrack(() => {
+        inspectedCard = null;
+        historyOpen = false;
+        feedbackOpen = false;
+        showHowToPlay = false;
+        howToPlayPromise = null;
+      });
+    }
+    prevSoloEpoch = nextEpoch;
   });
 
   const presetMeta = $derived(
@@ -269,17 +285,19 @@
       }}
     />
 
-    <PlaytestFeedbackModal
-      open={feedbackOpen}
-      {seed}
-      activeRulesSummary={`${presetMeta.title} · 1P Solo`}
-      existingReplayId={solo.savedReplayId()}
-      getReplayJson={solo.getReplayJson}
-      onSavedReplayId={(id) => solo.setSavedReplayId(id)}
-      onClose={() => {
-        feedbackOpen = false;
-      }}
-    />
+    {#key solo.sessionEpoch()}
+      <PlaytestFeedbackModal
+        open={feedbackOpen}
+        {seed}
+        activeRulesSummary={`${presetMeta.title} · 1P Solo`}
+        existingReplayId={solo.savedReplayId()}
+        getReplayJson={solo.getReplayJson}
+        onSavedReplayId={(id) => solo.setSavedReplayId(id)}
+        onClose={() => {
+          feedbackOpen = false;
+        }}
+      />
+    {/key}
 
     {#if inspectedCard && inspectedCardDef}
       <InspectCardModal

@@ -45,11 +45,25 @@
   const sweepQuery = useQuery(() => sweepQuerySpec());
 
   let localDraft = $state.raw<SweepConfig | null>(null);
+  let savedOverride = $state.raw<SweepConfig | null>(null);
+  let preSaveSweepData = $state.raw<typeof sweepQuery.data | undefined>(undefined);
   let saving = $state(false);
   let saveError = $state<string | null>(null);
   let savedBanner = $state<string | null>(null);
 
-  const serverConfig = $derived(sweepQuery.data?.config ?? null);
+  const serverConfig = $derived.by(() => {
+    const curData = sweepQuery.data;
+    const s = curData?.config ?? null;
+    if (!savedOverride) return s;
+    if (!s || curData === preSaveSweepData) return savedOverride;
+    if (s.updatedAt === savedOverride.updatedAt) return s;
+    const serverMs = Date.parse(s.updatedAt);
+    const savedMs = Date.parse(savedOverride.updatedAt);
+    if (Number.isFinite(serverMs) && Number.isFinite(savedMs)) {
+      return serverMs >= savedMs ? s : savedOverride;
+    }
+    return savedOverride;
+  });
   const status = $derived(sweepQuery.data?.status ?? null);
   const draft = $derived(localDraft ?? serverConfig);
   const targetRange = $derived(draft ? resolveTargetRange(draft) : null);
@@ -228,10 +242,13 @@
     saveError = null;
     savedBanner = null;
     try {
+      const snapshotBeforeSave = sweepQuery.data;
       const res = await saveSweepConfig({
         ...draft,
         constraints: { requireCoherent: true },
       });
+      preSaveSweepData = snapshotBeforeSave;
+      savedOverride = res.config;
       localDraft = null;
       revalidateQueries(['lllab:sweep']);
       savedBanner = `Saved ${res.totalConfigs.toLocaleString()} rulesets — GPU daemon will hot-reload on the next batch.`;

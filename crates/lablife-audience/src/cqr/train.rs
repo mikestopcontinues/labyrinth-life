@@ -29,6 +29,24 @@ pub fn fit_sign_constrained_ridge(
             signs.len()
         )));
     }
+    for (i, row) in xs.iter().enumerate() {
+        if row.len() != d {
+            return Err(AudienceError::InvalidInput(format!(
+                "fit_sign_constrained_ridge row {i} length {} != {d}",
+                row.len()
+            )));
+        }
+        if !ys[i].is_finite() || row.iter().any(|v| !v.is_finite()) {
+            return Err(AudienceError::InvalidInput(format!(
+                "fit_sign_constrained_ridge row {i} contains non-finite value"
+            )));
+        }
+    }
+    if !l2_lambda.is_finite() || l2_lambda < 0.0 {
+        return Err(AudienceError::InvalidInput(
+            "fit_sign_constrained_ridge l2_lambda must be finite and non-negative".to_owned(),
+        ));
+    }
     let mut w_norm = vec![1.0 / (n as f64); n];
     if let Some(ws) = weights {
         if ws.len() != n {
@@ -36,14 +54,19 @@ pub fn fit_sign_constrained_ridge(
                 "weights length must match sample count".to_owned(),
             ));
         }
-        let w_sum: f64 = ws.iter().map(|v| v.max(0.0)).sum();
-        if w_sum <= 0.0 {
+        if ws.iter().any(|w| !w.is_finite() || *w < 0.0) {
+            return Err(AudienceError::InvalidInput(
+                "weights must be finite and non-negative".to_owned(),
+            ));
+        }
+        let w_sum: f64 = ws.iter().sum();
+        if !w_sum.is_finite() || w_sum <= 0.0 {
             return Err(AudienceError::InvalidInput(
                 "weights sum must be positive".to_owned(),
             ));
         }
         for i in 0..n {
-            w_norm[i] = ws[i].max(0.0) / w_sum;
+            w_norm[i] = ws[i] / w_sum;
         }
     }
 
@@ -152,6 +175,29 @@ pub fn fit_monotone_gbdt(
             "feature dimension must match monotone_signs length".to_owned(),
         ));
     }
+    for (i, row) in xs.iter().enumerate() {
+        if row.len() != d {
+            return Err(AudienceError::InvalidInput(format!(
+                "fit_monotone_gbdt row {i} length {} != {d}",
+                row.len()
+            )));
+        }
+        if !ys[i].is_finite() || row.iter().any(|v| !v.is_finite()) {
+            return Err(AudienceError::InvalidInput(format!(
+                "fit_monotone_gbdt row {i} contains non-finite value"
+            )));
+        }
+    }
+    if !cfg.learning_rate.is_finite()
+        || cfg.learning_rate <= 0.0
+        || !cfg.l2_leaf.is_finite()
+        || cfg.l2_leaf < 0.0
+    {
+        return Err(AudienceError::InvalidInput(
+            "fit_monotone_gbdt config requires finite positive learning_rate and non-negative l2_leaf"
+                .to_owned(),
+        ));
+    }
     let n_bags = cfg.n_bags.max(1);
     let mut rng = SplitMix64::new(cfg.seed);
 
@@ -168,6 +214,15 @@ pub fn fit_monotone_gbdt(
         for _ in 0..n {
             bag_indices.push((rng.next_u64() as usize) % n);
         }
+        // Pre-sort `bag_indices` once per feature outside the tree loop (`xs` and `bag_indices`
+        // are invariant across trees in a bag), turning `O(T * D * N log N)` into `O(D * N log N + T * D * N)`.
+        let sorted_by_feat: Vec<Vec<usize>> = (0..d)
+            .map(|feat| {
+                let mut order = bag_indices.clone();
+                order.sort_by(|&a, &b| xs[a][feat].total_cmp(&xs[b][feat]));
+                order
+            })
+            .collect();
         let base = bag_indices.iter().map(|&i| ys[i]).sum::<f64>() / (n as f64);
         base_values.push(base);
         let mut preds = vec![base; n];
@@ -179,21 +234,20 @@ pub fn fit_monotone_gbdt(
             let parent_score = (parent_g * parent_g) / (n as f64 + cfg.l2_leaf);
 
             for (feat, &sign) in monotone_signs.iter().enumerate() {
-                let mut pairs: Vec<(f64, f64)> = bag_indices
-                    .iter()
-                    .map(|&i| (xs[i][feat], ys[i] - preds[i]))
-                    .collect();
-                pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-
+                let order = &sorted_by_feat[feat];
                 let mut left_g = 0.0;
                 let mut left_n = 0usize;
-                for k in 0..pairs.len().saturating_sub(1) {
-                    left_g += pairs[k].1;
+                for k in 0..order.len().saturating_sub(1) {
+                    let cur_idx = order[k];
+                    let nxt_idx = order[k + 1];
+                    let x_cur = xs[cur_idx][feat];
+                    let x_nxt = xs[nxt_idx][feat];
+                    left_g += ys[cur_idx] - preds[cur_idx];
                     left_n += 1;
-                    if (pairs[k + 1].0 - pairs[k].0).abs() <= 1e-12 {
+                    if (x_nxt - x_cur).abs() <= 1e-12 {
                         continue;
                     }
-                    let right_n = pairs.len() - left_n;
+                    let right_n = order.len() - left_n;
                     if left_n < cfg.min_leaf_samples || right_n < cfg.min_leaf_samples {
                         continue;
                     }
@@ -208,7 +262,7 @@ pub fn fit_monotone_gbdt(
                         - parent_score;
                     if gain > best_gain {
                         best_gain = gain;
-                        let thresh = f64::midpoint(pairs[k].0, pairs[k + 1].0);
+                        let thresh = f64::midpoint(x_cur, x_nxt);
                         best_split = Some((feat, thresh, left_val, right_val));
                     }
                 }
@@ -292,4 +346,32 @@ pub fn evaluate_gbdt_rmse(ens: &FlatGbdtEnsemble, xs: &[Vec<f64>], ys: &[f64]) -
         .sum::<f64>()
         / (n as f64);
     mse.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ridge_and_gbdt_reject_ragged_and_non_finite_inputs_without_panicking() {
+        let ragged = vec![vec![1.0, 2.0], vec![3.0]];
+        let ys = vec![5.0, 6.0];
+        let signs = [0i8, 0i8];
+        assert!(fit_sign_constrained_ridge(&ragged, &ys, None, &signs, 1.0, 10).is_err());
+        assert!(fit_monotone_gbdt(&ragged, &ys, &signs, GbdtTrainConfig::default()).is_err());
+
+        let nan_x = vec![vec![1.0, f64::NAN], vec![2.0, 3.0]];
+        assert!(fit_sign_constrained_ridge(&nan_x, &ys, None, &signs, 1.0, 10).is_err());
+        assert!(fit_monotone_gbdt(&nan_x, &ys, &signs, GbdtTrainConfig::default()).is_err());
+
+        let ok_x = vec![vec![1.0, 2.0], vec![3.0, 4.0]];
+        let neg_w = vec![-1.0, 2.0];
+        assert!(fit_sign_constrained_ridge(&ok_x, &ys, Some(&neg_w), &signs, 1.0, 10).is_err());
+
+        let neg_lr = GbdtTrainConfig {
+            learning_rate: -0.05,
+            ..GbdtTrainConfig::default()
+        };
+        assert!(fit_monotone_gbdt(&ok_x, &ys, &signs, neg_lr).is_err());
+    }
 }

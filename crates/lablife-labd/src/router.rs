@@ -26,7 +26,9 @@ use crate::solo::sweep::{
     load_solo_sweep_config_response, save_solo_sweep_config_locked, sync_solo_from_cosmo,
 };
 use crate::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
-use crate::solo::{load_solo_dataset_bytes_cached, load_solo_rules_report_cached};
+use crate::solo::{
+    load_solo_config_details_cached, load_solo_dataset_bytes_cached, load_solo_rules_report_cached,
+};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderName, HeaderValue, Method, header};
@@ -35,6 +37,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -95,6 +98,13 @@ struct JobsQuery {
 #[derive(Debug, Deserialize)]
 struct SoloQuery {
     dataset: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SoloConfigDetailsQuery {
+    dataset: Option<String>,
+    #[serde(rename = "configId")]
+    config_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -367,6 +377,16 @@ async fn get_solo(
     Ok(json_bytes_response(bytes))
 }
 
+async fn get_solo_config_details(
+    State(st): State<Arc<LabdState>>,
+    Query(q): Query<SoloConfigDetailsQuery>,
+) -> LabdResult<Json<Value>> {
+    Ok(Json(
+        load_solo_config_details_cached(&st.cfg, &st.cache, q.dataset.as_deref(), &q.config_id)
+            .await?,
+    ))
+}
+
 async fn get_solo_rules_report(State(st): State<Arc<LabdState>>) -> Json<Value> {
     Json(
         load_solo_rules_report_cached(&st.cfg, &st.cache)
@@ -447,6 +467,7 @@ pub fn build_router(state: Arc<LabdState>) -> Router {
         .route("/icons/candidates/{power}", get(get_icons_candidates))
         .route("/pages/{slug}", get(get_page))
         .route("/solo", get(get_solo))
+        .route("/solo/config-details", get(get_solo_config_details))
         .route("/solo/rules-report", get(get_solo_rules_report))
         .route("/solo/tuner", post(post_solo_tuner))
         .route(
@@ -475,6 +496,7 @@ pub fn build_router(state: Arc<LabdState>) -> Router {
 
     let mut router = Router::new()
         .nest("/api", api)
+        .layer(CompressionLayer::new().gzip(true))
         .layer(cors)
         .with_state(state);
 

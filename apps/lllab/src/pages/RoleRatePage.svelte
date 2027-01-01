@@ -11,7 +11,11 @@
     useQuery,
   } from '~/lib/client/queries.svelte';
   import { createRoleRatingWriteQueue } from '~/lib/client/roleRatingQueue';
-  import { parseRoleRateSearch, updateSearchParams } from '~/lib/client/searchParams';
+  import {
+    buildUpdatedSearchHref,
+    parseRoleRateSearch,
+    updateSearchParams,
+  } from '~/lib/client/searchParams';
   import {
     normalizeRaterSlug,
     selectSessionDeckForRater,
@@ -189,13 +193,19 @@
     cardShownAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   }
 
+  let lastPushedSearch: string | null = null;
+
   function syncRaterUrl(name: string): void {
     if (typeof window === 'undefined') return;
     const clean = name.trim();
     const cur = parseRoleRateSearch(page.url.search).rater;
     const next = clean || undefined;
     if (cur !== next) {
-      void updateSearchParams(page.url, { rater: next });
+      const urlPatch = { rater: next };
+      const nextHref = buildUpdatedSearchHref(page.url, urlPatch);
+      const qIdx = nextHref.indexOf('?');
+      lastPushedSearch = qIdx >= 0 ? (nextHref.slice(qIdx).split('#')[0] ?? '') : '';
+      void updateSearchParams(page.url, urlPatch);
     }
   }
 
@@ -228,6 +238,7 @@
     if (!cleanName) return;
     const role = currentRole;
     if (!role) return;
+    nameInputEl?.blur();
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const responseMs = Math.max(0, Math.round(nowMs - cardShownAt));
@@ -235,7 +246,22 @@
     const slug = normalizeRaterSlug(cleanName);
 
     if (session && session.raterSlug !== slug) {
-      session = { ...session, raterSlug: slug };
+      const dealt = selectSessionDeckForRater({
+        pool: poolRoles,
+        store: mergedStore,
+        raterName: cleanName,
+        batchSize: Math.max(1, poolRoles.length),
+      });
+      const remaining = dealt.sessionRoles.filter((r) => r.roleKey !== role.roleKey);
+      session = {
+        raterSlug: slug,
+        sessionNumber: 1,
+        roles: [role, ...remaining],
+      };
+      cursor = 0;
+      writeQueue.resetSession();
+      sessionRatedKeys = {};
+      sessionDurationsMs = [];
     }
 
     const entry: HumanRoleRatingEntry = {
@@ -287,25 +313,39 @@
     }
   }
 
-  let didHydrate = false;
+  let lastSyncedSearch: string | null = null;
   $effect(() => {
-    if (didHydrate || typeof window === 'undefined') return undefined;
-    didHydrate = true;
+    if (typeof window === 'undefined') return;
+    const rawSearch = page.url.search;
+    if (rawSearch === lastSyncedSearch) return;
+    const isFirstHydration = lastSyncedSearch === null;
+    lastSyncedSearch = rawSearch;
+    if (!isFirstHydration && lastPushedSearch !== null && rawSearch === lastPushedSearch) {
+      lastPushedSearch = null;
+      return;
+    }
+    lastPushedSearch = null;
     untrack(() => {
-      const fromUrl = parseRoleRateSearch(page.url.search).rater?.trim() ?? '';
+      const fromUrl = parseRoleRateSearch(rawSearch).rater?.trim() ?? '';
       if (fromUrl) {
         raterName = fromUrl;
         draftRaterName = fromUrl;
-      } else {
+      } else if (isFirstHydration) {
         const saved = readStorage(STORAGE_KEY, v.nullable(RaterStorageSchema), null);
         if (saved?.raterName) {
           const restored = saved.raterName.trim();
           raterName = restored;
           draftRaterName = restored;
         }
+      } else {
+        raterName = '';
+        draftRaterName = '';
       }
     });
+  });
 
+  $effect(() => {
+    if (typeof window === 'undefined') return undefined;
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => {
       window.removeEventListener('keydown', handleGlobalKeyDown);

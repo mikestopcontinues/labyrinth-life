@@ -6740,4 +6740,14 @@ async fn solo_wave_b_registers_bayes_v7b_portfolio_swaps_and_status_invalidation
         .unwrap();
     let payload3: Value = serde_json::from_slice(&third_bytes).unwrap();
     assert!(payload3["bayesStatus"].is_null());
+
+    // On-demand /api/solo/config-details returns exact tier diagnostic breakdowns for sh-a.
+    let details = lablife_labd::solo::load_solo_config_details_cached(&cfg, &cache, None, "sh-a")
+        .await
+        .unwrap();
+    assert_eq!(details["configId"], "sh-a");
+    assert!(details["tiers"]["az"]["defeatReasons"].is_object());
+    assert!(details["tiers"]["az"]["powerOffered"].is_array());
+    assert!(details["tiers"]["az"]["powerPicked"].is_array());
+    assert!(details["tiers"]["az"]["modeMetrics"].is_object());
 }

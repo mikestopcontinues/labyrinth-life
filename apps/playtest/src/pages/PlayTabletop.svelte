@@ -186,6 +186,12 @@
     if (prevSessionRef !== null && prevSessionRef !== active) {
       untrack(() => {
         goalOverlayPlayerId = null;
+        inspectedCard = null;
+        historyOpen = false;
+        rulesOpen = false;
+        feedbackOpen = false;
+        showHowToPlay = false;
+        howToPlayPromise = null;
         sessionEpoch += 1;
       });
     }
@@ -404,17 +410,19 @@
     }}
   />
 
-  <PlaytestFeedbackModal
-    open={feedbackOpen}
-    seed={session.seed()}
-    activeRulesSummary={session.activeRulesSummary()}
-    existingReplayId={session.savedReplayId()}
-    getReplayJson={session.toReplayJson}
-    onSavedReplayId={(id) => session.setSavedReplayId(id)}
-    onClose={() => {
-      feedbackOpen = false;
-    }}
-  />
+  {#key sessionEpoch}
+    <PlaytestFeedbackModal
+      open={feedbackOpen}
+      seed={session.seed()}
+      activeRulesSummary={session.activeRulesSummary()}
+      existingReplayId={session.savedReplayId()}
+      getReplayJson={session.toReplayJson}
+      onSavedReplayId={(id) => session.setSavedReplayId(id)}
+      onClose={() => {
+        feedbackOpen = false;
+      }}
+    />
+  {/key}
 
   {#if goalOverlayEntry}
     <GoalCardOverlay

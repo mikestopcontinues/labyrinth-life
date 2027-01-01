@@ -97,6 +97,7 @@ const SOLO_CONVERGENCE_WAVES: &[(&str, &str)] = &[
 ];
 
 pub use overlay_types::{SoloDatasetDbSnap, WaveArchRaw};
+pub use queries::load_solo_config_details_cached;
 
 pub(crate) fn solo_wave6_mode_def(
     mode_id: &str,
@@ -411,8 +412,9 @@ async fn load_convergence_by_archetype(
 }
 
 /// Above this config count, Bayes datasets serve live 1-knob neighbors on demand via
-/// `POST /api/solo/tuner` (`tunerAxes`) rather than embedding a multi-megabyte inline swap map.
-const BAYES_INLINE_SWAPS_MAX_CONFIGS: usize = 250;
+/// `POST /api/solo/tuner` (`tunerAxes`) and heavy tier diagnostics on demand via
+/// `GET /api/solo/config-details` rather than embedding multi-megabyte inline blobs.
+pub(super) const BAYES_INLINE_SWAPS_MAX_CONFIGS: usize = 250;
 
 fn should_omit_inline_swaps(dataset_key: &str, config_count: usize) -> bool {
     is_bayes_dataset(dataset_key) && config_count > BAYES_INLINE_SWAPS_MAX_CONFIGS
@@ -437,6 +439,7 @@ struct SoloDatasetWire<'a> {
     live_shared_box_summary: Option<&'a LiveSharedBoxSummary>,
     live_portfolio: Option<&'a LiveSharedBoxPortfolio>,
     single_knob_swaps_by_config: BTreeMap<String, Vec<SoloSingleKnobSwap>>,
+    tier_diagnostics_deferred: bool,
     bayes_status: Option<&'a Value>,
     convergence_by_archetype: Value,
     rules_report: Option<&'a Value>,
@@ -548,6 +551,7 @@ pub async fn load_solo_dataset_bytes_cached(
             live_shared_box_summary: live_shared_box_summary.as_ref(),
             live_portfolio: live_portfolio.as_ref(),
             single_knob_swaps_by_config,
+            tier_diagnostics_deferred: db_snap.as_ref().is_some_and(|s| s.tier_diag_deferred),
             bayes_status: bayes_status.as_deref().filter(|v| v.is_object()),
             convergence_by_archetype: convergence,
             rules_report: rules_report.as_deref(),

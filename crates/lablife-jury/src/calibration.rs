@@ -332,11 +332,15 @@ pub fn compute_human_ppi_calibration_summary<S: std::hash::BuildHasher>(
         .copied()
         .zip(labeled_f.iter().copied())
         .collect();
+    // Enforce PPI++'s disjoint labeled/unlabeled sample assumption: exclude any role already
+    // represented in `aligned_by_role` from the unlabeled pool. When 100% of the pool is rated
+    // (`unlabeled_f.is_empty()`), `compute_ppi_estimate` cleanly reduces to the sample mean & SE.
     let unlabeled_f: Vec<f64> = model_composite100_by_role_key
-        .values()
-        .map(|&m100| map_model_composite100_to_1to5(m100))
+        .iter()
+        .filter(|(rk, _)| !aligned_by_role.contains_key(rk.as_str()))
+        .map(|(_, &m100)| map_model_composite100_to_1to5(m100))
         .collect();
-    let ppi = if labeled_pairs.len() >= 2 && unlabeled_f.len() >= 2 {
+    let ppi = if labeled_pairs.len() >= 2 {
         compute_ppi_estimate(&labeled_pairs, &unlabeled_f).ok()
     } else {
         None
@@ -456,4 +460,63 @@ pub fn run_calibrate_files(
     }
 
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_ppi_excludes_labeled_roles_from_unlabeled_pool_and_handles_full_pool() {
+        let mut store = HumanRoleRatingsStore::default();
+        store = upsert_human_role_rating(
+            &store,
+            &UpsertHumanRatingInput {
+                rater_name: "Mike",
+                role_key: "c1::role one",
+                card_id: "c1",
+                flat_name: "role one",
+                rating1_to5: 5,
+                response_ms: None,
+                now_iso: "2026-01-01T00:00:00Z",
+            },
+        )
+        .expect("r1");
+        store = upsert_human_role_rating(
+            &store,
+            &UpsertHumanRatingInput {
+                rater_name: "Mike",
+                role_key: "c2::role two",
+                card_id: "c2",
+                flat_name: "role two",
+                rating1_to5: 3,
+                response_ms: None,
+                now_iso: "2026-01-01T00:00:01Z",
+            },
+        )
+        .expect("r2");
+        let mut model_map = HashMap::new();
+        model_map.insert("c1::role one".to_owned(), 90.0);
+        model_map.insert("c2::role two".to_owned(), 50.0);
+
+        // When 100% of the pool is rated (m == 0 unlabeled), PPI++ reduces cleanly to sample mean.
+        let full = compute_human_ppi_calibration_summary(&store, &model_map);
+        let ppi_full = full
+            .ppi_mean_human_rating_1_to_5
+            .expect("m == 0 must still return exact sample-mean PPI estimate");
+        assert_eq!(ppi_full.n_unlabeled, 0);
+        assert_eq!(ppi_full.lambda, 0.0);
+        assert!((ppi_full.mean - 4.0).abs() < 1e-6);
+
+        // Adding 3 unrated pool entries yields exactly m = 3 disjoint unlabeled entries (not 5).
+        model_map.insert("c3::role three".to_owned(), 70.0);
+        model_map.insert("c4::role four".to_owned(), 80.0);
+        model_map.insert("c5::role five".to_owned(), 60.0);
+        let partial = compute_human_ppi_calibration_summary(&store, &model_map);
+        let ppi_partial = partial
+            .ppi_mean_human_rating_1_to_5
+            .expect("disjoint unlabeled pool produces PPI++ estimate");
+        assert_eq!(ppi_partial.n_labeled, 2);
+        assert_eq!(ppi_partial.n_unlabeled, 3);
+    }
 }

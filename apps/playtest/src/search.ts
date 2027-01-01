@@ -141,7 +141,7 @@ const optionalTrimmedString = (maxLength: number) =>
 
 const PLAY_MODES = ['mp', 'solo'] as const;
 
-export const MAX_TARGET_POINTS = 34;
+export const MAX_TARGET_POINTS = 50;
 
 export const playSearchSchema = v.object({
   mode: v.fallback(v.optional(v.picklist(PLAY_MODES)), undefined),

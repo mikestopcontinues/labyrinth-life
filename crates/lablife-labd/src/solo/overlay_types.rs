@@ -23,6 +23,17 @@ pub struct WaveArchRaw {
     pub victory_lap_frac: Option<f64>,
 }
 
+/// Unparsed per-tier heavy diagnostic JSON blobs retained for on-demand `/api/solo/config-details`
+/// so large Bayes datasets (`> 250` configs) skip parsing & shipping ~74k unused JSON blobs on bulk loads.
+#[derive(Debug, Clone)]
+pub struct RawTierDiagJson {
+    pub agent_tier: String,
+    pub defeat_reasons_json: String,
+    pub power_offered_json: String,
+    pub power_picked_json: String,
+    pub mode_metrics_json: String,
+}
+
 /// Cached SQLite tables extracted from one selected solo dataset database.
 #[derive(Debug, Clone)]
 pub struct SoloDatasetDbSnap {
@@ -30,6 +41,8 @@ pub struct SoloDatasetDbSnap {
     pub run: Option<Value>,
     pub configs: Vec<Value>,
     pub config_jsons: HashMap<String, String>,
+    pub tier_diag_deferred: bool,
+    pub raw_tier_diags: HashMap<String, Vec<RawTierDiagJson>>,
     pub ablations: Vec<Value>,
 }
 

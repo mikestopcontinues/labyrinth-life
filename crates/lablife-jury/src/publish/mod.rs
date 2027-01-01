@@ -120,9 +120,14 @@ pub(super) fn compute_pooled_stats(values: &[[f64; 5]]) -> PooledModelStats {
         } else {
             1.0
         };
+        let sd_rounded = round4(sd);
         ModelStatPair {
             mean10: round4(mean),
-            sd10: round4(sd),
+            sd10: if sd_rounded.is_finite() && sd_rounded > 1e-9 {
+                sd_rounded
+            } else {
+                1.0
+            },
         }
     };
     PooledModelStats {

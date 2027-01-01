@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -484,15 +484,44 @@ pub async fn run_rescore_120_with_panel(
 
     let mut newly_scored_count = 0usize;
     let mut failed_this_run = 0usize;
+    let flush_batch = input.concurrency.clamp(1, 16).max(4);
+    let mut dirty_since_flush = 0usize;
+    let mut last_flush = Instant::now();
+    let flush_interval = Duration::from_secs(2);
 
-    while let Some(joined) = join_set.join_next().await {
+    while !join_set.is_empty() {
+        let joined_opt = if dirty_since_flush > 0 {
+            let remaining = flush_interval.saturating_sub(last_flush.elapsed());
+            tokio::select! {
+                res = join_set.join_next() => res,
+                () = tokio::time::sleep(remaining) => {
+                    write_json_atomically(&input.out_path, &checkpoint)?;
+                    dirty_since_flush = 0;
+                    last_flush = Instant::now();
+                    continue;
+                }
+            }
+        } else {
+            join_set.join_next().await
+        };
+        let Some(joined) = joined_opt else {
+            break;
+        };
         let (target, elapsed_ms, outcome) = match joined {
             Ok(tuple) => tuple,
             Err(join_err) => {
                 join_set.abort_all();
+                let flush_note = if dirty_since_flush > 0 {
+                    match write_json_atomically(&input.out_path, &checkpoint) {
+                        Ok(()) => String::new(),
+                        Err(flush_err) => format!(" (checkpoint flush also failed: {flush_err})"),
+                    }
+                } else {
+                    String::new()
+                };
                 return Err(JuryError::ProviderFailed {
                     provider: "rescore-120".to_owned(),
-                    detail: format!("rescore worker task panicked/aborted: {join_err}"),
+                    detail: format!("rescore worker task panicked/aborted: {join_err}{flush_note}"),
                 });
             }
         };
@@ -514,6 +543,14 @@ pub async fn run_rescore_120_with_panel(
         }
         checkpoint.completed_count = checkpoint.cards.len();
         checkpoint.updated_at = now;
+        dirty_since_flush += 1;
+        if dirty_since_flush >= flush_batch || last_flush.elapsed() >= flush_interval {
+            write_json_atomically(&input.out_path, &checkpoint)?;
+            dirty_since_flush = 0;
+            last_flush = Instant::now();
+        }
+    }
+    if dirty_since_flush > 0 {
         write_json_atomically(&input.out_path, &checkpoint)?;
     }
 

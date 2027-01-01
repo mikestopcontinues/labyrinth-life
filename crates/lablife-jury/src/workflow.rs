@@ -22,7 +22,7 @@ use lablife_core::Power;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -282,7 +282,13 @@ async fn run_gen_roles_inner(
                 .iter()
                 .chain(wr_payload.prior_clinic_cards.iter())
                 .find(|c| c.id == *cid)
-                .map_or_default(|c| c.options.iter().map(|o| o.flat_name.clone()).collect());
+                .map_or_default(|c| {
+                    c.options
+                        .iter()
+                        .chain(c.prior_options.iter())
+                        .map(|o| o.flat_name.clone())
+                        .collect()
+                });
             Some(QueuedCardPromptSpec {
                 card_id: cid.clone(),
                 powers: row.powers,
@@ -313,6 +319,15 @@ async fn run_gen_roles_inner(
     let ordered_seeds = interleave_seeds_across_writers(&seeds);
 
     let allowed_card_ids: HashSet<&str> = pod_specs.iter().map(|s| s.card_id.as_str()).collect();
+    let mut seen_norm_by_card: HashMap<String, HashSet<String>> =
+        HashMap::with_capacity(pod_specs.len());
+    for spec in &pod_specs {
+        let entry = seen_norm_by_card.entry(spec.card_id.clone()).or_default();
+        entry.insert(spec.current_active_flat_name.trim().to_lowercase());
+        for existing in &spec.existing_option_flats {
+            entry.insert(existing.trim().to_lowercase());
+        }
+    }
     let mut planned_by_card: BTreeMap<String, usize> = BTreeMap::new();
     let mut work_items: Vec<PlannedSeedWork> = Vec::new();
     for seed in ordered_seeds {
@@ -329,6 +344,14 @@ async fn run_gen_roles_inner(
         let Ok(formatted) = resolve_custom_role_formatting(&seed.raw_line) else {
             continue;
         };
+        let norm_flat = formatted.flat_name.trim().to_lowercase();
+        if !seen_norm_by_card
+            .entry(seed.card_id.clone())
+            .or_default()
+            .insert(norm_flat)
+        {
+            continue;
+        }
         *planned += 1;
         let order_idx = work_items.len();
         work_items.push(PlannedSeedWork {
@@ -411,7 +434,13 @@ async fn run_gen_roles_inner(
                 author_model: &ready_item.seed.writer,
                 is_user_custom: false,
             };
-            if let Err(err) = upsert_evaluated_option_in_place(
+            let prev_opt_count = wr_payload
+                .cards
+                .iter()
+                .chain(wr_payload.prior_clinic_cards.iter())
+                .find(|c| c.id == ready_item.seed.card_id)
+                .map_or(0, |c| c.options.len() + c.prior_options.len());
+            let updated_card = match upsert_evaluated_option_in_place(
                 &mut wr_payload,
                 &all120_audit,
                 &ready_item.seed.card_id,
@@ -420,11 +449,16 @@ async fn run_gen_roles_inner(
                 all120_audit.pooled_model_calibration_stats,
                 meta,
             ) {
-                join_set.abort_all();
-                return Err(err);
+                Ok((_, card)) => card,
+                Err(err) => {
+                    join_set.abort_all();
+                    return Err(err);
+                }
+            };
+            if updated_card.options.len() + updated_card.prior_options.len() > prev_opt_count {
+                *added_by_card.entry(ready_item.seed.card_id).or_insert(0) += 1;
+                total_added += 1;
             }
-            *added_by_card.entry(ready_item.seed.card_id).or_insert(0) += 1;
-            total_added += 1;
             next_apply_idx += 1;
         }
     }
@@ -528,13 +562,14 @@ async fn collect_writer_seeds(
                     detail: "concurrency semaphore closed".to_owned(),
                 })?;
             let pitched = fable.judge_json(&writer_req).await?;
-            let mut chunk_seeds = Vec::new();
-            for item in pitched
-                .get("pitches")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            let Some(pitches) = pitched.get("pitches").and_then(Value::as_array) else {
+                return Err(JuryError::ProviderFailed {
+                    provider: "writer-pod".to_owned(),
+                    detail: "writer response JSON missing required `pitches` array".to_owned(),
+                });
+            };
+            let mut chunk_seeds = Vec::with_capacity(pitches.len());
+            for item in pitches {
                 if let (Some(cid), Some(line)) = (
                     item.get("cardId").and_then(Value::as_str),
                     item.get("rawLine").and_then(Value::as_str),

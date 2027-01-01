@@ -5,7 +5,8 @@ mod scoring;
 mod types;
 
 pub use scoring::{
-    SetFitScoreInput, compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
+    PeerStemIndex, SetFitScoreInput, compute_peer_set_harmony_pts,
+    compute_unified_set_fit_score_100,
 };
 pub use types::{
     All120Audit, All120AuditRow, CriticNotes, Decision2SingleEvaluation,

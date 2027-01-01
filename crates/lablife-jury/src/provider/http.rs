@@ -27,11 +27,30 @@ pub fn ensure_pq_tls_provider() {
 }
 
 const HTTP_MAX_ATTEMPTS: usize = 3;
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_HTTP_RETRY_BASE_DELAY_MS: u64 = 250;
 const MAX_RETRY_AFTER_SECS: u64 = 10;
 
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 fn is_retryable_http_status(status: u16) -> bool {
     matches!(status, 429 | 502 | 503 | 504)
+}
+
+fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
+    // `reqwest::Response::text()` wraps mid-stream body/connection-reset failures as `Decode`
+    // in addition to `Body`/`Timeout`/`Connect`/`Request`.
+    err.is_timeout() || err.is_connect() || err.is_request() || err.is_body() || err.is_decode()
+}
+
+fn backoff_delay(attempt: usize, base_delay: Duration) -> Duration {
+    let shift = u32::try_from(attempt).unwrap_or(0).min(4);
+    base_delay.saturating_mul(1u32 << shift)
 }
 
 fn retry_delay_for_response(
@@ -79,10 +98,48 @@ async fn post_json_envelope(
         for &(name, value) in headers {
             builder = builder.header(name, value);
         }
-        let res = builder.json(body).send().await?;
+        let res = match builder.json(body).send().await {
+            Ok(r) => r,
+            Err(err) if is_retryable_transport_error(&err) && attempt + 1 < HTTP_MAX_ATTEMPTS => {
+                let delay = backoff_delay(attempt, retry_base_delay);
+                tracing::warn!(
+                    provider = provider_label,
+                    attempt = attempt + 1,
+                    max_attempts = HTTP_MAX_ATTEMPTS,
+                    delay_ms = delay.as_millis() as u64,
+                    error = %err,
+                    "LLM provider request transport error; retrying"
+                );
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                attempt += 1;
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
         let status = res.status();
         let delay = retry_delay_for_response(res.headers(), attempt, retry_base_delay);
-        let raw = res.text().await?;
+        let raw = match res.text().await {
+            Ok(t) => t,
+            Err(err) if is_retryable_transport_error(&err) && attempt + 1 < HTTP_MAX_ATTEMPTS => {
+                let body_delay = backoff_delay(attempt, retry_base_delay);
+                tracing::warn!(
+                    provider = provider_label,
+                    attempt = attempt + 1,
+                    max_attempts = HTTP_MAX_ATTEMPTS,
+                    delay_ms = body_delay.as_millis() as u64,
+                    error = %err,
+                    "LLM provider response body read error; retrying"
+                );
+                if !body_delay.is_zero() {
+                    tokio::time::sleep(body_delay).await;
+                }
+                attempt += 1;
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
         if status.is_success() {
             return Ok(serde_json::from_str(&raw)?);
         }
@@ -163,7 +220,7 @@ impl AnthropicJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
         Self {
-            client: reqwest::Client::new(),
+            client: build_http_client(),
             api_key: api_key.into(),
             endpoint: "https://api.anthropic.com/v1/messages".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
@@ -242,7 +299,7 @@ impl GeminiJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
         Self {
-            client: reqwest::Client::new(),
+            client: build_http_client(),
             api_key: api_key.into(),
             base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
@@ -323,7 +380,7 @@ impl OpenRouterJudgeProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
         Self {
-            client: reqwest::Client::new(),
+            client: build_http_client(),
             api_key: api_key.into(),
             endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
@@ -396,7 +453,7 @@ impl GeminiDecisionProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         ensure_pq_tls_provider();
         Self {
-            client: reqwest::Client::new(),
+            client: build_http_client(),
             api_key: api_key.into(),
             endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),

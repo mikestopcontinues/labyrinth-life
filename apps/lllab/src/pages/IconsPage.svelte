@@ -15,6 +15,7 @@
   import { readStorage, writeStorage } from '~/lib/client/persisted';
   import { iconStudioQuerySpec, useQuery } from '~/lib/client/queries.svelte';
   import {
+    buildUpdatedSearchHref,
     parseIconPowerSearch,
     parseIconSearch,
     updateSearchParams,
@@ -49,37 +50,69 @@
     return blurb ? `${title} ${blurb}` : title;
   }
 
+  let lastPushedSearch: string | null = null;
+  let lastCustomSelectedByPower: Record<string, string> | null = null;
+
   function syncUrl(power: string, setId: string): void {
     if (typeof window === 'undefined') return;
     const nextPower = power === 'lust' ? undefined : power;
     const nextSet = setId === 'LOCKED_CANONICAL' ? undefined : setId;
     const cur = parseIconSearch(page.url.search);
     if (cur.power !== nextPower || cur.set !== nextSet) {
-      void updateSearchParams(page.url, { power: nextPower, set: nextSet });
+      const urlPatch = { power: nextPower, set: nextSet };
+      const nextHref = buildUpdatedSearchHref(page.url, urlPatch);
+      const qIdx = nextHref.indexOf('?');
+      lastPushedSearch = qIdx >= 0 ? (nextHref.slice(qIdx).split('#')[0] ?? '') : '';
+      void updateSearchParams(page.url, urlPatch);
     }
   }
 
-  let didHydrate = false;
+  let lastSyncedSearch: string | null = null;
   $effect(() => {
-    if (didHydrate || typeof window === 'undefined') return;
-    didHydrate = true;
+    if (typeof window === 'undefined') return;
+    const rawSearch = page.url.search;
+    if (rawSearch === lastSyncedSearch) return;
+    const isFirstHydration = lastSyncedSearch === null;
+    lastSyncedSearch = rawSearch;
+    if (!isFirstHydration && lastPushedSearch !== null && rawSearch === lastPushedSearch) {
+      lastPushedSearch = null;
+      return;
+    }
+    lastPushedSearch = null;
     untrack(() => {
-      const search = parseIconSearch(page.url.search);
-      const parsed = readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null);
-      if (parsed) {
-        if (parsed.activePower && HUE_PAIRED_ORDER.includes(parsed.activePower)) {
-          activePower = parsed.activePower;
+      const search = parseIconSearch(rawSearch);
+      if (isFirstHydration) {
+        const parsed = readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null);
+        if (parsed) {
+          if (parsed.activePower && HUE_PAIRED_ORDER.includes(parsed.activePower)) {
+            activePower = parsed.activePower;
+          }
+          if (parsed.activeSetId) activeSetId = parsed.activeSetId;
+          if (parsed.selectedByPower) {
+            selectedByPower = parsed.selectedByPower;
+            if (parsed.activeSetId === 'CUSTOM') {
+              lastCustomSelectedByPower = { ...parsed.selectedByPower };
+            }
+          }
         }
-        if (parsed.activeSetId) activeSetId = parsed.activeSetId;
-        if (parsed.selectedByPower) selectedByPower = parsed.selectedByPower;
       }
       if (search.power && HUE_PAIRED_ORDER.includes(search.power)) {
         activePower = search.power;
+      } else if (!isFirstHydration) {
+        activePower = 'lust';
       }
       const deepLinkSet = search.set?.trim();
       if (deepLinkSet) {
         activeSetId = deepLinkSet;
-        pendingDeepLinkSetId = deepLinkSet;
+        if (deepLinkSet === 'CUSTOM' && lastCustomSelectedByPower) {
+          selectedByPower = { ...lastCustomSelectedByPower };
+          pendingDeepLinkSetId = null;
+        } else {
+          pendingDeepLinkSetId = deepLinkSet;
+        }
+      } else if (!isFirstHydration) {
+        activeSetId = 'LOCKED_CANONICAL';
+        pendingDeepLinkSetId = 'LOCKED_CANONICAL';
       }
       initialized = true;
     });
@@ -130,7 +163,9 @@
   function pickCandidate(cand: IconCandidate): void {
     pendingDeepLinkSetId = null;
     activeSetId = 'CUSTOM';
-    selectedByPower = { ...selectedByPower, [cand.power]: cand.id };
+    const next = { ...selectedByPower, [cand.power]: cand.id };
+    selectedByPower = next;
+    lastCustomSelectedByPower = { ...next };
     syncUrl(activePower, 'CUSTOM');
   }
 

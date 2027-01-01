@@ -14,7 +14,11 @@ import {
   type RoleItem,
   type SortKey,
 } from '~/lib/client/roleStudioState';
-import { parseRoleSearch, updateSearchParams } from '~/lib/client/searchParams';
+import {
+  buildUpdatedSearchHref,
+  parseRoleSearch,
+  updateSearchParams,
+} from '~/lib/client/searchParams';
 import { normalizeOntologySlug, type RoleDimensionKey } from '~/lib/domain/roleHealth';
 import {
   buildRoleBaselineSnapshot,
@@ -84,6 +88,8 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     storageTimer = setTimeout(flushPendingStorage, 250);
   };
 
+  let lastPushedSearch: string | null = null;
+
   function syncUrlFromState(): void {
     if (!hydratedStorage || typeof window === 'undefined') return;
     const cur = parseRoleSearch(page.url.search);
@@ -99,7 +105,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
       cur,
     );
     if (!patch) return;
-    void updateSearchParams(page.url, {
+    const urlPatch = {
       filter: patch.filter,
       ontology: patch.ontology,
       worldLayer: patch.worldLayer,
@@ -110,31 +116,55 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
       sort: patch.sort,
       view: patch.view,
       focus: patch.focus,
-    });
+    };
+    const nextHref = buildUpdatedSearchHref(page.url, urlPatch);
+    const qIdx = nextHref.indexOf('?');
+    lastPushedSearch = qIdx >= 0 ? (nextHref.slice(qIdx).split('#')[0] ?? '') : '';
+    void updateSearchParams(page.url, urlPatch);
   }
 
-  let didHydrate = false;
+  let lastSyncedSearch: string | null = null;
   $effect(() => {
-    if (didHydrate || typeof window === 'undefined') return undefined;
-    didHydrate = true;
+    if (typeof window === 'undefined') return;
+    const rawSearch = page.url.search;
+    if (rawSearch === lastSyncedSearch) return;
+    const isFirstHydration = lastSyncedSearch === null;
+    lastSyncedSearch = rawSearch;
+    if (!isFirstHydration && lastPushedSearch !== null && rawSearch === lastPushedSearch) {
+      lastPushedSearch = null;
+      return;
+    }
+    lastPushedSearch = null;
     untrack(() => {
-      const searchParams = parseRoleSearch(page.url.search);
-      const parsed = readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(RoleStorageSchema), null);
+      const searchParams = parseRoleSearch(rawSearch);
+      const parsed = isFirstHydration
+        ? readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(RoleStorageSchema), null)
+        : null;
       if (parsed) ws.applyStoredSelections(parsed);
 
       const hydrated = resolveHydratedRoleExplorerPatch(parsed, searchParams);
-      if (hydrated.filter !== undefined) filter = hydrated.filter;
-      if (hydrated.dimFilters !== undefined) dimFilters = hydrated.dimFilters;
-      if (hydrated.stemFilter !== undefined) stemFilter = hydrated.stemFilter;
-      if (hydrated.sort !== undefined) sort = hydrated.sort;
-      if (hydrated.query !== undefined) query = hydrated.query;
-      if (hydrated.viewMode !== undefined) viewMode = hydrated.viewMode;
-      if (hydrated.queuedMap !== undefined) queuedMap = hydrated.queuedMap;
+      filter = hydrated.filter ?? 'all';
+      dimFilters = hydrated.dimFilters ?? {};
+      stemFilter = hydrated.stemFilter ?? null;
+      sort = hydrated.sort ?? 'weakest';
+      query = hydrated.query ?? '';
+      viewMode = hydrated.viewMode ?? 'grid';
+      if (isFirstHydration && hydrated.queuedMap !== undefined) {
+        queuedMap = hydrated.queuedMap;
+      }
 
       hydratedStorage = true;
-      options.onHydrated();
+      if (isFirstHydration) {
+        options.onHydrated();
+      } else {
+        refreshBaselineSortSnapshot();
+        resetPagination();
+      }
     });
+  });
 
+  $effect(() => {
+    if (typeof window === 'undefined') return undefined;
     window.addEventListener('pagehide', flushPendingStorage);
     window.addEventListener('beforeunload', flushPendingStorage);
     return () => {
@@ -381,6 +411,9 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
     const next: Record<string, boolean> = {};
     for (const r of ws.roles) next[r.id] = false;
     queuedMap = next;
+    if (filter === 'queued') {
+      queuedSnapshot = new Set();
+    }
   }
 
   const filteredIds = $derived(filtered.map((r) => r.id));

@@ -61,8 +61,10 @@ import {
   type TunerNeighborhoodPayload,
 } from '~/lib/domain/schemas';
 import {
+  SoloConfigDetailsResponseSchema,
   SoloDatasetPayloadSchema,
   SoloRulesReportSchema,
+  type SoloConfigDetailsResponse,
   type SoloDatasetKey,
   type SoloDatasetPayload,
   type SoloRulesReport,
@@ -370,6 +372,14 @@ export function cancelRoleJob(jobId: string): Promise<RoleJob | null> {
 export function fetchSoloData(dataset: SoloDatasetKey | null = null): Promise<SoloDatasetPayload> {
   const qs = dataset ? `?dataset=${encodeURIComponent(dataset)}` : '';
   return apiJson(`/api/solo${qs}`, SoloDatasetPayloadSchema);
+}
+
+export function fetchSoloConfigDetails(
+  dataset: SoloDatasetKey,
+  configId: string,
+): Promise<SoloConfigDetailsResponse> {
+  const qs = `?dataset=${encodeURIComponent(dataset)}&configId=${encodeURIComponent(configId)}`;
+  return apiJson(`/api/solo/config-details${qs}`, SoloConfigDetailsResponseSchema);
 }
 
 export function fetchSoloRulesReport(): Promise<SoloRulesReport | null> {

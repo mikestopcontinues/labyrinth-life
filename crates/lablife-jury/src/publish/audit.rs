@@ -15,9 +15,8 @@ use crate::rescore::{
     Rescore120CardResult, Rescore120Checkpoint, RescoreTargetRole, score_panel_raw10,
 };
 use crate::role_eval::{
-    CriticNotes, PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PooledModelStats, RawModelScores10,
-    SetFitScoreInput, compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
-    majority_vote,
+    CriticNotes, PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PeerStemIndex, PooledModelStats,
+    RawModelScores10, SetFitScoreInput, compute_unified_set_fit_score_100, majority_vote,
 };
 use lablife_core::Power;
 use serde::Serialize;
@@ -227,10 +226,8 @@ pub(super) fn build_published_audit_document(
         resolved.push((t, card, r));
     }
     let model_raw10_stats = compute_pooled_stats(&canon_vecs);
-    let all_flats: Vec<String> = resolved
-        .iter()
-        .map(|(_, c, _)| c.flat_name.clone())
-        .collect();
+    let peer_stem_index =
+        PeerStemIndex::from_flat_names(resolved.iter().map(|(_, c, _)| c.flat_name.as_str()));
     let existing_meta = extract_existing_audit_meta(existing_audit);
 
     let mut rows = Vec::with_capacity(resolved.len());
@@ -272,13 +269,8 @@ pub(super) fn build_published_audit_document(
         let human_domain = majority_vote(&dom_votes);
         let comedic_device = majority_vote(&dev_votes);
 
-        let peers: Vec<String> = all_flats
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != idx)
-            .map(|(_, s)| s.clone())
-            .collect();
-        let harmony = compute_peer_set_harmony_pts(&card.flat_name, world_layer, &peers);
+        let harmony =
+            peer_stem_index.score_excluding(&card.flat_name, world_layer, Some(&card.flat_name));
         let agency10 = round2(
             (panel.grok.inhabitable_agency10
                 + panel.fable.inhabitable_agency10

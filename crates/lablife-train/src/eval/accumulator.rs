@@ -1,6 +1,14 @@
 use super::types::{ArenaMatchResult, SingleGameStats};
 use serde::{Deserialize, Serialize};
 
+fn is_zero_u64_16(arr: &[u64; 16]) -> bool {
+    arr.iter().all(|&v| v == 0)
+}
+
+fn is_zero_pair_wins(arr: &[[u32; 16]; 16]) -> bool {
+    arr.iter().all(|row| row.iter().all(|&v| v == 0))
+}
+
 /// Lossless, associative per-match accumulator enabling prefix-preserving CRN ASHA
 /// (`merge(acc(0..12), acc(12..24)).finalize()` is bit-identical to monolithic `acc(0..24)`!).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,13 +67,21 @@ pub struct ArenaMatchAccumulator {
     pub pturn_tot: u64,
     pub cmd_dmg_tot: u64,
     pub self_gain_tot: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub pwr_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub pwr_fizzle_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub forced_pwr_fizzle_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub pwr_off_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub pwr_cho_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub h_held_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_u64_16")]
     pub h_play_totals: [u64; 16],
+    #[serde(default, skip_serializing_if = "is_zero_pair_wins")]
     pub pair_wins_totals: [[u32; 16]; 16],
 }
 
@@ -127,6 +143,33 @@ impl ArenaMatchAccumulator {
             h_play_totals: [0; 16],
             pair_wins_totals: [[0; 16]; 16],
         }
+    }
+
+    /// Fast rank/win-only update for asymmetric skill matches (`ec`, `cp`, `mix`), whose readers
+    /// only consume `games`, `win_rates`, and `avg_rank_scores`. Keeps power histograms zeroed so
+    /// `serde` omits ~1 KB of dead arrays per accumulator in `bayes-cells.json` and WAL entries.
+    pub fn push_rank_only(&mut self, r: &SingleGameStats) {
+        self.games += 1;
+        for i in 0..self.n {
+            self.total_wins[i] += r.wins[i];
+            self.total_phys_wins[i] += r.phys_wins[i];
+            self.total_ranks[i] += r.rank_scores[i];
+        }
+    }
+
+    /// Zeros unused power/turn telemetry on legacy `ec`/`cp`/`mix` accumulators loaded from older
+    /// sidecars so compaction omits dead histogram JSON without altering `win_rates` or `avg_rank_scores`.
+    pub fn clear_unused_power_stats(&mut self) {
+        self.turns_vec.clear();
+        self.turns_vec.shrink_to_fit();
+        self.pwr_totals = [0; 16];
+        self.pwr_fizzle_totals = [0; 16];
+        self.forced_pwr_fizzle_totals = [0; 16];
+        self.pwr_off_totals = [0; 16];
+        self.pwr_cho_totals = [0; 16];
+        self.h_held_totals = [0; 16];
+        self.h_play_totals = [0; 16];
+        self.pair_wins_totals = [[0; 16]; 16];
     }
 
     pub fn push(&mut self, r: &SingleGameStats) {
@@ -358,5 +401,79 @@ impl ArenaMatchAccumulator {
             hand_cards_played_totals: self.h_play_totals,
             power_pair_wins: self.pair_wins_totals,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_rank_only_omits_zero_power_histograms_and_deserializes_legacy_json() {
+        let mut acc = ArenaMatchAccumulator::new(2);
+        let stats = SingleGameStats {
+            wins: vec![1.0, 0.0],
+            phys_wins: vec![1.0, 0.0],
+            rank_scores: vec![1.0, 0.0],
+            norm_scores: vec![1.0, 0.5],
+            turns: 18,
+            sd: false,
+            is_draw: false,
+            spread: 5.0,
+            runner_up_margin: 0.25,
+            dead_ends: 1,
+            voids: 0,
+            sabotage: 2,
+            lead_changes: 1,
+            late_lead_changes: 0,
+            close_tension_2nd: 0.5,
+            mid_leader_won: 1.0,
+            has_mid: true,
+            avg_ent: 0.5,
+            avg_kl: 0.1,
+            overthrow_rate: 0.2,
+            avg_q_spread: 0.1,
+            brier_sum: 0.2,
+            brier_cnt: 1,
+            sanc_self: 0,
+            sanc_perim: 0,
+            sanc_card: 0,
+            charm_peeks: 0,
+            charm_swaps: 0,
+            pick_goal_from_hand_actions: 0,
+            chapter_pivots: 0,
+            side_hustle_triggers: 0,
+            greed_reinventions: 0,
+            void_swaps: 0,
+            void_keeps: 0,
+            voluntary_voids_live: 0,
+            dead_end_dodges: 0,
+            total_move_turns: 10,
+            endowment_loss_turns: 0,
+            unclamped_punished_turns: 0,
+            scoring_turns: 4,
+            total_player_turns: 18,
+            command_damage_pts: 0,
+            self_move_gain_pts: 10,
+            power_usage: [3; 16],
+            power_fizzles: [1; 16],
+            forced_power_fizzles: [0; 16],
+            power_offered: [4; 16],
+            power_chosen: [3; 16],
+            hand_turns_held: [2; 16],
+            hand_cards_played: [1; 16],
+            power_pair_wins: [[1; 16]; 16],
+        };
+        acc.push_rank_only(&stats);
+        let serialized = serde_json::to_string(&acc).expect("serialize");
+        assert!(!serialized.contains("pair_wins_totals"));
+        assert!(!serialized.contains("pwr_totals"));
+
+        let decoded: ArenaMatchAccumulator =
+            serde_json::from_str(&serialized).expect("deserialize");
+        assert_eq!(decoded.games, 1);
+        assert_eq!(decoded.total_wins, vec![1.0, 0.0]);
+        assert_eq!(decoded.total_ranks, vec![1.0, 0.0]);
+        assert_eq!(decoded.pair_wins_totals, [[0; 16]; 16]);
     }
 }

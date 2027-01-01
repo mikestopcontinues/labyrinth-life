@@ -14,6 +14,7 @@
     type SoloAudienceModeOverlay,
     type SoloConfigEntry,
   } from '~/lib/domain/solo';
+  import type { SoloTierDiagnostics } from '~/lib/domain/soloSchemas';
   import {
     formatSoloPct,
     formatSoloPct1,
@@ -37,6 +38,7 @@
 
   interface Props {
     readonly config: SoloConfigEntry;
+    readonly tierDetailsByTier?: Readonly<Record<string, SoloTierDiagnostics>> | null;
     readonly audience: SoloAudienceModeOverlay | null;
     readonly audienceStudyLabel: string | null;
     readonly archetypeFinalistId: string | null;
@@ -47,6 +49,7 @@
 
   let {
     config,
+    tierDetailsByTier = null,
     audience,
     audienceStudyLabel,
     archetypeFinalistId,
@@ -56,23 +59,27 @@
   }: Props = $props();
 
   const primaryTier = $derived(getPrimaryEvalTier(config.tiers));
+  const primaryDiag = $derived.by(() => {
+    if (!primaryTier) return null;
+    return tierDetailsByTier?.[primaryTier.agentTier] ?? primaryTier;
+  });
 
   const defeatEntries = $derived.by(() => {
-    if (!primaryTier) return [];
-    return Object.entries(primaryTier.defeatReasons).toSorted((a, b) => b[1] - a[1]);
+    if (!primaryDiag) return [];
+    return Object.entries(primaryDiag.defeatReasons).toSorted((a, b) => b[1] - a[1]);
   });
 
   const modeMetricEntries = $derived.by(() => {
-    if (!primaryTier) return [];
-    return Object.entries(primaryTier.modeMetrics).toSorted((a, b) => a[0].localeCompare(b[0]));
+    if (!primaryDiag) return [];
+    return Object.entries(primaryDiag.modeMetrics).toSorted((a, b) => a[0].localeCompare(b[0]));
   });
 
   const powerPickEntries = $derived.by(() => {
-    if (!primaryTier || primaryTier.powerOffered.length < 16 || primaryTier.powerPicked.length < 16)
+    if (!primaryDiag || primaryDiag.powerOffered.length < 16 || primaryDiag.powerPicked.length < 16)
       return [];
     return SOLO_POWER_ORDER.map((power, i) => {
-      const offered = primaryTier.powerOffered[i] ?? 0;
-      const picked = primaryTier.powerPicked[i] ?? 0;
+      const offered = primaryDiag.powerOffered[i] ?? 0;
+      const picked = primaryDiag.powerPicked[i] ?? 0;
       return { power, offered, picked, rate: offered > 0 ? picked / offered : 0 };
     });
   });

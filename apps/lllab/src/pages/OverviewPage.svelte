@@ -61,7 +61,13 @@
     return `${count} ${count === 1 ? singular : plural}`;
   }
 
-  let savedRulesetKey = $state<string | null>(null);
+  function readInitialSavedRulesetKey(): string | null {
+    if (typeof window === 'undefined') return null;
+    const rulesSaved = readStorage(RULES_STORAGE_KEY, v.nullable(SavedKeySchema), null);
+    return rulesSaved?.selectedKey || rulesSaved?.key || null;
+  }
+
+  let savedRulesetKey = $state<string | null>(readInitialSavedRulesetKey());
   let savedRoles = $state.raw<v.InferOutput<typeof SavedRolesSchema> | null>(null);
   let savedIcons = $state.raw<StoredIconState | null>(null);
 
@@ -69,8 +75,7 @@
   $effect(() => {
     if (didLoadStorage) return;
     didLoadStorage = true;
-    const rulesSaved = readStorage(RULES_STORAGE_KEY, v.nullable(SavedKeySchema), null);
-    savedRulesetKey = rulesSaved?.selectedKey || rulesSaved?.key || null;
+    savedRulesetKey = readInitialSavedRulesetKey();
     savedRoles = readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(SavedRolesSchema), null);
     savedIcons = readStorage(ICON_STUDIO_STORAGE_KEY, v.nullable(IconStorageSchema), null);
   });

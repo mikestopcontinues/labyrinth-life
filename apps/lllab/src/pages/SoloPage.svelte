@@ -5,7 +5,7 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-exclamation-point';
   import { untrack } from 'svelte';
   import * as v from 'valibot';
-  import { evaluateSoloTuner } from '~/lib/client/api';
+  import { evaluateSoloTuner, fetchSoloConfigDetails } from '~/lib/client/api';
   import { soloQuerySpec, useQuery } from '~/lib/client/queries.svelte';
   import {
     buildUpdatedSearchHref,
@@ -32,6 +32,7 @@
     SoloDatasetKeySchema,
     type SoloDatasetKey,
   } from '~/lib/domain/solo';
+  import type { SoloTierDiagnostics } from '~/lib/domain/soloSchemas';
   import type {
     SoloTunerEval,
     SoloTunerOption,
@@ -166,6 +167,57 @@
           tuner = null;
           tunerError = err instanceof Error ? err.message : String(err);
           tunerPending = false;
+        }
+      });
+  });
+
+  let selectedTierDetails = $state.raw<Readonly<Record<string, SoloTierDiagnostics>> | null>(null);
+  let tierDetailsSeq = 0;
+  let lastTierDetailsDatasetStamp = '';
+  const tierDetailsCache = new Map<string, Readonly<Record<string, SoloTierDiagnostics>>>();
+  $effect(() => {
+    const deferred = Boolean(data?.tierDiagnosticsDeferred);
+    const dataset = data?.dataset ?? null;
+    const updatedAt = data?.updatedAt ?? '';
+    const configId = selectedConfig?.configId ?? null;
+    const seq = ++tierDetailsSeq;
+    const datasetStamp = `${dataset ?? ''}|${updatedAt}`;
+    if (datasetStamp !== lastTierDetailsDatasetStamp) {
+      lastTierDetailsDatasetStamp = datasetStamp;
+      tierDetailsCache.clear();
+    }
+    if (!deferred || !dataset || !configId || typeof window === 'undefined') {
+      untrack(() => {
+        selectedTierDetails = null;
+      });
+      return;
+    }
+    const cacheKey = `${dataset}|${updatedAt}|${configId}`;
+    const cached = updatedAt ? tierDetailsCache.get(cacheKey) : undefined;
+    if (cached) {
+      untrack(() => {
+        selectedTierDetails = cached;
+      });
+      return;
+    }
+    untrack(() => {
+      selectedTierDetails = null;
+    });
+    void fetchSoloConfigDetails(dataset, configId)
+      .then((res) => {
+        if (res.dataset !== dataset || res.configId !== configId) {
+          return;
+        }
+        if (updatedAt && res.updatedAt === updatedAt) {
+          tierDetailsCache.set(cacheKey, res.tiers);
+        }
+        if (seq === tierDetailsSeq) {
+          selectedTierDetails = res.tiers;
+        }
+      })
+      .catch(() => {
+        if (seq === tierDetailsSeq) {
+          selectedTierDetails = null;
         }
       });
   });
@@ -552,6 +604,7 @@
       {#if selectedConfig}
         <SoloDeepDiagnosticsPlate
           config={selectedConfig}
+          tierDetailsByTier={selectedTierDetails}
           audience={selectedAudience}
           audienceStudyLabel={data.audienceStudyLabel}
           archetypeFinalistId={selectedArchetypeFinalistId}

@@ -514,15 +514,15 @@ impl BayesWorkerEngine {
                     cell.var.push_sym(job.deal_idx, res);
                 }
                 BayesMatchKind::Ec => {
-                    cell.acc.ec_mut().push(res);
+                    cell.acc.ec_mut().push_rank_only(res);
                     cell.var.push_ec_2p(res);
                 }
                 BayesMatchKind::Cp => {
-                    cell.acc.cp_mut().push(res);
+                    cell.acc.cp_mut().push_rank_only(res);
                     cell.var.push_cp_2p(res);
                 }
                 BayesMatchKind::Mix => {
-                    cell.acc.mix_mut().push(res);
+                    cell.acc.mix_mut().push_rank_only(res);
                     cell.var.push_mix(job.players, res);
                 }
                 BayesMatchKind::PolProxy => {

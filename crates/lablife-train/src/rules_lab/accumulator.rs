@@ -51,12 +51,18 @@ impl RawCellAccumulator {
     pub(crate) fn prune_empty_accumulators(&mut self) {
         if is_empty_opt_acc(&self.ec) {
             self.ec = None;
+        } else if let Some(ec) = self.ec.as_mut() {
+            ec.clear_unused_power_stats();
         }
         if is_empty_opt_acc(&self.cp) {
             self.cp = None;
+        } else if let Some(cp) = self.cp.as_mut() {
+            cp.clear_unused_power_stats();
         }
         if is_empty_opt_acc(&self.mix) {
             self.mix = None;
+        } else if let Some(mix) = self.mix.as_mut() {
+            mix.clear_unused_power_stats();
         }
     }
 
