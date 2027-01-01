@@ -1,0 +1,142 @@
+<script lang="ts">
+  import type { IconSystemAudit, VisualLegibilityAudit } from '~/lib/domain/apiSchemas';
+  import {
+    DataTable,
+    MetricGrid,
+    MetricTile,
+    Plate,
+    PlateBody,
+    PlateHeader,
+    TableScroll,
+  } from '~/ui/svelte';
+  import styles from './IconReadabilityStudies.module.css';
+
+  interface Props {
+    readonly plateNumber?: string;
+    readonly iconAudit: IconSystemAudit | null;
+    readonly legibilityAudit: VisualLegibilityAudit | null;
+  }
+
+  let { plateNumber, iconAudit, legibilityAudit }: Props = $props();
+
+  function asNum(v: number | null | undefined): number | null {
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+
+  const CVD_LABELS: Readonly<Record<string, string>> = {
+    normal: 'Normal Vision',
+    deuteranopia: 'Deuteranopia (Red-Green)',
+    protanopia: 'Protanopia (Red-Weak)',
+    tritanopia: 'Tritanopia (Blue-Yellow)',
+  };
+
+  const typography = $derived(legibilityAudit?.typographyAudit ?? null);
+  const cvdAudits = $derived(legibilityAudit?.cvdAudits ?? []);
+  const srgbClipped = $derived(legibilityAudit?.srgbGamutClippedPowers?.length ?? 0);
+  const cvdPairs = $derived(iconAudit?.cvdCollisionPairChecks ?? []);
+  const closestPairs = $derived(iconAudit?.topClosestPairs ?? []);
+  const displayPairs = $derived((cvdPairs.length > 0 ? cvdPairs : closestPairs).slice(0, 6));
+  const minWcag = $derived(asNum(iconAudit?.minWcagBlackContrastAcross16Colors));
+  const maxCvdIou = $derived(asNum(iconAudit?.maxCvdCollisionPairRotationalIou));
+  const maxAnyIou = $derived(asNum(iconAudit?.maxPairwiseRotationalIou));
+  const cvdTableIncidence = $derived(asNum(typography?.table4To6PlayerRedGreenCvdIncidencePct));
+  const titleArcmin = $derived(asNum(typography?.powerTitleArcminutesTilted));
+  const roleArcmin = $derived(asNum(typography?.roleArcminutesTilted));
+</script>
+
+{#if iconAudit || legibilityAudit}
+  <Plate>
+    <PlateHeader number={plateNumber} title="Card Legibility & Contrast" />
+
+    <PlateBody>
+      <MetricGrid columns={4}>
+        <MetricTile
+          label="Min WCAG Black Contrast"
+          value={minWcag !== null ? `${minWcag.toFixed(2)}:1` : '—'}
+          note={`AAA ≥ 7:1 · ${srgbClipped} sRGB clips`}
+        />
+        <MetricTile
+          label="4–6P Red-Green CVD Risk"
+          value={cvdTableIncidence !== null ? `${cvdTableIncidence.toFixed(1)}%` : '—'}
+          note="of tables have ≥1 CVD player"
+        />
+        <MetricTile
+          label="Max CVD-Pair Shape IoU"
+          value={maxCvdIou !== null ? maxCvdIou.toFixed(2) : '—'}
+          note={`overall max ${maxAnyIou !== null ? maxAnyIou.toFixed(2) : '—'} across 0°–300°`}
+        />
+        <MetricTile
+          label="Seated Type Arcminutes"
+          value={
+            titleArcmin !== null && roleArcmin !== null
+              ? `${titleArcmin.toFixed(1)}′ / ${roleArcmin.toFixed(1)}′`
+              : '—'
+          }
+          note="power title / role x-height at 45° tilt"
+        />
+      </MetricGrid>
+
+      <div class={styles.splitGrid}>
+        {#if cvdAudits.length > 0}
+          <div class={styles.subTable}>
+            <span class="eyebrow">OKLCH Palette Separation (ΔE2000 across 120 color pairs)</span>
+            <TableScroll>
+              <DataTable>
+                <thead>
+                  <tr>
+                    <th>Vision Mode</th>
+                    <th class="num">Min ΔE2000</th>
+                    <th class="num">Risk (&lt;10)</th>
+                    <th class="num">Collision (&lt;6)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each cvdAudits as row (row.mode)}
+                    <tr>
+                      <td>{CVD_LABELS[row.mode] ?? row.mode}</td>
+                      <td class="num mono">{row.minDeltaE2000.toFixed(2)}</td>
+                      <td class="num mono">{row.pairsUnder10SmallPatchRisk}</td>
+                      <td class="num mono">{row.pairsUnder6Indistinguishable}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </DataTable>
+            </TableScroll>
+          </div>
+        {/if}
+
+        {#if displayPairs.length > 0}
+          <div class={styles.subTable}>
+            <span class="eyebrow">Highest Rotational Shape Overlap (Red-Green CVD Pairs)</span>
+            <TableScroll>
+              <DataTable>
+                <thead>
+                  <tr>
+                    <th>Power Pair</th>
+                    <th class="num">Max IoU</th>
+                    <th class="num">Worst Rotation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each displayPairs as pair (`${pair.powerA}:${pair.powerB}`)}
+                    <tr>
+                      <td class={styles.pairName}>{pair.powerA} × {pair.powerB}</td>
+                      <td class="num mono">{pair.maxRotationalIou.toFixed(3)}</td>
+                      <td class="num mono">{pair.worstRelativeRotationDeg}°</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </DataTable>
+            </TableScroll>
+          </div>
+        {/if}
+      </div>
+
+      <p class={[styles.provenance, 'mono']}>
+        Locked Card_N visual provenance: bare outer icons won 75.0% blind share over framed Card_K ·
+        micro-rounded corners won 66.7% blind share holding icons constant · optically balanced
+        strokes outperformed raw vector weights across all 16 powers.
+      </p>
+    </PlateBody>
+  </Plate>
+{/if}
