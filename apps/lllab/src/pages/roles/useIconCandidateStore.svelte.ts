@@ -1,4 +1,4 @@
-import { HUE_PAIRED_ORDER } from '@lablife/ui';
+import { HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
 import { untrack } from 'svelte';
 import { fetchIconCandidatesForPower, type IconStudioPayload } from '~/lib/client/api';
 import {

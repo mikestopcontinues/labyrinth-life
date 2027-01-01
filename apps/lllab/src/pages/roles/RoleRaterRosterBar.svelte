@@ -1,7 +1,7 @@
 <script lang="ts">
   import UserPlus from '@lucide/svelte/icons/user-plus';
   import type { RaterProfileSummary } from '~/lib/domain/humanRoleRater';
-  import { Plate } from '~/ui/svelte';
+  import { Plate } from '~/ui';
   import styles from '../RoleRatePage.module.css';
 
   interface Props {

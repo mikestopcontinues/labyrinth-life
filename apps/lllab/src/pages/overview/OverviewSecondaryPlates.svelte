@@ -21,7 +21,7 @@
     PlateFooter,
     PlateHeader,
     Stack,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from '../OverviewPage.module.css';
 
   const PREVIEW_CARDS = EIGHT_SHOWCASE_PAIRS.slice(0, 4);

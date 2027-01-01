@@ -1,7 +1,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import styles from '~/App.module.css';
-  import { Button, EmptyState, LinkButton, PageShell } from '~/ui/svelte';
+  import { Button, EmptyState, LinkButton, PageShell } from '~/ui';
 
   const isNotFound = $derived(page.status === 404);
   const errorMessage = $derived.by(() => {

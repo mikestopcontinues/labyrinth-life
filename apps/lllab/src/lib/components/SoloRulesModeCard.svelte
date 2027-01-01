@@ -13,7 +13,7 @@
     Plate,
     PlateBody,
     PlateHeader,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from './SoloRulesModeCard.module.css';
 
   interface Props {
@@ -42,7 +42,7 @@
             target="_blank"
             rel="noopener noreferrer"
             title="Open the v7 preset matching these documented rules in Playtest"
-            aria-label={`Play ${mode.name} (v7) in Playtest`}
+            aria-label={`Play v7 Solo: ${mode.name} in Playtest`}
           >
             <span>Play v7 Solo</span>
             <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" />

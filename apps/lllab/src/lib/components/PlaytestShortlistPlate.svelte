@@ -5,7 +5,7 @@
   import { formatAxisValue } from '~/lib/domain/ruleset';
   import type { PlaytestShortlistItem } from '~/lib/domain/shortlist';
   import { formatTargetVector } from '~/lib/domain/targetOverrides';
-  import { Badge, Button, LinkButton, Plate, PlateHeader } from '~/ui/svelte';
+  import { Badge, Button, LinkButton, Plate, PlateHeader } from '~/ui';
   import styles from './PlaytestShortlistPlate.module.css';
 
   interface Props {
@@ -103,7 +103,7 @@
               target="_blank"
               rel="noopener noreferrer"
               variant="default"
-              aria-label={`Play ${row.item.slotLabel} (${row.headline}) in Playtest`}
+              aria-label={`Play in Playtest: ${row.item.slotLabel} (${row.headline})`}
             >
               <span>Play in Playtest</span>
               <ExternalLink size={12} strokeWidth={1.8} aria-hidden="true" />

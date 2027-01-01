@@ -7,7 +7,7 @@ import {
 import type { ConfigAxes, PriorityRequest } from '~/lib/domain/schemas';
 
 const PENDING_POLL_INTERVAL_MS = 5000;
-const MAX_PENDING_PRIORITY = 24;
+export const MAX_PENDING_PRIORITY = 24;
 
 interface PriorityGpuTargetCell {
   readonly players: number;

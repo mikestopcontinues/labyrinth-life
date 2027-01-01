@@ -15,7 +15,7 @@
   } from '~/lib/client/roleStudioState';
   import type { RoleJob } from '~/lib/domain/jobs';
   import { DIMENSION_META, ROLE_DIMENSIONS, type RoleDimensionKey } from '~/lib/domain/roleHealth';
-  import { Button, Plate, SegmentedControl, Select } from '~/ui/svelte';
+  import { Button, Plate, SegmentedControl, Select } from '~/ui';
   import styles from '../RolesPage.module.css';
 
   const SUBSET_OPTIONS: readonly { readonly key: FilterKey; readonly label: string }[] = [

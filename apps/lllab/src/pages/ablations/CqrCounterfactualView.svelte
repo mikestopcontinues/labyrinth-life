@@ -3,7 +3,7 @@
   import EChart from '~/lib/components/EChart.svelte';
   import { formatSignedDelta, type CqrCounterfactual } from '~/lib/domain/ablations';
   import { escapeHtml } from '~/lib/domain/html';
-  import { Badge, DataTable, Plate, PlateFooter, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { Badge, DataTable, Plate, PlateFooter, PlateHeader, TableScroll } from '~/ui';
   import styles from '../AblationsPage.module.css';
 
   function deltaClass(value: number, invert = false): string | undefined {

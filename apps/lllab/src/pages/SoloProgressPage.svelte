@@ -46,7 +46,7 @@
     PlateBody,
     PlateHeader,
     Select,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import progressStyles from './ProgressPage.module.css';
   import SoloCalibrationPlate from './solo/SoloCalibrationPlate.svelte';
   import SoloFrontierPlate from './solo/SoloFrontierPlate.svelte';
@@ -415,8 +415,7 @@
             <span>
               Batch #{statusTelemetry.iteration} ·{' '}
               <strong>
-                {statusTelemetry.screened.toLocaleString()}/
-                {statusTelemetry.totalCells.toLocaleString()}
+                {`${statusTelemetry.screened.toLocaleString()}/${statusTelemetry.totalCells.toLocaleString()}`}
               </strong>{' '} screened ·
               <strong>{statusTelemetry.promoted.toLocaleString()}</strong> promoted ·{' '}
               {statusTelemetry.host}

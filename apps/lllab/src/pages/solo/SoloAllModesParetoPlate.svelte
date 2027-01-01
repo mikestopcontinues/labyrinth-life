@@ -13,7 +13,7 @@
     buildAllModesSoloParetoOption,
     computeAllModesSoloPareto,
   } from '~/lib/domain/soloPareto';
-  import { Badge, Cluster, Plate, PlateBody, PlateHeader } from '~/ui/svelte';
+  import { Badge, Cluster, Plate, PlateBody, PlateHeader } from '~/ui';
   import styles from './SoloAllModesParetoPlate.module.css';
 
   interface Props {

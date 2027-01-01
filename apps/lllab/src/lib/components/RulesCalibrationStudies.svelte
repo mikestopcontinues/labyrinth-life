@@ -9,7 +9,7 @@
     PlateBody,
     PlateHeader,
     TableScroll,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from './RulesCalibrationStudies.module.css';
 
   interface Props {

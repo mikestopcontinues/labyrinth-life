@@ -13,7 +13,7 @@
   import { resolveDeckCorridors, type CanonicalTileLoops } from '~/lib/domain/deckTiles';
   import type { EvaluateCustomRoleJob } from '~/lib/domain/jobs';
   import { isNonHumanOntologySlug, selectVisibleRoleOptions } from '~/lib/domain/roleHealth';
-  import { Badge, Button, Plate } from '~/ui/svelte';
+  import { Badge, Button, Plate } from '~/ui';
   import styles from './RoleCardPlate.module.css';
 
   interface RankedOptionItem {

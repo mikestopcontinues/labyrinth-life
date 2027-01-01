@@ -1,7 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled, type Accessor } from 'solid-js';
 import * as v from 'valibot';
-import { evaluateRoleDeckHealth, type RoleStudioPayload } from '~/lib/client/api';
-import { readStorage } from '~/lib/client/persisted';
 import type {
   DeckHealthAudit,
   RoleItem,
@@ -15,8 +12,6 @@ import {
   humanCategory,
   normalizeOntologySlug,
   ROLE_DIMENSIONS,
-  type LiveDimensionDistributions,
-  type RoleDeckHealthPayload,
   type RoleDimensionKey,
 } from '~/lib/domain/roleHealth';
 import type { BadgeTone } from '~/ui';
@@ -43,23 +38,6 @@ export const TIER_LABEL: Readonly<Record<string, string>> = {
   solid_keeper: 'Solid keeper',
   borderline_polish: 'Borderline',
   consensus_iterate: 'Needs rewrite',
-};
-
-const EMPTY_DISTRIBUTIONS: LiveDimensionDistributions = {
-  shares: {
-    ontology: {},
-    worldLayer: {},
-    register: {},
-    comedicDevice: {},
-    humanDomain: {},
-  },
-  counts: {
-    ontology: {},
-    worldLayer: {},
-    register: {},
-    comedicDevice: {},
-    humanDomain: {},
-  },
 };
 
 const ONTOLOGY_BADGE: Readonly<
@@ -244,201 +222,6 @@ export function resolveIsRoleCardEdited(
     return true;
   }
   return Boolean(activeOpt && !activeOpt.isOriginal);
-}
-
-export interface UseRoleStudioWorkingSetOptions {
-  readonly hydrateOnMount?: boolean;
-}
-
-export function useRoleStudioWorkingSet(
-  data: Accessor<RoleStudioPayload>,
-  options: UseRoleStudioWorkingSetOptions = {},
-) {
-  const [chosenOption, setChosenOption] = createSignal<Record<string, number>>({});
-  const [chosenFlatName, setChosenFlatName] = createSignal<Record<string, string>>({});
-  const [customPrint, setCustomPrint] = createSignal<Record<string, string>>({});
-  const [editedDeckHealth, setEditedDeckHealth] = createSignal<RoleDeckHealthPayload | null>(null);
-
-  function applyStoredSelections(parsed: StoredRoleEdits | null | undefined) {
-    if (!parsed) return;
-    if (parsed.chosenOption) setChosenOption(parsed.chosenOption);
-    if (parsed.chosenFlatName) setChosenFlatName(parsed.chosenFlatName);
-    if (parsed.customPrint) setCustomPrint(parsed.customPrint);
-  }
-
-  if (options.hydrateOnMount) {
-    onSettled(() => {
-      const parsed = readStorage(ROLE_EXPLORER_STORAGE_KEY, v.nullable(SavedRoleEditsSchema), null);
-      applyStoredSelections(parsed);
-    });
-  }
-
-  const roles = createMemo<readonly RoleItem[]>(() => data().audit?.ranked120 ?? []);
-  const roleById = createMemo(() => new Map(roles().map((r) => [r.id, r])));
-  const writersRoomMap = createMemo(() => {
-    const cards = data().writersRoom?.cards ?? [];
-    return new Map(cards.map((c) => [c.id, c]));
-  });
-  const priorClinicMap = createMemo(() => {
-    const cards = data().writersRoom?.priorClinicCards ?? [];
-    return new Map(cards.map((c) => [c.id, c]));
-  });
-  const setGradient = createMemo<SetGradientStudy | null>(
-    () => data().setGradient ?? data().writersRoom?.setOptimization ?? null,
-  );
-  const workingBaselineAudit = createMemo<DeckHealthAudit | null>(
-    () => data().workingBaselineAudit,
-  );
-
-  function cardOptionsEntry(cardId: string): WritersRoomCard | undefined {
-    return writersRoomMap().get(cardId) ?? priorClinicMap().get(cardId);
-  }
-
-  function activeOption(r: RoleItem): WritersRoomOption | null {
-    return resolveActiveRoleOption(r.id, cardOptionsEntry(r.id), chosenOption(), chosenFlatName());
-  }
-
-  function activeText(r: RoleItem): string {
-    return resolveActiveRoleText(r, activeOption(r), customPrint());
-  }
-
-  function activeDimensionValue(r: RoleItem, dim: RoleDimensionKey): string | undefined {
-    return resolveActiveDimensionValue(r, activeOption(r), dim);
-  }
-
-  function activeSecondaryDimensionValue(r: RoleItem, dim: RoleDimensionKey): string | undefined {
-    return resolveActiveSecondaryDimensionValue(r, activeOption(r), dim);
-  }
-
-  function activeDimensionTags(r: RoleItem, dim: RoleDimensionKey): readonly string[] {
-    return resolveActiveDimensionTags(r, activeOption(r), dim);
-  }
-
-  function isCardEdited(r: RoleItem): boolean {
-    return resolveIsRoleCardEdited(r, activeOption(r), customPrint());
-  }
-
-  function selectOption(role: RoleItem, opt: WritersRoomOption) {
-    setChosenOption((prev) => ({ ...prev, [role.id]: opt.optionNumber }));
-    setChosenFlatName((prev) => ({ ...prev, [role.id]: normalizeFlatName(opt.flatName) }));
-    setCustomPrint((prev) => {
-      if (!Object.hasOwn(prev, role.id)) return prev;
-      const next = { ...prev };
-      delete next[role.id];
-      return next;
-    });
-  }
-
-  function applyEvaluatedOption(
-    cardId: string,
-    customText: string,
-    savedOpt: { readonly optionNumber: number; readonly flatName: string },
-  ) {
-    const currentDraft = ownLookup(customPrint(), cardId);
-    const draftMatchesJob =
-      currentDraft === undefined ||
-      currentDraft.trim().toLowerCase() === customText.trim().toLowerCase();
-    if (!draftMatchesJob) return;
-    setChosenOption((prev) => ({ ...prev, [cardId]: savedOpt.optionNumber }));
-    setChosenFlatName((prev) => ({
-      ...prev,
-      [cardId]: normalizeFlatName(savedOpt.flatName),
-    }));
-    setCustomPrint((prev) => {
-      if (!Object.hasOwn(prev, cardId)) return prev;
-      const next = { ...prev };
-      delete next[cardId];
-      return next;
-    });
-  }
-
-  const activePriors = createMemo(
-    () => workingBaselineAudit()?.priors ?? setGradient()?.priors ?? {},
-  );
-  const activePriorBands = createMemo(
-    () => workingBaselineAudit()?.priorBands ?? setGradient()?.priorBands,
-  );
-
-  const hasRoleEdits = createMemo(
-    () =>
-      Object.keys(chosenOption()).length > 0 ||
-      Object.keys(chosenFlatName()).length > 0 ||
-      Object.keys(customPrint()).length > 0,
-  );
-
-  let healthReqSeq = 0;
-  createEffect(
-    () => ({
-      hasRoles: roles().length > 0,
-      hasEdits: hasRoleEdits(),
-      writersRoomMtime: data()?.writersRoomMtime ?? null,
-      co: chosenOption(),
-      cf: chosenFlatName(),
-      cp: customPrint(),
-    }),
-    ({ hasRoles, hasEdits, co, cf, cp }) => {
-      if (!hasRoles || !hasEdits) {
-        healthReqSeq += 1;
-        setEditedDeckHealth(null);
-        return undefined;
-      }
-      if (typeof window === 'undefined') return undefined;
-      const seq = ++healthReqSeq;
-      const timer = setTimeout(() => {
-        void evaluateRoleDeckHealth({
-          chosenOption: co,
-          chosenFlatName: cf,
-          customPrint: cp,
-        })
-          .then((res) => {
-            if (seq === healthReqSeq) {
-              setEditedDeckHealth(res);
-            }
-          })
-          .catch(() => {
-            // Keep prior health snapshot if daemon recompute fails transiently.
-          });
-      }, 150);
-      return () => clearTimeout(timer);
-    },
-  );
-
-  const liveDeckHealth = createMemo<RoleDeckHealthPayload | null>(() =>
-    hasRoleEdits() ? (editedDeckHealth() ?? data().initialDeckHealth) : data().initialDeckHealth,
-  );
-
-  const liveDistributions = createMemo<LiveDimensionDistributions>(
-    () => liveDeckHealth()?.distributions ?? EMPTY_DISTRIBUTIONS,
-  );
-
-  return {
-    roles,
-    roleById,
-    writersRoomMap,
-    priorClinicMap,
-    setGradient,
-    workingBaselineAudit,
-    chosenOption,
-    setChosenOption,
-    chosenFlatName,
-    setChosenFlatName,
-    customPrint,
-    setCustomPrint,
-    applyStoredSelections,
-    selectOption,
-    applyEvaluatedOption,
-    cardOptionsEntry,
-    activeOption,
-    activeText,
-    activeDimensionValue,
-    activeSecondaryDimensionValue,
-    activeDimensionTags,
-    isCardEdited,
-    activePriors,
-    activePriorBands,
-    liveDeckHealth,
-    liveDistributions,
-  };
 }
 
 export function compareRolesBySortKey(

@@ -20,7 +20,7 @@
     type HumanRoleRatingEntry,
     type HumanRoleRatingsStore,
   } from '~/lib/domain/humanRoleRater';
-  import { EmptyState, LinkButton, PageHeader, PageShell, Plate } from '~/ui/svelte';
+  import { EmptyState, LinkButton, PageHeader, PageShell, Plate } from '~/ui';
   import RoleRaterRosterBar from './roles/RoleRaterRosterBar.svelte';
   import RoleRaterStagePlate from './roles/RoleRaterStagePlate.svelte';
   import styles from './RoleRatePage.module.css';

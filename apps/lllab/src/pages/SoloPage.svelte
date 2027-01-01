@@ -44,7 +44,7 @@
     PlateBody,
     SegmentedControl,
     Select,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import { isEditableTarget } from './rules/rulesLandscapeHelpers';
   import SoloAllModesParetoPlate from './solo/SoloAllModesParetoPlate.svelte';
   import SoloConfigDetailPlate from './solo/SoloConfigDetailPlate.svelte';
@@ -106,7 +106,7 @@
   let lastTunerDataset: string | null = null;
   $effect(() => {
     const ready = Boolean(data?.ready);
-    const dataset = data?.dataset ?? '';
+    const dataset = data?.dataset ?? null;
     const updatedAt = data?.updatedAt ?? '';
     const cell = searchParams.cell;
     const configId = selectedConfig?.configId ?? searchParams.config;
@@ -114,7 +114,14 @@
     const base = searchParams.base;
     const retry = tunerRetryTick;
 
-    if (!ready || typeof window === 'undefined' || updatedAt === '__never__' || retry < 0) return;
+    if (
+      !ready ||
+      !dataset ||
+      typeof window === 'undefined' ||
+      updatedAt === '__never__' ||
+      retry < 0
+    )
+      return;
     if (lastTunerDataset !== null && lastTunerDataset !== dataset) {
       untrack(() => {
         tuner = null;

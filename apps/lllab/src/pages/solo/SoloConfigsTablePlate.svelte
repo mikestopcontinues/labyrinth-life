@@ -18,7 +18,7 @@
     formatSoloSignedPct1,
   } from '~/lib/domain/soloCharts';
   import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
-  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
   import styles from '../SoloPage.module.css';
 
   interface Props {
@@ -347,7 +347,7 @@
                         ? `Open this exact ${r.variantLabel} solo preset in Playtest`
                         : `This evaluated cell is not a compiled Playtest preset; opens the closest ${r.variantLabel} preset for this mode`
                     }
-                    aria-label={`Play ${humanSoloArchetype(r.cfg.archetype)} (${r.variantLabel}${r.playTarget.exactMatch ? '' : ' preset'}) in Playtest`}
+                    aria-label={`${r.playTarget.exactMatch ? `Play ${r.variantLabel}` : `Play ${r.variantLabel} preset`}: ${humanSoloArchetype(r.cfg.archetype)} in Playtest`}
                     onclick={(ev) => ev.stopPropagation()}
                   >
                     <span>

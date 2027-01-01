@@ -14,7 +14,7 @@
     SoloTunerOption,
     SoloTunerResponse,
   } from '~/lib/domain/soloTunerSchemas';
-  import { Badge, Button, Plate, SegmentedControl } from '~/ui/svelte';
+  import { Badge, Button, Plate, SegmentedControl } from '~/ui';
   import SoloClauseEditor from './SoloClauseEditor.svelte';
   import type { SoloTunerMetric } from './soloTunerTypes';
 

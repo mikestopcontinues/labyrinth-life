@@ -32,7 +32,7 @@
     PlateHeader,
     PowerSwatch,
     TableScroll,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from '../SoloPage.module.css';
 
   interface Props {

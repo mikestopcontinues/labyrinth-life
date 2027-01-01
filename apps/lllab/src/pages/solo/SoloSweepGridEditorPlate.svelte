@@ -6,7 +6,7 @@
     SoloWave6ModeMeta,
     SoloWave6SpaceMeta,
   } from '~/lib/domain/soloTunerSchemas';
-  import { Badge, Button, Plate } from '~/ui/svelte';
+  import { Badge, Button, Plate } from '~/ui';
   import styles from '../ProgressPage.module.css';
 
   const SCREEN_BUDGET_PRESETS = [6, 12, 18, 24] as const;
@@ -54,7 +54,7 @@
         <Badge tone={isEnabled ? 'accent' : 'caution'}>
           {isEnabled ? `${activeCells.toLocaleString()} cells` : 'Paused'}
         </Badge>
-        <span class="mono" style="font-size: 11px; color: var(--ink-subtle);">
+        <span class="mono" style="font-size: 11px; color: var(--ink-muted);">
           / {mode.totalCoherentCells.toLocaleString()} max
         </span>
       </div>
@@ -129,6 +129,7 @@
         step={0.05}
         {disabled}
         class={styles.slider}
+        aria-label="Frontier vs. uniform coverage share"
         value={draft.sampler.frontierAlpha}
         oninput={(e) => {
           const val = Number(e.currentTarget.value);

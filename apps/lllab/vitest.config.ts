@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import solid from '@solidjs/vite-plugin';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
@@ -18,8 +18,8 @@ export default defineConfig({
       cleanOnRerun: true,
       reporter: ['text-summary', process.env.GITHUB_ACTIONS ? 'lcov' : 'html'],
       reportsDirectory: '.test/unit',
-      include: ['src/lib/domain/**/*.ts', 'src/lib/client/**/*.ts', 'src/ui/**/*.ts'],
-      exclude: ['**/*.{config,test,spec,mock}.*', '**/*.d.ts'],
+      include: ['src/lib/domain/**/*.ts', 'src/lib/client/**/*.{ts,svelte.ts}', 'src/ui/**/*.ts'],
+      exclude: ['**/*.{config,test,spec,mock}.*', '**/*.d.ts', 'src/test/**'],
       thresholds: {
         statements: 85,
         branches: 78,
@@ -37,15 +37,19 @@ export default defineConfig({
         },
       },
       {
-        plugins: [solid()],
+        plugins: [svelte()],
         resolve: {
-          alias: sharedAlias,
-          conditions: ['browser', 'development'],
+          alias: {
+            ...sharedAlias,
+            '$app/navigation': path.resolve(appDir, 'src/test/mocks/appNavigation.ts'),
+            '$app/state': path.resolve(appDir, 'src/test/mocks/appState.ts'),
+          },
+          conditions: ['browser'],
         },
         test: {
           name: 'client',
-          environment: 'jsdom',
-          include: ['src/lib/client/**/*.test.ts', 'src/**/*.test.tsx'],
+          environment: 'happy-dom',
+          include: ['src/lib/client/**/*.test.ts', 'src/**/*.svelte.test.ts'],
         },
       },
     ],

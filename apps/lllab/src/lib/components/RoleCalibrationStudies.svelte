@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RoleStudies } from '~/lib/domain/apiSchemas';
-  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
   import styles from './RoleCalibrationStudies.module.css';
 
   interface Props {

@@ -10,7 +10,7 @@
     buildSoloConvergenceChartOption,
     buildSoloParetoChartOption,
   } from '~/lib/domain/soloCharts';
-  import { Badge, Cluster, Plate, PlateBody, PlateHeader } from '~/ui/svelte';
+  import { Badge, Cluster, Plate, PlateBody, PlateHeader } from '~/ui';
   import styles from '../SoloPage.module.css';
 
   interface Props {

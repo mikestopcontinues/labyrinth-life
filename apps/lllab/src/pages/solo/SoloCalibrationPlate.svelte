@@ -6,15 +6,7 @@
     type SoloCqrV2CalibrationSummary,
   } from '~/lib/domain/solo';
   import { formatSoloPct, formatSoloPct1, formatSoloSigned2 } from '~/lib/domain/soloCharts';
-  import {
-    Badge,
-    Cluster,
-    DataTable,
-    Plate,
-    PlateBody,
-    PlateHeader,
-    TableScroll,
-  } from '~/ui/svelte';
+  import { Badge, Cluster, DataTable, Plate, PlateBody, PlateHeader, TableScroll } from '~/ui';
   import styles from '../SoloPage.module.css';
 
   interface Props {

@@ -3,7 +3,7 @@
   import Check from '@lucide/svelte/icons/check';
   import Copy from '@lucide/svelte/icons/copy';
   import X from '@lucide/svelte/icons/x';
-  import { Button, buttonClassName } from '~/ui/svelte';
+  import { Button, buttonClassName } from '~/ui';
   import styles from './JsonExportDialog.module.css';
 
   interface Props {

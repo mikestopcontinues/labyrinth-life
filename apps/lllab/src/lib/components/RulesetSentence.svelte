@@ -12,7 +12,7 @@
     isDecoupledTargetRecord,
     type TargetOverrideMap,
   } from '~/lib/domain/targetOverrides';
-  import { Badge, Button, Plate } from '~/ui/svelte';
+  import { Badge, Button, Plate } from '~/ui';
   import RulesetClauseEditor from './RulesetClauseEditor.svelte';
   import RulesetTargetChipEditor from './RulesetTargetChipEditor.svelte';
   import styles from './RulesetSentence.module.css';

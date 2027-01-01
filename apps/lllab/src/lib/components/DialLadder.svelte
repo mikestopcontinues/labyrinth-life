@@ -9,7 +9,7 @@
     type DialLadderRow,
   } from '~/lib/domain/landscape';
   import { formatCompactAxisValue, RULE_CATEGORIES } from '~/lib/domain/ruleset';
-  import { LowConfMark } from '~/ui/svelte';
+  import { LowConfMark } from '~/ui';
   import styles from './DialLadder.module.css';
 
   interface Props {

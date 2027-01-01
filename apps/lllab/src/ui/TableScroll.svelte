@@ -4,10 +4,18 @@
 
   interface Props {
     readonly class?: string;
+    readonly 'aria-label'?: string;
     readonly children?: Snippet;
   }
 
-  let { class: className, children }: Props = $props();
+  let {
+    class: className,
+    'aria-label': ariaLabel = 'Scrollable table',
+    children,
+  }: Props = $props();
 </script>
 
-<div class={[styles.scroll, className]}>{@render children?.()}</div>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -- WCAG 2.1.1: scrollable table wrapper must be keyboard-focusable (required by axe scrollable-region-focusable). -->
+<div class={[styles.scroll, className]} role="region" aria-label={ariaLabel} tabindex={0}>
+  {@render children?.()}
+</div>

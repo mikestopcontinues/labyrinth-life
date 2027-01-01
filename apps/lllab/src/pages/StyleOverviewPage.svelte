@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getPowerThemeMeta } from '@lablife/contract';
   import {
     CANONICAL_POWER_META,
     CardSvg,
@@ -22,7 +23,7 @@
     PageShell,
     Plate,
     PlateHeader,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import { useIconCandidateStore } from './roles/useIconCandidateStore.svelte';
   import styles from './StyleOverviewPage.module.css';
 
@@ -54,6 +55,13 @@
     });
   });
 
+  function powerLinkLabel(power: string): string {
+    const meta = getPowerThemeMeta(power);
+    const title = meta?.displayName ?? CANONICAL_POWER_META[power]?.displayName ?? power;
+    const blurb = (meta?.blurb ?? '').toLowerCase();
+    return blurb ? `${title} ${blurb} — configure icon` : `${title} — configure icon`;
+  }
+
   function iconHref(power: string): string {
     const qs = new URLSearchParams({ power });
     return `/style/icons?${qs.toString()}`;
@@ -84,12 +92,12 @@
       <PlateHeader title="Power Icons" />
       <div class={styles.powerGrid}>
         {#each HUE_PAIRED_ORDER as power (power)}
-          <a
-            href={iconHref(power)}
-            class={styles.powerCell}
-            aria-label={`Configure ${CANONICAL_POWER_META[power]?.displayName ?? power} icon`}
-          >
-            <CornerPentagon {power} iconPath={store.iconOverrides[power]} />
+          <a href={iconHref(power)} class={styles.powerCell}>
+            <CornerPentagon
+              {power}
+              iconPath={store.iconOverrides[power]}
+              ariaLabel={powerLinkLabel(power)}
+            />
           </a>
         {/each}
       </div>

@@ -10,7 +10,7 @@
     type EditableAxisKey,
   } from '~/lib/domain/ruleset';
   import type { DatasetEpoch, JointRecord } from '~/lib/domain/schemas';
-  import { LowConfMark, PowerSwatch } from '~/ui/svelte';
+  import { LowConfMark, PowerSwatch } from '~/ui';
   import styles from './RulesetSentence.module.css';
 
   interface Props {

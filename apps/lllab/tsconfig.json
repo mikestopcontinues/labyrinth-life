@@ -1,13 +1,14 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "$app/tsconfig",
   "compilerOptions": {
     "lib": ["es2023", "dom", "dom.iterable"],
-    "types": ["node", "vite-plus/client"],
-    "jsx": "preserve",
-    "jsxImportSource": "@solidjs/web",
+    "types": ["$app/types", "node", "vite-plus/client", "svelte"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
     "paths": {
       "~/*": ["./src/*"]
     }
   },
-  "include": ["src", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
+  "include": ["src"]
 }

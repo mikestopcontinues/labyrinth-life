@@ -16,15 +16,7 @@
   } from '~/lib/domain/soloCharts';
   import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
   import type { SoloTunerEval } from '~/lib/domain/soloTunerSchemas';
-  import {
-    Badge,
-    Cluster,
-    MetricGrid,
-    MetricTile,
-    Plate,
-    PlateBody,
-    PlateHeader,
-  } from '~/ui/svelte';
+  import { Badge, Cluster, MetricGrid, MetricTile, Plate, PlateBody, PlateHeader } from '~/ui';
   import styles from '../SoloPage.module.css';
 
   interface Props {

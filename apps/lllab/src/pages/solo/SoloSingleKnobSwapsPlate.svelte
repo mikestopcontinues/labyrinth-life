@@ -3,15 +3,7 @@
   import { formatSoloSigned2, formatSoloSignedPct1 } from '~/lib/domain/soloCharts';
   import { formatSoloSwapValue, humanSoloSwapAxis } from '~/lib/domain/soloPareto';
   import type { SoloTunerAxis, SoloTunerOption } from '~/lib/domain/soloTunerSchemas';
-  import {
-    Badge,
-    Button,
-    DataTable,
-    Plate,
-    PlateBody,
-    PlateHeader,
-    TableScroll,
-  } from '~/ui/svelte';
+  import { Badge, Button, DataTable, Plate, PlateBody, PlateHeader, TableScroll } from '~/ui';
   import styles from './SoloSingleKnobSwapsPlate.module.css';
   import type { SoloTunerMetric } from './soloTunerTypes';
 

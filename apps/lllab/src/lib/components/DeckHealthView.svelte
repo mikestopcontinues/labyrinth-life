@@ -18,7 +18,7 @@
     type RoleDimensionKey,
   } from '~/lib/domain/roleHealth';
   import { POWER_HUES } from '~/lib/domain/ruleset';
-  import { Badge, DataTable, Plate, PlateHeader, PowerSwatch, TableScroll } from '~/ui/svelte';
+  import { Badge, DataTable, Plate, PlateHeader, PowerSwatch, TableScroll } from '~/ui';
   import styles from './DeckHealthView.module.css';
 
   interface Props {

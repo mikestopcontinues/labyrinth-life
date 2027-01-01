@@ -59,13 +59,13 @@ describe('LLLab Design System integrity', () => {
   });
 
   it('bans legacy global ad-hoc UI classes outside src/ui/', () => {
-    const tsxFiles = walkFiles(srcDir, '.tsx', uiDir);
+    const svelteFiles = walkFiles(srcDir, '.svelte', uiDir);
     const violations: { file: string; classes: string[] }[] = [];
 
-    for (const file of tsxFiles) {
+    for (const file of svelteFiles) {
       const content = readFileSync(file, 'utf8');
       const found = new Set<string>();
-      for (const match of content.matchAll(/class(?:Name)?=(?:\{[^}]+\}|"[^"]+")/g)) {
+      for (const match of content.matchAll(/class=(?:\{[^}]+\}|"[^"]+")/g)) {
         for (const hit of match[0].matchAll(new RegExp(BANNED_LEGACY_CLASSES, 'g'))) {
           found.add(hit[0]);
         }
@@ -79,10 +79,10 @@ describe('LLLab Design System integrity', () => {
   });
 
   it('requires pages and feature components to use <Select> and <DataTable> from ~/ui', () => {
-    const tsxFiles = walkFiles(srcDir, '.tsx', uiDir);
+    const svelteFiles = walkFiles(srcDir, '.svelte', uiDir);
     const violations: { file: string; tag: string }[] = [];
 
-    for (const file of tsxFiles) {
+    for (const file of svelteFiles) {
       const content = readFileSync(file, 'utf8');
       if (/<select\b/.test(content)) {
         violations.push({ file: path.relative(repoRoot, file), tag: '<select>' });

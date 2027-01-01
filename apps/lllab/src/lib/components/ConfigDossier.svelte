@@ -24,7 +24,7 @@
     type TargetOverrideMap,
     type TargetOverrideSummary,
   } from '~/lib/domain/targetOverrides';
-  import { Badge, Button, LinkButton, LowConfMark, Plate, PowerSwatch } from '~/ui/svelte';
+  import { Badge, Button, LinkButton, LowConfMark, Plate, PowerSwatch } from '~/ui';
   import styles from './ConfigDossier.module.css';
   import ConfigDossierMetricsColumn from './ConfigDossierMetricsColumn.svelte';
   import { dossierDeltaClass } from './dossierHelpers';

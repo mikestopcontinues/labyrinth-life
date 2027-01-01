@@ -5,7 +5,7 @@
   import { roleStudioQuerySpec, useQuery } from '~/lib/client/queries.svelte';
   import JsonExportDialog from '~/lib/components/JsonExportDialog.svelte';
   import MetricGuideSheet from '~/lib/components/MetricGuideSheet.svelte';
-  import { Badge, Button, EmptyState, LinkButton } from '~/ui/svelte';
+  import { Badge, Button, EmptyState, LinkButton } from '~/ui';
   import RoleCardPlate from './roles/RoleCardPlate.svelte';
   import RoleControlsBar from './roles/RoleControlsBar.svelte';
   import RoleTablePlate from './roles/RoleTablePlate.svelte';

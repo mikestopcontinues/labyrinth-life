@@ -23,7 +23,7 @@
     PlateBody,
     PlateHeader,
     Select,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import { createRulesLandscapeState } from './rules/rulesLandscape.svelte';
   import {
     DELTA_OPTIONS,
@@ -68,15 +68,17 @@
           <span>Multi Progress</span>
           <ArrowRight size={12} strokeWidth={1.8} aria-hidden="true" />
         </LinkButton>
-        <a
-          class={buttonClassName('primary')}
-          href={buildPlaytestHref(s.selectedRecord.axes, s.effectiveSelected?.activeTargets)}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open this ruleset in the interactive Playtest browser app"
-        >
-          Play in Playtest
-        </a>
+        {#if s.selectedRecord}
+          <a
+            class={buttonClassName('primary')}
+            href={buildPlaytestHref(s.selectedRecord.axes, s.effectiveSelected?.activeTargets)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open this ruleset in the interactive Playtest browser app"
+          >
+            Play in Playtest
+          </a>
+        {/if}
       {/snippet}
     </PageHeader>
 
@@ -94,7 +96,7 @@
     <FilterBar aria-label="Ruleset filters">
       {#snippet meta()}
         {s.eligibleRecords.length.toLocaleString()} shown ·{' '}
-        {(s.data.records.length - s.eligibleRecords.length).toLocaleString()} filtered out
+        {((s.data?.records.length ?? 0) - s.eligibleRecords.length).toLocaleString()} filtered out
       {/snippet}
 
       <Button

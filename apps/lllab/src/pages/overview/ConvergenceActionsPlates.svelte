@@ -13,7 +13,7 @@
     type GapAttributionItem,
     type OpportunityLever,
   } from '~/lib/domain/releaseConvergence';
-  import { Badge, Grid, Plate, PlateBody, PlateHeader, type BadgeTone } from '~/ui/svelte';
+  import { Badge, Grid, Plate, PlateBody, PlateHeader, type BadgeTone } from '~/ui';
   import styles from './ConvergenceActionsPlates.module.css';
 
   interface Props {

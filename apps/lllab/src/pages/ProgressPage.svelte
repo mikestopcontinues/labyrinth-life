@@ -36,7 +36,7 @@
     Plate,
     PlateBody,
     PlateHeader,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import { buildConvergenceChartOption, readAxisValues } from './progress/progressCharts';
   import SweepGridEditorPlate from './progress/SweepGridEditorPlate.svelte';
   import styles from './ProgressPage.module.css';

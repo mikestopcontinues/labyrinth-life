@@ -11,7 +11,7 @@
   import { manifestQuerySpec, useQuery } from '~/lib/client/queries.svelte';
   import MetricGuideSheet from '~/lib/components/MetricGuideSheet.svelte';
   import Sidebar from '~/lib/components/Sidebar.svelte';
-  import { Button, EmptyState, Plate } from '~/ui/svelte';
+  import { Button, EmptyState, Plate } from '~/ui';
 
   const SIDEBAR_KEY = 'lllab-sidebar-collapsed-v1';
   const LAST_ROUTE_KEY = 'lllab-last-route-v1';

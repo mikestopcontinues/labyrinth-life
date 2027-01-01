@@ -25,7 +25,7 @@
     PlateBody,
     PlateHeader,
     TableScroll,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from './RoleRatePage.module.css';
 
   function formatShortTime(iso: string): string {

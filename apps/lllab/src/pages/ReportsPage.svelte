@@ -7,7 +7,6 @@
   import Eye from '@lucide/svelte/icons/eye';
   import FileText from '@lucide/svelte/icons/file-text';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
-  import type { Component } from 'svelte';
   import {
     dynamicPageQuerySpec,
     manifestQuerySpec,
@@ -30,18 +29,13 @@
     PageShell,
     Plate,
     Select,
-  } from '~/ui/svelte';
+  } from '~/ui';
+  import AblationsPage from './AblationsPage.svelte';
   import styles from './ReportsPage.module.css';
 
   const AUDIENCE_CALIBRATION_SLUG = 'audience-calibration';
   const SOLO_RULES_SLUG = 'solo-rules';
   const ABLATIONS_SLUG = 'ablations';
-
-  // AblationsPage.svelte is migrated in parallel (Wave 2B-2A); glob resolves cleanly
-  // both standalone and once Wave 2C merges both branches.
-  const ablationsModules = import.meta.glob<{
-    default: Component<{ readonly embedded?: boolean }>;
-  }>('./AblationsPage.svelte');
 
   interface Props {
     readonly slug?: string;
@@ -87,27 +81,6 @@
   const soloReportQuery = useQuery(() => (isSoloRules ? soloRulesReportQuerySpec() : null));
   const dynamicQuery = useQuery(() => (dynamicSlug ? dynamicPageQuerySpec(dynamicSlug) : null));
 
-  let AblationsComponent = $state.raw<Component<{ readonly embedded?: boolean }> | null>(null);
-  let ablationsLoadFailed = $state(false);
-  let ablationsRequested = false;
-
-  $effect(() => {
-    if (!isAblationsArchive || ablationsRequested) return;
-    const loader = ablationsModules['./AblationsPage.svelte'];
-    if (!loader) {
-      ablationsLoadFailed = true;
-      return;
-    }
-    ablationsRequested = true;
-    void loader()
-      .then((mod) => {
-        AblationsComponent = mod.default;
-      })
-      .catch(() => {
-        ablationsLoadFailed = true;
-      });
-  });
-
   function handleSelectReport(nextSlug: string): void {
     if (!nextSlug) return;
     void goto(`/reports/${encodeURIComponent(nextSlug)}`);
@@ -137,17 +110,7 @@
   </PageHeader>
 
   {#if isAblationsArchive}
-    {#if AblationsComponent}
-      <AblationsComponent embedded />
-    {:else if ablationsLoadFailed}
-      <EmptyState
-        eyebrow="Ablations Archive"
-        title="Ablations view unavailable in this build"
-        description="The Svelte 5 AblationsPage module will be wired in during the Wave 2C merge."
-      />
-    {:else}
-      <EmptyState title="Loading ablations archive…" />
-    {/if}
+    <AblationsPage embedded />
   {:else if allReports.length === 0 && !requestedSlug}
     <Plate class={styles.emptyHero}>
       <div class={styles.emptyTop}>
@@ -212,7 +175,7 @@
             {/if}
           </div>
           <div class={styles.sourcesChips}>
-            {#each (manifestQuery.data?.datasets ?? []).slice(0, 6) as d (d.key)}
+            {#each (manifestQuery.data?.datasets ?? []).slice(0, 6) as d (d.id)}
               <span class={styles.sourceChip}>
                 <FileText size={11} strokeWidth={1.8} aria-hidden="true" />
                 <span>{d.title}</span>

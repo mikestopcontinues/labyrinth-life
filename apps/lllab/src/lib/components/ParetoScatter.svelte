@@ -13,7 +13,7 @@
   import { formatRulesetLines } from '~/lib/domain/ruleset';
   import type { JointRecord } from '~/lib/domain/schemas';
   import { formatTargetVector, hasActiveTargetAtBound } from '~/lib/domain/targetOverrides';
-  import { LowConfMark } from '~/ui/svelte';
+  import { LowConfMark } from '~/ui';
   import EChart from './EChart.svelte';
   import styles from './ParetoScatter.module.css';
 

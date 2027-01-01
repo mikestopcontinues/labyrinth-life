@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { SoloRulesModeSpec } from '~/lib/domain/solo';
   import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
-  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { Badge, DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
   import styles from './SoloVariationsPlates.module.css';
 
   interface Props {

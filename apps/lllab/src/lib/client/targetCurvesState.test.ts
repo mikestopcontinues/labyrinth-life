@@ -1,4 +1,3 @@
-import { createMemo, createRoot, createSignal, flush } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import type { JointConfigDetail, TargetCurvePoint, TargetOpt } from '~/lib/domain/schemas';
 import {
@@ -56,130 +55,72 @@ describe('targetCurvesState', () => {
     const detailB = makeDetail('cfg-b', 22, true);
     const detailDEmpty = makeDetail('cfg-d', 20, false);
 
-    const { displayDetail, pending, targetOpt, setState, dispose } = createRoot((d) => {
-      const [state, setS] = createSignal<{
-        recordKey: string;
-        detail: JointConfigDetail | null;
-        detailPending: boolean;
-        bayesTargetOpt: TargetOpt | null;
-      }>({
-        recordKey: 'cfg-a',
-        detail: detailA,
-        detailPending: false,
-        bayesTargetOpt: detailA.targetOpt ?? null,
-      });
+    let prev: JointConfigDetail | null = null;
+    const step = (
+      recordKey: string,
+      detail: JointConfigDetail | null,
+      detailPending: boolean,
+      bayesTargetOpt: TargetOpt | null,
+    ) => {
+      const dd = resolveTargetCurvesDisplayDetail(detail, prev, recordKey, detailPending);
+      prev = dd;
+      return {
+        dd,
+        pending: isTargetCurvesPending(dd, recordKey, detailPending),
+        tOpt: resolveTargetCurvesDisplayTargetOpt(dd, recordKey, bayesTargetOpt),
+      };
+    };
 
-      const dd = createMemo<JointConfigDetail | null>((prev) =>
-        resolveTargetCurvesDisplayDetail(
-          state().detail,
-          prev,
-          state().recordKey,
-          state().detailPending,
-        ),
-      );
-      const isPend = createMemo(() =>
-        isTargetCurvesPending(dd(), state().recordKey, state().detailPending),
-      );
-      const tOpt = createMemo(() =>
-        resolveTargetCurvesDisplayTargetOpt(dd(), state().recordKey, state().bayesTargetOpt),
-      );
+    const s1 = step('cfg-a', detailA, false, detailA.targetOpt ?? null);
+    expect(s1.dd?.key).toBe('cfg-a');
+    expect(s1.dd?.targetCurves?.length).toBe(2);
+    expect(s1.pending).toBe(false);
+    expect(s1.tOpt?.optimal).toEqual([18, 18, 18, 18, 18]);
 
-      return { displayDetail: dd, pending: isPend, targetOpt: tOpt, setState: setS, dispose: d };
-    });
+    const s2 = step('cfg-b', null, true, makeTargetOpt([22, 22, 22, 22, 22]));
+    expect(s2.dd?.key).toBe('cfg-a');
+    expect(s2.pending).toBe(true);
+    expect(s2.tOpt?.optimal).toEqual([18, 18, 18, 18, 18]);
 
-    try {
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-a');
-      expect(displayDetail()?.targetCurves?.length).toBe(2);
-      expect(pending()).toBe(false);
-      expect(targetOpt()?.optimal).toEqual([18, 18, 18, 18, 18]);
+    const s3 = step('cfg-b', detailB, false, detailB.targetOpt ?? null);
+    expect(s3.dd?.key).toBe('cfg-b');
+    expect(s3.dd?.targetCurves?.[0]?.target).toBe(22);
+    expect(s3.pending).toBe(false);
+    expect(s3.tOpt?.optimal).toEqual([22, 22, 22, 22, 22]);
 
-      // Switch to cfg-b while fetch is pending: keep cfg-a mounted transiently, mark pending=true,
-      // and keep displayed targetOpt aligned with cfg-a instead of mixing cfg-b targetOpt onto cfg-a curves.
-      setState({
-        recordKey: 'cfg-b',
-        detail: null,
-        detailPending: true,
-        bayesTargetOpt: makeTargetOpt([22, 22, 22, 22, 22]),
-      });
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-a');
-      expect(pending()).toBe(true);
-      expect(targetOpt()?.optimal).toEqual([18, 18, 18, 18, 18]);
+    const s4 = step('cfg-c', null, true, null);
+    expect(s4.dd?.key).toBe('cfg-b');
+    expect(s4.pending).toBe(true);
 
-      // cfg-b settles loaded -> switches cleanly to cfg-b and unlocks interactions
-      setState({
-        recordKey: 'cfg-b',
-        detail: detailB,
-        detailPending: false,
-        bayesTargetOpt: detailB.targetOpt ?? null,
-      });
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-b');
-      expect(displayDetail()?.targetCurves?.[0]?.target).toBe(22);
-      expect(pending()).toBe(false);
-      expect(targetOpt()?.optimal).toEqual([22, 22, 22, 22, 22]);
+    const s5 = step('cfg-c', null, false, null);
+    expect(s5.dd).toBeNull();
+    expect(s5.pending).toBe(false);
+    expect(s5.tOpt).toBeNull();
 
-      // Switch to cfg-c, fetch starts pending -> retains cfg-b momentarily
-      setState({
-        recordKey: 'cfg-c',
-        detail: null,
-        detailPending: true,
-        bayesTargetOpt: null,
-      });
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-b');
-      expect(pending()).toBe(true);
+    const s6 = step('cfg-d', detailDEmpty, false, makeTargetOpt([20, 20, 20, 20, 20]));
+    expect(s6.dd?.key).toBe('cfg-d');
+    expect(s6.dd?.targetCurves).toEqual([]);
+    expect(s6.pending).toBe(false);
+    expect(s6.tOpt?.optimal).toEqual([20, 20, 20, 20, 20]);
 
-      // cfg-c fetch settles missing or failed (pending=false, detail=null) -> clears stale cfg-b immediately!
-      setState({
-        recordKey: 'cfg-c',
-        detail: null,
-        detailPending: false,
-        bayesTargetOpt: null,
-      });
-      flush();
-      expect(displayDetail()).toBeNull();
-      expect(pending()).toBe(false);
-      expect(targetOpt()).toBeNull();
-
-      // Switch to cfg-d whose detail exists but has empty targetCurves -> adopts cfg-d (0 curves), no latching
-      setState({
-        recordKey: 'cfg-d',
-        detail: detailDEmpty,
-        detailPending: false,
-        bayesTargetOpt: makeTargetOpt([20, 20, 20, 20, 20]),
-      });
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-d');
-      expect(displayDetail()?.targetCurves).toEqual([]);
-      expect(pending()).toBe(false);
-      expect(targetOpt()?.optimal).toEqual([20, 20, 20, 20, 20]);
-
-      // Fallback to record bayes targetOpt when detail matches recordKey but detail.targetOpt is omitted
-      setState({
-        recordKey: 'cfg-e',
-        detail: {
-          key: 'cfg-e',
-          cells: [],
-          cohorts: [],
-          poll: [],
-          frictions: [],
-          targetCurves: makeCurves(19),
-        },
-        detailPending: false,
-        bayesTargetOpt: makeTargetOpt([19, 19, 19, 19, 19]),
-      });
-      flush();
-      expect(displayDetail()?.key).toBe('cfg-e');
-      expect(targetOpt()?.optimal).toEqual([19, 19, 19, 19, 19]);
-    } finally {
-      dispose();
-    }
+    const s7 = step(
+      'cfg-e',
+      {
+        key: 'cfg-e',
+        cells: [],
+        cohorts: [],
+        poll: [],
+        frictions: [],
+        targetCurves: makeCurves(19),
+      },
+      false,
+      makeTargetOpt([19, 19, 19, 19, 19]),
+    );
+    expect(s7.dd?.key).toBe('cfg-e');
+    expect(s7.tOpt?.optimal).toEqual([19, 19, 19, 19, 19]);
   });
 
   it('blocks steppers, chart clicks, and GPU submissions whenever curves are pending', () => {
-    // Loaded & ready -> allowed
     expect(isTargetCurvesActionAllowed({ isPending: false, hasHandler: true })).toBe(true);
     expect(
       isTargetCurvesActionAllowed({
@@ -189,8 +130,6 @@ describe('targetCurvesState', () => {
         atEdge: false,
       }),
     ).toBe(true);
-
-    // Pending transition (Config B axes with Config A curves) -> ALL actions strictly blocked
     expect(isTargetCurvesActionAllowed({ isPending: true, hasHandler: true })).toBe(false);
     expect(
       isTargetCurvesActionAllowed({
@@ -200,8 +139,6 @@ describe('targetCurvesState', () => {
         atEdge: false,
       }),
     ).toBe(false);
-
-    // Missing handler, busy GPU queue, or min/max stepper edge -> blocked even when loaded
     expect(isTargetCurvesActionAllowed({ isPending: false, hasHandler: false })).toBe(false);
     expect(isTargetCurvesActionAllowed({ isPending: false, hasHandler: true, isBusy: true })).toBe(
       false,

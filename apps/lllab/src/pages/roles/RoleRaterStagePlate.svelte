@@ -8,7 +8,7 @@
   import UserPlus from '@lucide/svelte/icons/user-plus';
   import { resolveDeckCorridors, type CanonicalTileLoops } from '~/lib/domain/deckTiles';
   import { RATING_SCALE_OPTIONS, type CalibrationPoolRole } from '~/lib/domain/humanRoleRater';
-  import { Button, LinkButton, Plate } from '~/ui/svelte';
+  import { Button, LinkButton, Plate } from '~/ui';
   import styles from '../RoleRatePage.module.css';
 
   interface Props {

@@ -2,7 +2,7 @@
   import type { EChartsCoreOption } from 'echarts/core';
   import { escapeHtml } from '~/lib/domain/html';
   import type { DynamicBlock as DynamicBlockModel } from '~/lib/domain/schemas';
-  import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
   import styles from './DynamicBlock.module.css';
   import EChart from './EChart.svelte';
 

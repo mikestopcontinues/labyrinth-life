@@ -1,18 +1,24 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import * as v from 'valibot';
 import { PriorityRequestsFileSchema } from '../src/lib/domain/schemas';
 import { SweepConfigSchema } from '../src/lib/domain/sweep';
+import { collectAxeViolations, type AxeViolationSummary } from './axeHelper';
 import { E2E_DATA_DIR, FIXTURE_KEYS, FIXTURE_SOLO_CONFIG_IDS } from './fixtureBuilder';
 import { trackPageInvariants } from './invariants';
+
+async function gotoHydrated(page: Page, url: string): Promise<void> {
+  await page.goto(url);
+  await page.waitForSelector('html[data-hydrated="true"]', { timeout: 15_000 });
+}
 
 test('Overview (/) summarizes active config across Rules, Sweep, Roles, and Icons', async ({
   page,
 }) => {
   const inv = trackPageInvariants(page);
 
-  await page.goto('/');
+  await gotoHydrated(page, '/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(page.locator('#overview-release-convergence')).toBeVisible();
   await expect(page.getByText('Expected 1–6P Box BGG').first()).toBeVisible();
@@ -52,7 +58,7 @@ test('Rules workbench (/rules) unifies scatter, trade-off table, rule bar, singl
       manifest.datasets.length,
   ).toBeGreaterThan(0);
 
-  await page.goto('/rules');
+  await gotoHydrated(page, '/rules');
   await expect(page.getByRole('heading', { level: 1, name: 'Multi Rules' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Inspect Best' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Viewing Best' })).toHaveCount(0);
@@ -262,7 +268,7 @@ test('Test on GPU (unmocked) writes canonical v13 priority-requests.json to disk
   const inv = trackPageInvariants(page);
   const prioPath = path.join(E2E_DATA_DIR, 'priority-requests.json');
 
-  await page.goto(`/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV13)}`);
+  await gotoHydrated(page, `/rules?key=${encodeURIComponent(FIXTURE_KEYS.unmeasuredV13)}`);
   await expect(
     page.getByRole('button', { name: /Board Topology: Playmat \(18 Loops\)/ }),
   ).toBeVisible({
@@ -309,7 +315,7 @@ test('Progress (/rules/progress) combines convergence chart with Sweep config, u
   const inv = trackPageInvariants(page);
   const sweepPath = path.join(E2E_DATA_DIR, 'sweep-config.json');
 
-  await page.goto('/rules/progress');
+  await gotoHydrated(page, '/rules/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Multi Progress' })).toBeVisible();
 
   // Convergence figure kept; legacy loop logs and Live Data Files removed
@@ -361,7 +367,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
 }) => {
   const inv = trackPageInvariants(page);
 
-  await page.goto('/');
+  await gotoHydrated(page, '/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
 
   const visitHop = async (href: string) => {
@@ -409,10 +415,10 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
     /\/play\?mode=solo&solo=usurpers-wake$/,
   );
   await expect(
-    page.locator('table tbody tr a[aria-label="Play Usurper\'s Wake (v7 preset) in Playtest"]'),
+    page.locator('table tbody tr a[aria-label="Play v7 preset: Usurper\'s Wake in Playtest"]'),
   ).toHaveAttribute('href', /\/play\?mode=solo&solo=usurpers-wake$/);
   await page.getByRole('button', { name: 'No Honor Among Thieves', exact: true }).click();
-  await expect(page.getByRole('link', { name: /Play (?:v7|Wave 1)/ })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /^Play (?:v7|Wave 1)(?: preset)?$/ })).toHaveCount(0);
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
   ).toHaveCount(0);
@@ -494,7 +500,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(
     page.getByRole('heading', { level: 2, name: /Card Legibility & Contrast/ }),
   ).toHaveCount(0);
-  await expect(page.locator('button[aria-label*="option #"][aria-pressed="true"]')).toHaveCount(1);
+  await expect(page.locator('button[aria-label*="option"][aria-pressed="true"]')).toHaveCount(1);
 
   // Top-level Reports dropdown includes Rules, built-in Audience Calibration, & Audience reports
   await visitHop('/reports');
@@ -515,7 +521,7 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await expect(page).toHaveURL(/\/reports\/audience-cqr-v2$/);
   await expect(page.getByText('Audience report body A.')).toBeVisible();
 
-  await page.goto('/reports/solo-rules');
+  await gotoHydrated(page, '/reports/solo-rules');
   const dupIds = await page.evaluate(() => {
     const seen = new Set<string>();
     const dups: string[] = [];
@@ -530,11 +536,11 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
   await visitHop('/');
 
   // Verify bare parent routes redirect cleanly instead of rendering empty <main>
-  await page.goto('/roles');
+  await gotoHydrated(page, '/roles');
   await expect(page).toHaveURL(/\/roles\/cards$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Role Cards' })).toBeVisible();
 
-  await page.goto('/style');
+  await gotoHydrated(page, '/style');
   await expect(page).toHaveURL(/\/style\/overview$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Style Overview' })).toBeVisible();
 
@@ -548,7 +554,7 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
 
   // 1. /rules/solo/progress hides All Tested Configs and renders live continuous sweep editor;
   //    /rules/solo?config= persists across reload.
-  await page.goto('/rules/solo/progress');
+  await gotoHydrated(page, '/rules/solo/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
   await expect(page.getByText('All Tested Configs')).toHaveCount(0);
   const shSwitch = page.getByRole('switch', {
@@ -561,7 +567,10 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
     impactBefore ?? '',
   );
 
-  await page.goto(`/rules/solo?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`);
+  await gotoHydrated(
+    page,
+    `/rules/solo?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`,
+  );
   await expect(page).toHaveURL(
     new RegExp(`/rules/solo\\?config=${encodeURIComponent(FIXTURE_SOLO_CONFIG_IDS.thieves)}`),
   );
@@ -574,7 +583,7 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
   await expect(page.getByRole('heading', { level: 2, name: /e2e-contender/i })).toBeVisible();
 
   // 2. /roles/cards (custom draft persists in localStorage across reload)
-  await page.goto('/roles/cards');
+  await gotoHydrated(page, '/roles/cards');
   await expect(page.getByRole('heading', { level: 1, name: 'Role Cards' })).toBeVisible();
   const firstTextarea = page.locator('textarea[id^="copy-"]').first();
   await expect(firstTextarea).toBeVisible({ timeout: 15_000 });
@@ -600,7 +609,7 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
       get: () => false,
     });
   });
-  await page.goto('/roles/rater');
+  await gotoHydrated(page, '/roles/rater');
   await expect(page.getByRole('heading', { level: 1, name: 'Role Rater' })).toBeVisible();
   const nameInput = page.locator('#human-rater-name');
   await expect(nameInput).toBeVisible({ timeout: 15_000 });
@@ -638,32 +647,32 @@ test('Reload persistence works across /rules/solo (?config=), /roles/cards (draf
   expect(persistedRatings.ratings[0]).toMatchObject({ raterName: 'E2E Rater', rating1To5: 4 });
 
   // 4. /style/icons (power + custom candidate selection persists across reload)
-  await page.goto('/style/icons');
+  await gotoHydrated(page, '/style/icons');
   await expect(page.getByRole('heading', { level: 1, name: 'Icon Config' })).toBeVisible();
   const logicCandidatesPromise = page.waitForResponse(
     (res) => res.url().includes('/api/icons/candidates/logic') && res.status() === 200,
   );
-  await page.getByRole('button', { name: 'logic', exact: true }).click();
+  await page.getByRole('button', { name: /^logic\b/i }).click();
   await expect(page).toHaveURL(/power=logic/);
   await logicCandidatesPromise;
 
-  const targetOption = page.locator('button[aria-label^="logic option #2,"]');
+  const targetOption = page.locator('button[aria-label^="#2 "][aria-label*="logic option"]');
   await expect(targetOption).toBeVisible({ timeout: 15_000 });
   await targetOption.click();
   await expect(page).toHaveURL(/set=CUSTOM/);
   await expect(
-    page.locator('button[aria-label^="logic option #2,"][aria-pressed="true"]'),
+    page.locator('button[aria-label^="#2 "][aria-label*="logic option"][aria-pressed="true"]'),
   ).toHaveCount(1);
 
   await page.reload();
   await expect(page).toHaveURL(/power=logic/);
   await expect(page).toHaveURL(/set=CUSTOM/);
-  await expect(page.getByRole('button', { name: 'logic', exact: true })).toHaveAttribute(
+  await expect(page.getByRole('button', { name: /^logic\b/i })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
   await expect(
-    page.locator('button[aria-label^="logic option #2,"][aria-pressed="true"]'),
+    page.locator('button[aria-label^="#2 "][aria-label*="logic option"][aria-pressed="true"]'),
   ).toHaveCount(1);
 
   inv.assertClean();
@@ -674,7 +683,7 @@ test('Ablations live inside Reports (/reports/ablations) and /rules/ablations al
 }) => {
   const inv = trackPageInvariants(page);
 
-  await page.goto('/');
+  await gotoHydrated(page, '/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   await expect(
     page.locator('aside[aria-label="Primary navigation"] a[href="/rules/ablations"]'),
@@ -720,9 +729,49 @@ test('Ablations live inside Reports (/reports/ablations) and /rules/ablations al
   await expect(page.locator('canvas').first()).toBeVisible({ timeout: 15_000 });
 
   // Direct /rules/ablations alias stays functional
-  await page.goto('/rules/ablations');
+  await gotoHydrated(page, '/rules/ablations');
   await expect(page.getByRole('heading', { level: 1, name: 'Ablations' })).toBeVisible();
   await expect(page.locator('#ablation-experiment-select')).toBeVisible();
+
+  inv.assertClean();
+});
+
+test('LLLab routes pass WCAG 2.1 AA axe-core checks', async ({ page }) => {
+  const inv = trackPageInvariants(page);
+
+  const routes = [
+    { path: '/', heading: 'Overview' },
+    { path: '/rules', heading: 'Multi Rules' },
+    { path: '/rules/progress', heading: 'Multi Progress' },
+    { path: '/rules/solo', heading: 'Solo Rules' },
+    { path: '/rules/solo/progress', heading: 'Solo Progress' },
+    { path: '/roles/cards', heading: 'Role Cards' },
+    { path: '/roles/health', heading: 'Deck Health' },
+    { path: '/roles/rater', heading: 'Role Rater' },
+    { path: '/roles/insights', heading: 'Rater Insights' },
+    { path: '/style/overview', heading: 'Style Overview' },
+    { path: '/style/icons', heading: 'Icon Config' },
+    { path: '/reports/ablations', heading: 'Ablations Archive' },
+  ] as const;
+
+  const failures: { path: string; violations: AxeViolationSummary[] }[] = [];
+  const checkRouteAt = async (index: number): Promise<void> => {
+    const route = routes[index];
+    if (!route) return;
+    await gotoHydrated(page, route.path);
+    await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible({
+      timeout: 15_000,
+    });
+    const violations = await collectAxeViolations(page);
+    if (violations.length > 0) failures.push({ path: route.path, violations });
+    await checkRouteAt(index + 1);
+  };
+  await checkRouteAt(0);
+
+  expect(
+    failures,
+    `Axe violations across LLLab routes:\n${JSON.stringify(failures, null, 2)}`,
+  ).toEqual([]);
 
   inv.assertClean();
 });

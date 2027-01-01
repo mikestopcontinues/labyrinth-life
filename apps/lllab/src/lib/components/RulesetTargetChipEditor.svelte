@@ -9,7 +9,7 @@
     targetsEqual,
     type TargetOverrideMap,
   } from '~/lib/domain/targetOverrides';
-  import { Badge, Button } from '~/ui/svelte';
+  import { Badge, Button } from '~/ui';
   import styles from './RulesetSentence.module.css';
 
   const PLAYERS = [2, 3, 4, 5] as const;

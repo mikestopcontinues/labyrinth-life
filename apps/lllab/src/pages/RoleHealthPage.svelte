@@ -15,7 +15,7 @@
     normalizeOntologySlug,
     type RoleDimensionKey,
   } from '~/lib/domain/roleHealth';
-  import { Disclosure, EmptyState, LinkButton, PageHeader, PageShell } from '~/ui/svelte';
+  import { Disclosure, EmptyState, LinkButton, PageHeader, PageShell } from '~/ui';
   import { useRoleStudioWorkingSet } from './roles/useRoleStudioWorkingSet.svelte';
 
   const roleQuery = useQuery(() => roleStudioQuerySpec());

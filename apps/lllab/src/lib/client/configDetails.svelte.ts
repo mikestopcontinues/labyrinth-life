@@ -215,13 +215,19 @@ export function useConfigDetails(
       });
   });
 
-  return Object.assign(lookupFn, {
+  const initialLastError: string | null = null;
+  const lookup: ConfigDetailsLookup = Object.assign(lookupFn, {
     isPending,
     isNotFound,
     errorFor,
-    get lastError() {
+    clearError,
+    lastError: initialLastError,
+  });
+  Object.defineProperty(lookup, 'lastError', {
+    get(): string | null {
       return lastError;
     },
-    clearError,
+    enumerable: true,
   });
+  return lookup;
 }

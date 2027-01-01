@@ -39,7 +39,7 @@
     PlateHeader,
     PowerSwatch,
     Stack,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import ConvergenceActionsPlates from './overview/ConvergenceActionsPlates.svelte';
   import OverviewSecondaryPlates from './overview/OverviewSecondaryPlates.svelte';
   import ReleaseConvergenceHeroPlate from './overview/ReleaseConvergenceHeroPlate.svelte';

@@ -12,7 +12,7 @@
     type SweepConfig,
     type TargetRange,
   } from '~/lib/domain/sweep';
-  import { Button, Plate, PowerSwatch } from '~/ui/svelte';
+  import { Button, Plate, PowerSwatch } from '~/ui';
   import styles from '../ProgressPage.module.css';
   import { readAxisValues } from './progressCharts';
 
@@ -281,6 +281,7 @@
         max={1}
         step={0.05}
         class={styles.slider}
+        aria-label="Frontier vs. uniform coverage share"
         value={draft.sampler.frontierAlpha}
         oninput={(e) => {
           const val = Number(e.currentTarget.value);
@@ -301,6 +302,7 @@
         max={0.9}
         step={0.02}
         class={styles.slider}
+        aria-label="Open Table vs. Play Mats share"
         disabled={!draft.axes.board.includes('open') || draft.axes.board.length <= 1}
         value={draft.sampler.openWeight}
         oninput={(e) => {

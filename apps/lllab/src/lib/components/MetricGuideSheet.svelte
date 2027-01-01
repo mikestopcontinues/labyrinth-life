@@ -2,7 +2,7 @@
   import { Dialog, DialogCloseButton, DialogTitle } from '@lablife/ui/svelte';
   import X from '@lucide/svelte/icons/x';
   import { METRIC_GUIDE, type MetricGuideItem } from '~/lib/domain/ruleset';
-  import { buttonClassName } from '~/ui/svelte';
+  import { buttonClassName } from '~/ui';
   import styles from './MetricGuideSheet.module.css';
 
   interface Props {

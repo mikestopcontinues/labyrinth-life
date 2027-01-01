@@ -6,7 +6,7 @@
   } from '~/lib/domain/solo';
   import { formatSoloSigned2 } from '~/lib/domain/soloCharts';
   import { formatSoloVariationSpec } from '~/lib/domain/soloFormat';
-  import { Badge, MetricGrid, MetricTile, Plate, PlateBody, PlateHeader } from '~/ui/svelte';
+  import { Badge, MetricGrid, MetricTile, Plate, PlateBody, PlateHeader } from '~/ui';
   import styles from './SoloSharedBoxPlate.module.css';
 
   interface Props {

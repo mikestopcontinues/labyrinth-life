@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { getPowerThemeMeta } from '@lablife/contract';
   import { CANONICAL_POWER_META, CornerPentagon, HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
   import Download from '@lucide/svelte/icons/download';
   import Eye from '@lucide/svelte/icons/eye';
@@ -19,15 +20,7 @@
     updateSearchParams,
   } from '~/lib/client/searchParams';
   import JsonExportDialog from '~/lib/components/JsonExportDialog.svelte';
-  import {
-    Button,
-    EmptyState,
-    LinkButton,
-    PageHeader,
-    PageShell,
-    Plate,
-    PlateHeader,
-  } from '~/ui/svelte';
+  import { Button, EmptyState, LinkButton, PageHeader, PageShell, Plate, PlateHeader } from '~/ui';
   import { useIconCandidateStore } from './roles/useIconCandidateStore.svelte';
   import styles from './IconsPage.module.css';
 
@@ -48,6 +41,13 @@
     getInitialized: () => initialized,
     getActivePower: () => activePower,
   });
+
+  function powerButtonLabel(power: string): string {
+    const meta = getPowerThemeMeta(power);
+    const title = meta?.displayName ?? CANONICAL_POWER_META[power]?.displayName ?? power;
+    const blurb = (meta?.blurb ?? '').toLowerCase();
+    return blurb ? `${title} ${blurb}` : title;
+  }
 
   function syncUrl(power: string, setId: string): void {
     if (typeof window === 'undefined') return;
@@ -241,13 +241,13 @@
             type="button"
             class={[styles.pentCell, activePower === power && styles.isActive]}
             aria-pressed={activePower === power}
-            aria-label={CANONICAL_POWER_META[power]?.displayName ?? power}
             onclick={() => selectPower(power)}
           >
             <CornerPentagon
               {power}
               iconPath={store.iconOverrides[power]}
               selected={activePower === power}
+              ariaLabel={powerButtonLabel(power)}
             />
           </button>
         {/each}
@@ -265,7 +265,7 @@
             type="button"
             class={[styles.candCard, activeSelectedId === cand.id && styles.isSel]}
             aria-pressed={activeSelectedId === cand.id}
-            aria-label={`${cand.power} option #${cand.rankWithinPower}, score ${cand.totalScore100.toFixed(1)}${activeSelectedId === cand.id ? ', selected' : ''}`}
+            aria-label={`#${cand.rankWithinPower} ${cand.totalScore100.toFixed(1)} — ${cand.power} option${activeSelectedId === cand.id ? ', selected' : ''}`}
             onclick={() => pickCandidate(cand)}
           >
             <div class={[styles.candTop, 'mono']}>

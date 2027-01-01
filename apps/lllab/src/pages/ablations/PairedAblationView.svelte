@@ -20,7 +20,7 @@
     PlateHeader,
     SegmentedControl,
     TableScroll,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from '../AblationsPage.module.css';
 
   const PILLARS: readonly {

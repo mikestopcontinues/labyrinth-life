@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { AriaRole } from 'svelte/elements';
+  import type { AriaRole, ClassValue } from 'svelte/elements';
   import styles from './Plate.module.css';
   import type { PlateVariant } from './types';
 
@@ -9,7 +9,7 @@
     readonly role?: AriaRole;
     readonly 'aria-label'?: string;
     readonly variant?: PlateVariant;
-    readonly class?: string;
+    readonly class?: ClassValue;
     readonly children?: Snippet;
   }
 

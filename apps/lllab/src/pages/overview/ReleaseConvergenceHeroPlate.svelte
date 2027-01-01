@@ -10,7 +10,7 @@
     type PillarScorecard,
     type ReleaseConvergenceReport,
   } from '~/lib/domain/releaseConvergence';
-  import { Badge, Plate, PlateBody, PlateHeader } from '~/ui/svelte';
+  import { Badge, Plate, PlateBody, PlateHeader } from '~/ui';
   import styles from './ReleaseConvergenceHeroPlate.module.css';
 
   interface Props {
@@ -64,12 +64,10 @@
         </div>
         <div class={styles.forecastMeta}>
           <span>
-            80% interval: [{report.uncertaintyCi80[0].toFixed(2)},{' '}
-            {report.uncertaintyCi80[1].toFixed(2)}]
+            {`80% interval: [${report.uncertaintyCi80[0].toFixed(2)}, ${report.uncertaintyCi80[1].toFixed(2)}]`}
           </span>
           <span>
-            90% interval: [{report.uncertaintyCi90[0].toFixed(2)},{' '}
-            {report.uncertaintyCi90[1].toFixed(2)}]
+            {`90% interval: [${report.uncertaintyCi90[0].toFixed(2)}, ${report.uncertaintyCi90[1].toFixed(2)}]`}
           </span>
           <span>MP + Solo subtotal: <strong>{report.mpPlusSoloBgg.toFixed(2)}</strong></span>
           {#if selectedConfigSummary || selectedConfigKey}

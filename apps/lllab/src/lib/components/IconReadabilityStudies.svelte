@@ -8,7 +8,7 @@
     PlateBody,
     PlateHeader,
     TableScroll,
-  } from '~/ui/svelte';
+  } from '~/ui';
   import styles from './IconReadabilityStudies.module.css';
 
   interface Props {

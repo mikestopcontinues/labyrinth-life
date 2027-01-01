@@ -1,7 +1,7 @@
 <script lang="ts">
   import { TIER_LABEL, type RoleItem, type WritersRoomOption } from '~/lib/client/roleStudioState';
   import { POWER_HUES } from '~/lib/domain/ruleset';
-  import { DataTable, Plate, PowerSwatch, TableScroll } from '~/ui/svelte';
+  import { DataTable, Plate, PowerSwatch, TableScroll } from '~/ui';
   import styles from '../RolesPage.module.css';
 
   interface Props {

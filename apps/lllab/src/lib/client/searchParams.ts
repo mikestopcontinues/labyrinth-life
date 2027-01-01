@@ -1,5 +1,5 @@
 import { goto } from '$app/navigation';
-import { HUE_PAIRED_ORDER } from '@lablife/ui';
+import { HUE_PAIRED_ORDER } from '@lablife/ui/svelte';
 import * as v from 'valibot';
 import { AblationSortKeySchema } from '~/lib/domain/ablations';
 import type { DatasetEpoch } from '~/lib/domain/schemas';
@@ -163,7 +163,7 @@ export function parseIconPowerSearch(input: SearchParamsLike | string): string |
  * `page.url.searchParams`). Entries set to `null`, `undefined`, or `''` are deleted.
  */
 export function buildUpdatedSearchHref(
-  url: URL,
+  url: Pick<URL, 'pathname' | 'search' | 'hash'>,
   patch: Readonly<Record<string, string | null | undefined>>,
 ): string {
   const next = new URLSearchParams(url.search);
@@ -183,7 +183,7 @@ export function buildUpdatedSearchHref(
  * Never invoke from `$effect`.
  */
 export function updateSearchParams(
-  url: URL,
+  url: Pick<URL, 'pathname' | 'search' | 'hash'>,
   patch: Readonly<Record<string, string | null | undefined>>,
   options?: { readonly replace?: boolean; readonly reset?: boolean },
 ): Promise<void> {

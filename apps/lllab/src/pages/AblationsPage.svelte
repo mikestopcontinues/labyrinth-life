@@ -7,15 +7,7 @@
     CqrCounterfactual,
     PairedCrnAblation,
   } from '~/lib/domain/ablations';
-  import {
-    EmptyState,
-    FilterBar,
-    PageHeader,
-    PageShell,
-    Plate,
-    PlateBody,
-    Select,
-  } from '~/ui/svelte';
+  import { EmptyState, FilterBar, PageHeader, PageShell, Plate, PlateBody, Select } from '~/ui';
   import CqrCounterfactualView from './ablations/CqrCounterfactualView.svelte';
   import PairedAblationView from './ablations/PairedAblationView.svelte';
 

@@ -4,7 +4,7 @@
   import styles from '~/lib/components/RulesetSentence.module.css';
   import { formatSoloSigned2 } from '~/lib/domain/soloCharts';
   import type { SoloTunerAxis, SoloTunerOption } from '~/lib/domain/soloTunerSchemas';
-  import { LowConfMark } from '~/ui/svelte';
+  import { LowConfMark } from '~/ui';
   import type { SoloTunerMetric } from './soloTunerTypes';
 
   interface Props {

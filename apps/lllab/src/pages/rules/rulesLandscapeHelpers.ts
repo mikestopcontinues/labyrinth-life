@@ -1,6 +1,12 @@
 import * as v from 'valibot';
 import type { BoardFilterValue } from '~/lib/client/rulesViewPrefs';
-import type { JumpTargetMeta } from '~/lib/components/RulesetSentence';
+
+export interface JumpTargetMeta {
+  readonly key: string | null;
+  readonly scoreText: string | null;
+  readonly label?: string;
+  readonly title?: string;
+}
 import {
   aiMetricValue,
   bggRatingValue,

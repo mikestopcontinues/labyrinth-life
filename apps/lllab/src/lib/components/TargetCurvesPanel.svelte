@@ -14,7 +14,7 @@
     targetsEqual,
     type TargetOverrideMap,
   } from '~/lib/domain/targetOverrides';
-  import { Badge, Button, LowConfMark, Plate, PlateHeader } from '~/ui/svelte';
+  import { Badge, Button, LowConfMark, Plate, PlateHeader } from '~/ui';
   import EChart from './EChart.svelte';
   import {
     buildTargetCurvesChartOption,

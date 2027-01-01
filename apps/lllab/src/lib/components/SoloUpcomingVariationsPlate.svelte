@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { SoloRulesModeSpec } from '~/lib/domain/solo';
-  import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui/svelte';
+  import { DataTable, Plate, PlateHeader, TableScroll } from '~/ui';
 
   interface Props {
     readonly mode: SoloRulesModeSpec;
