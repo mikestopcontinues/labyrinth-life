@@ -149,9 +149,13 @@ pub(super) fn resolve_and_verify_run(
         .model
         .as_ref()
         .map_or("none(heuristic)", |p| p.to_str().unwrap_or("custom"));
-    if let Some(run) = existing_run
-        && run.run_id.starts_with("bayes-explore")
-    {
+    if let Some(run) = existing_run {
+        if !run.run_id.starts_with("bayes-explore") {
+            anyhow::bail!(
+                "refusing to resume non-bayes-explore DB (latest run_id=`{}`); use a dedicated `bayes-explore` DB path",
+                run.run_id
+            );
+        }
         let existing_meta = existing_runs.iter().find(|r| r.run_id == run.run_id);
         verify_resume_provenance(
             run,

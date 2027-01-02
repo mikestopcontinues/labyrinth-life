@@ -860,3 +860,124 @@ async fn replay_live_wave65_rnd_matches_stored_bit_for_bit() {
         cfg_row.label, cfg_row.config_id
     );
 }
+
+#[tokio::test]
+async fn resume_rejects_legacy_wave6_and_non_bayes_runs_before_insert_run() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let cell = space.enumerate_mode_cells(0)[0];
+    let cfg = cell_to_solo_config(&space, cell).expect("cfg");
+    let stop = AtomicBool::new(false);
+
+    for (run_id, score_notes, expected_substr) in [
+        (
+            "bayes-explore-legacy-w6",
+            "v3-stabilized: SK+DR+TN+AE+SF+MN",
+            "incompatible score version",
+        ),
+        (
+            "wave5-sweep-run",
+            "v3.5-rebalanced: SK(gated)+DR+TN+AE+SF+MN",
+            "non-bayes-explore DB",
+        ),
+    ] {
+        let dir = tempfile::Builder::new()
+            .prefix("lablife-solo-legacy-reject-")
+            .tempdir()
+            .expect("tempdir");
+        let db_path = dir.path().join("legacy.sqlite");
+        let writer = SoloSqliteWriter::open(&db_path).await.expect("open db");
+        let orig_notes = "Cross-Mode Solo Bayes Explorer | engine=heuristic | deck=per-seed | model=none(heuristic)";
+        let meta =
+            lablife_store::io::RunMetadata::capture("test", run_id, None, Some("1".to_owned()));
+        writer
+            .insert_run(run_id, &meta, 96, orig_notes)
+            .await
+            .expect("insert legacy run");
+        let cfg_row = super::eval_cell::to_config_row(&cfg).expect("cfg row");
+        let score_row = lablife_store::solo::SoloScoreRow {
+            run_id: run_id.to_owned(),
+            config_id: cfg.config_id(),
+            total: 70.0,
+            sk: 70.0,
+            dr: 70.0,
+            tn: 70.0,
+            ae: 70.0,
+            sf: 70.0,
+            mn: 70.0,
+            pass_phase0: true,
+            notes: score_notes.to_owned(),
+        };
+        writer
+            .upsert_cell_atomic(&cfg_row, &[], &score_row, &[])
+            .await
+            .expect("insert legacy cell");
+        writer.close(false).await;
+
+        let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+        args.batches = 1;
+        args.deck_mode = SoloDeckMode::PerSeed;
+        args.seed_anchors = false;
+        let err = run_bayes_explore(args, &stop)
+            .await
+            .expect_err("incompatible DB must fail before insert_run");
+        assert!(
+            err.to_string().contains(expected_substr),
+            "expected `{expected_substr}` in `{err}`"
+        );
+
+        let reader = SoloSqliteReader::open_read_only(&db_path)
+            .await
+            .expect("reopen ro");
+        let snap = {
+            let mut conn = reader.pool().acquire().await.expect("conn");
+            SoloSqliteReader::read_dataset_snapshot(&mut conn)
+                .await
+                .expect("snap")
+        };
+        reader.close().await;
+        let run_after = snap.run.expect("run row");
+        assert_eq!(run_after.run_id, run_id);
+        assert_eq!(
+            run_after.notes, orig_notes,
+            "solo_runs.notes must remain untouched on rejected resume"
+        );
+    }
+}
+
+#[test]
+fn mid_deepen_mask_change_triggers_replan_instead_of_idle() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-replan-")
+        .tempdir()
+        .expect("tempdir");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+    let sampler = MultiModeSamplerConfig {
+        screen_budget: 1,
+        promote_budget: 1,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.75,
+    };
+    let mut cfg_a = space.default_sweep_config(sampler);
+    cfg_a.enabled_modes = vec![MODE_SHADOW_HUNT.to_owned()];
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg_a).expect("json a")).expect("write a");
+
+    let mut state = super::sweep_reload::SweepReloadState::new(cfg_path.clone(), sampler);
+    state.reload(&space);
+    let prev_mask = state.active_mask.clone();
+    state.reload(&space);
+    assert_eq!(
+        state.active_mask, prev_mask,
+        "unchanged config must not trigger replan"
+    );
+
+    let mut cfg_b = cfg_a;
+    cfg_b.enabled_modes = vec!["patron-tour".to_owned()];
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg_b).expect("json b")).expect("write b");
+    state.reload(&space);
+    let replan = state.active_mask != prev_mask;
+    assert!(
+        replan,
+        "mask change must trigger replan instead of idle wait"
+    );
+}

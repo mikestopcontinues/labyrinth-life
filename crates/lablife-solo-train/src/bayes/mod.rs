@@ -215,9 +215,7 @@ pub async fn run_bayes_explore(
     let (snapshot, existing_runs) = {
         let mut conn = writer.pool().acquire().await?;
         let snap = SoloSqliteReader::read_dataset_snapshot(&mut conn).await?;
-        let runs = SoloSqliteReader::read_runs(&mut conn)
-            .await
-            .unwrap_or_default();
+        let runs = SoloSqliteReader::read_runs(&mut conn).await?;
         (snap, runs)
     };
     let (run_id, run_meta, notes) = resolve_and_verify_run(
@@ -229,10 +227,6 @@ pub async fn run_bayes_explore(
         model_sha256,
         space.enumerate_coherent_cells().len(),
     )?;
-    writer
-        .insert_run(&run_id, &run_meta, i64::from(args.promote_games), &notes)
-        .await?;
-
     let (mut observations, mut records): (
         Vec<MultiModeObservation>,
         HashMap<MultiModeCellId, EvaluatedCellRecord>,
@@ -245,6 +239,9 @@ pub async fn run_bayes_explore(
     )?;
     let mut persisted_states: HashMap<String, PersistedCellEvalState> =
         load_persisted_eval_states(&snapshot)?;
+    writer
+        .insert_run(&run_id, &run_meta, i64::from(args.promote_games), &notes)
+        .await?;
     let mut screen_archives: HashMap<String, Vec<SoloEvalRow>> = HashMap::new();
     for cfg_row in &snapshot.configs {
         if !cfg_row.is_control {
@@ -448,6 +445,7 @@ pub async fn run_bayes_explore(
             records.insert(out.record.cell, out.record);
         }
 
+        let mut replan = false;
         if !did_work && !stop_flag.load(Ordering::SeqCst) {
             let deepen_cfg = DeepenBatchConfig {
                 budget: sweep_state.sampler.promote_budget,
@@ -478,6 +476,7 @@ pub async fn run_bayes_explore(
                         iteration = next_iter,
                         "Sweep config active mask changed mid-deepening; breaking early to re-plan"
                     );
+                    replan = true;
                     break;
                 }
                 let cfg = cell_to_solo_config(&space, cell)?;
@@ -530,6 +529,11 @@ pub async fn run_bayes_explore(
 
         if stopped_by_signal {
             break;
+        }
+        // If mask changed before cell 0 ran, re-plan immediately instead of entering idle wait;
+        // if earlier cells already committed, record iter/status below before next iteration reloads.
+        if replan && !did_work {
+            continue;
         }
         if !did_work {
             if args.batches == 0 && sweep_state.active_mask.is_some() {
