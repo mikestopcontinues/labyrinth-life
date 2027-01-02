@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RoleItem } from '~/lib/client/roleStudioState';
 import { RoleStudioPayloadSchema } from '~/lib/domain/apiSchemas';
 import { HumanPpiCalibrationSummarySchema } from '~/lib/domain/humanRoleRaterSchemas';
-import type {
-  EvaluateCustomRoleJob,
-  GenerateRoleIdeasJob,
-  RoleJobsSnapshot,
+import {
+  RoleJobsSnapshotSchema,
+  type EvaluateCustomRoleJob,
+  type GenerateRoleIdeasJob,
+  type RoleJobsSnapshot,
 } from '~/lib/domain/jobs';
 
 const mockListRoleJobs = vi.fn<(limit?: number) => Promise<RoleJobsSnapshot>>();
@@ -358,5 +359,81 @@ describe('prompt-v2 audit schema compatibility', () => {
       promptFnv1a64: '0x1234abcd5678ef90',
     });
     expect(ppiParsed.success).toBe(true);
+  });
+
+  it('accepts pruned 3-model payloads (omitting grok and carbon) for both role jobs and studio audits', async () => {
+    const threeModelEvalJob = makeEvalJob('eval-3m', '2027-01-02T16:00:00.000Z');
+    const saved3m = {
+      ...threeModelEvalJob.result!.savedOption,
+      raw10: { fable: 7.5, astra: 7.9, decision2: 7.6 },
+      notes: { fable: 'Sharp.', astra: 'Clear.' },
+    };
+    const job3m: EvaluateCustomRoleJob = {
+      ...threeModelEvalJob,
+      result: { ...threeModelEvalJob.result!, savedOption: saved3m },
+    };
+
+    const studio3m = v.safeParse(RoleStudioPayloadSchema, {
+      audit: {
+        studyId: 'frontier-3m',
+        ranked120: [
+          {
+            ...makeMinimalRole('base-002'),
+            iterateVotesOutOf4: 2,
+            iterateVoters: ['fable', 'astra'],
+            raw10: { fable: 7.5, astra: 7.9, decision2: 7.6 },
+            punch10: { fable: 7.4, astra: 8.0, decision2: 7.6 },
+            appeal10: { fable: 7.6, astra: 7.8, decision2: 7.6 },
+            notes: { fable: 'Sharp.', astra: 'Clear.' },
+          },
+        ],
+      },
+      auditSource: 'drop',
+      writersRoom: null,
+      writersRoomMtime: null,
+      setGradient: null,
+      workingBaselineAudit: null,
+      initialDeckHealth: null,
+      canonicalTileLoops: null,
+      roleStudies: {
+        externalBacktest: null,
+        longitudinalFatigue: null,
+        cardRanking: null,
+        categoryCalibration: null,
+      },
+    });
+    expect(studio3m.success).toBe(true);
+    expect(
+      v.safeParse(RoleJobsSnapshotSchema, { worker: IDLE_WORKER, jobs: [threeModelEvalJob] })
+        .success,
+    ).toBe(true);
+    expect(
+      v.safeParse(RoleJobsSnapshotSchema, { worker: IDLE_WORKER, jobs: [job3m] }).success,
+    ).toBe(true);
+
+    mockListRoleJobs.mockResolvedValue({ worker: IDLE_WORKER, jobs: [job3m] });
+    const h = createHarness();
+    disposers.push(h.dispose);
+    h.api.hydrateAppliedJobs();
+    await h.api.refreshJobs(true);
+    expect(h.api.genError).toBeNull();
+  });
+
+  it('surfaces and logs schema validation mismatches instead of swallowing them silently', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockListRoleJobs.mockRejectedValue(
+      new Error(
+        'Invalid API response from /api/roles/jobs at jobs.0.result.savedOption.raw10.grok',
+      ),
+    );
+
+    const h = createHarness();
+    disposers.push(h.dispose);
+    h.api.hydrateAppliedJobs();
+    await h.api.refreshJobs(false);
+
+    expect(h.api.genError).toContain('Invalid API response from /api/roles/jobs');
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    errSpy.mockRestore();
   });
 });

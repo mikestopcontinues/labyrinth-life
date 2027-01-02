@@ -26,6 +26,23 @@ const GenerateRoleIdeasPayloadSchema = v.object({
   activeFlatNamesByCard: v.optional(v.record(v.string(), v.string())),
 });
 
+/** Raw per-model 1-10 scores; `grok` and `carbon` are omitted on the active 3-model live panel. */
+export const RoleModelScoresSchema = v.object({
+  grok: v.optional(v.number()),
+  fable: v.number(),
+  astra: v.number(),
+  carbon: v.optional(v.number()),
+  decision2: v.number(),
+});
+
+/** Per-critic short notes; pruned judges (`grok`, `carbon`) are omitted on live 3-model evals. */
+export const RoleNotesSchema = v.object({
+  grok: v.optional(v.string()),
+  fable: v.optional(v.string()),
+  astra: v.optional(v.string()),
+  carbon: v.optional(v.string()),
+});
+
 const SavedCustomRoleOptionSchema = v.object({
   optionNumber: v.number(),
   isOriginal: v.boolean(),
@@ -41,19 +58,8 @@ const SavedCustomRoleOptionSchema = v.object({
   deltaVsOriginal100: v.number(),
   meanPunch10: v.number(),
   meanAppeal10: v.number(),
-  raw10: v.object({
-    grok: v.number(),
-    fable: v.number(),
-    astra: v.number(),
-    carbon: v.number(),
-    decision2: v.number(),
-  }),
-  notes: v.object({
-    grok: v.optional(v.string()),
-    fable: v.optional(v.string()),
-    astra: v.optional(v.string()),
-    carbon: v.optional(v.string()),
-  }),
+  raw10: RoleModelScoresSchema,
+  notes: RoleNotesSchema,
   punchNote: v.optional(v.string()),
 });
 

@@ -228,8 +228,17 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
     try {
       const snap = await listRoleJobs(40);
       await processJobsSnapshot(snap, isInitialLoad, startEpoch);
-    } catch {
-      // Ignore transient poll hiccups.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Invalid API response from ')) {
+        console.error('[lllab] role jobs schema mismatch:', msg);
+        if (!genError && startEpoch === genAttemptEpoch) {
+          genError = msg;
+          genErrorJobId = null;
+        }
+      } else {
+        console.warn('[lllab] transient role jobs poll error:', msg);
+      }
     }
   }
 

@@ -10,10 +10,12 @@ vi.mock('~/lib/client/api', () => ({
 }));
 
 import { useRoleStudioWorkingSet } from '~/pages/roles/useRoleStudioWorkingSet.svelte';
+import { computeLiveScorePoint } from '~/pages/roles/roleExplorerSelectors';
 import {
   buildRoleDimensionDropdownOptions,
   buildRoleExportPayload,
   compareRolesBySortKey,
+  countActiveCriticVoters,
   formatSlug,
   ontologyBadgeLabel,
   ontologyBadgeTone,
@@ -300,6 +302,24 @@ describe('roleStudioState & useRoleStudioWorkingSet (Svelte 5 Runes)', () => {
     expect(compareRolesBySortKey(rA, rB, sA, sB, 'fable_low')).toBeGreaterThan(0);
     expect(compareRolesBySortKey(rA, rB, sA, sB, 'punch_low')).toBeGreaterThan(0);
     expect(compareRolesBySortKey(rA, rB, sA, sB, 'id')).toBeLessThan(0);
+
+    const sMissingGrok = { comp: 60, grok: null, fable: 7.0, punch: 7.0 };
+    const sMissingGrokHigher = { comp: 75, grok: null, fable: 7.0, punch: 7.0 };
+    expect(compareRolesBySortKey(rA, rB, sMissingGrok, sA, 'grok_low')).toBeGreaterThan(0);
+    expect(compareRolesBySortKey(rA, rB, sA, sMissingGrok, 'grok_low')).toBeLessThan(0);
+    expect(
+      compareRolesBySortKey(rA, rB, sMissingGrok, sMissingGrokHigher, 'grok_low'),
+    ).toBeLessThan(0);
+
+    const threeModelOpt = makeOption({
+      optionNumber: 2,
+      isOriginal: false,
+      raw10: { fable: 8.1, astra: 8.3, decision2: 8.0 },
+    });
+    expect(computeLiveScorePoint(rA, threeModelOpt).grok).toBeNull();
+    const raw3m: RoleItem['raw10'] = { fable: 8.0, astra: 8.0, decision2: 8.0 };
+    expect(countActiveCriticVoters(rA.raw10)).toBe(4);
+    expect(countActiveCriticVoters(raw3m)).toBe(2);
 
     const customOpt = makeOption({
       optionNumber: 4,
