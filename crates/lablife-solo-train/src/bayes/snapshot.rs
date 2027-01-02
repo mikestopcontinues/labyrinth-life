@@ -100,10 +100,98 @@ pub fn archive_screen_rows_from_dataset(
     out
 }
 
-pub(super) fn dataset_eval_to_summary(
+/// Strict decoder for deepening: fails loudly on corrupt JSON, wrong array lengths, invalid
+/// game counts, or missing `stall_rotary_rate` instead of silently zeroing stored rows.
+pub(super) fn dataset_eval_to_summary_strict(
     row: &SoloDatasetConfigRow,
     ev: &SoloDatasetEvalRow,
-) -> SoloEvalSummary {
+) -> Result<SoloEvalSummary> {
+    if ev.num_games <= 0 || ev.num_games > i64::from(u32::MAX) {
+        anyhow::bail!(
+            "invalid persisted num_games={} for `{}` tier `{}`",
+            ev.num_games,
+            row.label,
+            ev.agent_tier
+        );
+    }
+    let stall_rotary_rate = ev.stall_rotary_rate.ok_or_else(|| {
+        anyhow::anyhow!(
+            "missing persisted stall_rotary_rate for `{}` tier `{}`",
+            row.label,
+            ev.agent_tier
+        )
+    })?;
+    let defeat_reasons: BTreeMap<String, u32> = serde_json::from_str(&ev.defeat_reasons_json)
+        .with_context(|| {
+            format!(
+                "corrupt defeat_reasons_json for `{}` tier `{}`",
+                row.label, ev.agent_tier
+            )
+        })?;
+    let off_vec: Vec<u32> = serde_json::from_str(&ev.power_offered_json).with_context(|| {
+        format!(
+            "corrupt power_offered_json for `{}` tier `{}`",
+            row.label, ev.agent_tier
+        )
+    })?;
+    let power_offered: [u32; 16] = off_vec.try_into().map_err(|v: Vec<u32>| {
+        anyhow::anyhow!(
+            "invalid power_offered_json len={} (expected 16) for `{}` tier `{}`",
+            v.len(),
+            row.label,
+            ev.agent_tier
+        )
+    })?;
+    let pick_vec: Vec<u32> = serde_json::from_str(&ev.power_picked_json).with_context(|| {
+        format!(
+            "corrupt power_picked_json for `{}` tier `{}`",
+            row.label, ev.agent_tier
+        )
+    })?;
+    let power_picked: [u32; 16] = pick_vec.try_into().map_err(|v: Vec<u32>| {
+        anyhow::anyhow!(
+            "invalid power_picked_json len={} (expected 16) for `{}` tier `{}`",
+            v.len(),
+            row.label,
+            ev.agent_tier
+        )
+    })?;
+    let mode_metrics: BTreeMap<String, f64> = serde_json::from_str(&ev.mode_metrics_json)
+        .with_context(|| {
+            format!(
+                "corrupt mode_metrics_json for `{}` tier `{}`",
+                row.label, ev.agent_tier
+            )
+        })?;
+    Ok(SoloEvalSummary {
+        config_id: ev.config_id.clone(),
+        archetype: row.archetype.clone(),
+        label: row.label.clone(),
+        agent_tier: ev.agent_tier.clone(),
+        num_games: ev.num_games as u32,
+        win_rate: ev.win_rate as f32,
+        avg_turns: ev.avg_turns as f32,
+        avg_progress_norm: ev.avg_progress_norm as f32,
+        zero_exit_rate: ev.zero_exit_rate as f32,
+        pure_rotary_rate: ev.pure_rotary_rate as f32,
+        stall_rotary_rate: stall_rotary_rate as f32,
+        unique_coord_ratio: ev.unique_coord_ratio as f32,
+        charm_cmd_pick_rate: ev.charm_cmd_pick_rate as f32,
+        charm_cmd_offer_rate: ev.charm_cmd_offer_rate as f32,
+        sanctuary_use_rate: ev.sanctuary_use_rate as f32,
+        clutch_rate: ev.clutch_rate as f32,
+        walking_dead_frac: ev.walking_dead_frac as f32,
+        avg_q_gap: ev.avg_q_gap as f32,
+        avg_max_no_progress: ev.avg_max_no_progress as f32,
+        min_power_pick_rate: ev.min_power_pick_rate as f32,
+        defeat_reasons,
+        power_offered,
+        power_picked,
+        mode_metrics,
+    })
+}
+
+fn dataset_eval_to_summary(row: &SoloDatasetConfigRow, ev: &SoloDatasetEvalRow) -> SoloEvalSummary {
     let defeat_reasons: BTreeMap<String, u32> =
         serde_json::from_str(&ev.defeat_reasons_json).unwrap_or_default();
     let power_offered: [u32; 16] = serde_json::from_str(&ev.power_offered_json)

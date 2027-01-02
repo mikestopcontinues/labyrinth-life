@@ -1,7 +1,7 @@
 //! Rung-ladder math, persisted High-seed cell state cache, and exact game-count-weighted
 //! sufficient-statistic merging for continuous solo deepening.
 
-use super::snapshot::dataset_eval_to_summary;
+use super::snapshot::dataset_eval_to_summary_strict;
 use anyhow::{Context, Result};
 use lablife_lab::surrogate::{EvalFidelity, MultiModeObservation};
 use lablife_rules::types::Power;
@@ -77,7 +77,7 @@ impl PersistedCellEvalState {
         cfg: &SoloConfig,
         eval_rows: &[SoloEvalRow],
         ablation_rows: &[SoloAblationRow],
-    ) {
+    ) -> Result<()> {
         let stub = SoloDatasetConfigRow {
             config_id: cfg.config_id(),
             archetype: cfg.archetype.key().to_owned(),
@@ -124,21 +124,22 @@ impl PersistedCellEvalState {
             };
             self.summaries_by_tier.insert(
                 ev.agent_tier.clone(),
-                dataset_eval_to_summary(&stub, &ds_ev),
+                dataset_eval_to_summary_strict(&stub, &ds_ev)?,
             );
         }
         for abl in ablation_rows {
             self.ablations_by_kind
                 .insert(abl.ablation_kind.clone(), abl.clone());
         }
+        Ok(())
     }
 }
 
-/// Builds the per-`config_id` persisted High-seed evaluation & ablation cache from SQLite.
-#[must_use]
+/// Builds the per-`config_id` persisted High-seed evaluation & ablation cache from SQLite,
+/// failing loudly if any persisted evaluation row has corrupt JSON or invalid counts.
 pub fn load_persisted_eval_states(
     snapshot: &SoloDatasetSnapshot,
-) -> HashMap<String, PersistedCellEvalState> {
+) -> Result<HashMap<String, PersistedCellEvalState>> {
     let cfg_by_id: HashMap<&str, &SoloDatasetConfigRow> = snapshot
         .configs
         .iter()
@@ -156,7 +157,10 @@ pub fn load_persisted_eval_states(
         out.entry(ev.config_id.clone())
             .or_default()
             .summaries_by_tier
-            .insert(ev.agent_tier.clone(), dataset_eval_to_summary(cfg_row, ev));
+            .insert(
+                ev.agent_tier.clone(),
+                dataset_eval_to_summary_strict(cfg_row, ev)?,
+            );
     }
     for abl in &snapshot.ablations {
         if cfg_by_id.contains_key(abl.base_config_id.as_str()) {
@@ -166,7 +170,7 @@ pub fn load_persisted_eval_states(
                 .insert(abl.ablation_kind.clone(), abl.clone());
         }
     }
-    out
+    Ok(out)
 }
 
 /// Replaces an existing `(cell, High)` observation in place so `MultiModeSurrogate` never
@@ -310,8 +314,20 @@ pub fn merge_eval_summaries(
         }
     }
     for k in all_keys {
-        let v1 = prev.mode_metrics.get(k).copied().unwrap_or(0.0);
-        let v2 = delta.mode_metrics.get(k).copied().unwrap_or(0.0);
+        let v1 = prev.mode_metrics.get(k).copied().ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot merge mismatched mode_metrics key `{k}` on `{}` tier `{}` (missing in prev)",
+                prev.config_id,
+                prev.agent_tier
+            )
+        })?;
+        let v2 = delta.mode_metrics.get(k).copied().ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot merge mismatched mode_metrics key `{k}` on `{}` tier `{}` (missing in delta)",
+                prev.config_id,
+                prev.agent_tier
+            )
+        })?;
         mode_metrics.insert(k.to_owned(), (v1 * n1 + v2 * n2) / n);
     }
 

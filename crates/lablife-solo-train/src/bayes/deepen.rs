@@ -85,6 +85,61 @@ fn eval_tier_delta_and_merge(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn eval_or_backfill_tier(
+    cfg: &SoloConfig,
+    canonical_cards: Option<&Arc<[CardDef]>>,
+    net: Option<&SoloFastNet>,
+    tier: SoloAgentTier,
+    prev: Option<&SoloEvalSummary>,
+    target_games: u32,
+    az_sims: usize,
+    prefix: &str,
+) -> Result<(SoloEvalSummary, Option<Vec<SoloGameResult>>)> {
+    if let Some(p) = prev {
+        return eval_tier_delta_and_merge(
+            cfg,
+            canonical_cards,
+            net,
+            tier,
+            p,
+            target_games,
+            az_sims,
+            prefix,
+        );
+    }
+    tracing::warn!(
+        label = %cfg.label,
+        tier = tier.as_str(),
+        target_games,
+        "Backfilling missing non-primary tier from seed 0 during deepening"
+    );
+    let (summary, results) = match (net, tier) {
+        (Some(n), SoloAgentTier::AlphaZero) => eval_net_tier_range_for_deck_mode(
+            cfg,
+            canonical_cards,
+            n,
+            tier,
+            SoloGumbelConfig::eval_az(az_sims),
+            0,
+            target_games,
+            prefix,
+        )?,
+        (Some(n), SoloAgentTier::AlphaZeroOracle) => eval_net_tier_range_for_deck_mode(
+            cfg,
+            canonical_cards,
+            n,
+            tier,
+            SoloGumbelConfig::eval_az_oracle(az_sims),
+            0,
+            target_games,
+            prefix,
+        )?,
+        _ => eval_tier_range_for_deck_mode(cfg, canonical_cards, tier, 0, target_games, prefix)?,
+    };
+    Ok((summary, Some(results)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn deepen_ablations(
     cfg: &SoloConfig,
     canonical_cards: Option<&Arc<[CardDef]>>,
@@ -209,8 +264,11 @@ fn deepen_ablations(
             )
         };
         let target_jsd = target_primary_games.clamp(4, JSD_MAX_SEEDS);
-        let prev_jsd_n = prev_n.min(JSD_MAX_SEEDS);
-        let merged_jsd = if target_jsd > prev_jsd_n {
+        let merged_jsd = if prev_n >= JSD_MAX_SEEDS {
+            existing.map_or(0.0, |r| r.policy_jsd as f32)
+        } else {
+            // Re-measure `[0..target_jsd)` cleanly when `prev_n < 24` to avoid overlapping or
+            // sample-count-biased averages across partial JSD prefixes.
             let (d_sum, d_cnt) = if let Some(n) = net {
                 measure_paired_crn_jsd_range_with_net_for_deck_mode(
                     cfg,
@@ -218,7 +276,7 @@ fn deepen_ablations(
                     canonical_cards,
                     n,
                     SoloGumbelConfig::eval_az(params.az_sims.clamp(4, 32)),
-                    prev_jsd_n,
+                    0,
                     target_jsd,
                     prefix,
                 )?
@@ -227,22 +285,12 @@ fn deepen_ablations(
                     cfg,
                     &abl.ablated,
                     canonical_cards,
-                    prev_jsd_n,
+                    0,
                     target_jsd,
                     prefix,
                 )?
             };
-            let delta_jsd = if d_cnt > 0 { d_sum / d_cnt as f32 } else { 0.0 };
-            if let Some(prev_row) = existing
-                && prev_jsd_n > 0
-            {
-                let (j1, j2) = (f64::from(prev_jsd_n), f64::from(target_jsd - prev_jsd_n));
-                ((prev_row.policy_jsd * j1 + f64::from(delta_jsd) * j2) / (j1 + j2)) as f32
-            } else {
-                delta_jsd
-            }
-        } else {
-            existing.map_or(0.0, |r| r.policy_jsd as f32)
+            if d_cnt > 0 { d_sum / d_cnt as f32 } else { 0.0 }
         };
         rows.push(SoloAblationRow {
             run_id: params.run_id.to_owned(),
@@ -289,47 +337,46 @@ pub fn deepen_cell_high(
     } else {
         (SoloAgentTier::Ismcts128, SoloAgentTier::Oracle128)
     };
-    let get = |t: &str| {
-        prev_state
-            .summaries_by_tier
-            .get(t)
-            .with_context(|| format!("missing persisted `{t}` row for `{}`", cfg.label))
-    };
-    let (prev_rnd, prev_grd, prev_clb, prev_high, prev_orc) = (
-        get("rnd")?,
-        get("grd")?,
-        get("clb32")?,
-        get(high_tier.as_str())?,
-        get(orc_tier.as_str())?,
-    );
+    let prev_high = prev_state
+        .summaries_by_tier
+        .get(high_tier.as_str())
+        .with_context(|| {
+            format!(
+                "missing persisted `{}` row for `{}`",
+                high_tier.as_str(),
+                cfg.label
+            )
+        })?;
+    let prev_orc = prev_state.summaries_by_tier.get(orc_tier.as_str());
+    let prev_orc_games = prev_orc.map_or(0, |o| o.num_games);
     let target_oracle =
         target_oracle_games(target_primary_games, params.games, params.oracle_games);
-    let (m_rnd, _) = eval_tier_delta_and_merge(
+    let (m_rnd, _) = eval_or_backfill_tier(
         &cfg,
         canonical_cards,
         None,
         SoloAgentTier::Random,
-        prev_rnd,
+        prev_state.summaries_by_tier.get("rnd"),
         target_primary_games,
         params.az_sims,
         &prefix,
     )?;
-    let (m_grd, _) = eval_tier_delta_and_merge(
+    let (m_grd, _) = eval_or_backfill_tier(
         &cfg,
         canonical_cards,
         None,
         SoloAgentTier::Greedy,
-        prev_grd,
+        prev_state.summaries_by_tier.get("grd"),
         target_primary_games,
         params.az_sims,
         &prefix,
     )?;
-    let (m_clb, _) = eval_tier_delta_and_merge(
+    let (m_clb, _) = eval_or_backfill_tier(
         &cfg,
         canonical_cards,
         None,
         SoloAgentTier::Ismcts32,
-        prev_clb,
+        prev_state.summaries_by_tier.get("clb32"),
         target_primary_games,
         params.az_sims,
         &prefix,
@@ -344,7 +391,7 @@ pub fn deepen_cell_high(
         params.az_sims,
         &prefix,
     )?;
-    let (m_orc, _) = eval_tier_delta_and_merge(
+    let (m_orc, _) = eval_or_backfill_tier(
         &cfg,
         canonical_cards,
         net,
@@ -408,7 +455,7 @@ pub fn deepen_cell_high(
     let high_minus_clb32 = f64::from(m_high.win_rate) - f64::from(m_clb.win_rate);
     let is_inverted = m_high.win_rate < m_clb.win_rate;
     let delta_primary_games = m_high.num_games.saturating_sub(prev_primary_games);
-    let delta_oracle_games = m_orc.num_games.saturating_sub(prev_orc.num_games);
+    let delta_oracle_games = m_orc.num_games.saturating_sub(prev_orc_games);
     let appeal = bundle.audience.solo_bgg;
 
     Ok(DeepenOutcome {

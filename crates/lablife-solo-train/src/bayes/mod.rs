@@ -16,6 +16,7 @@ mod deepen_select;
 #[cfg(test)]
 mod deepen_tests;
 mod eval_cell;
+mod provenance_guard;
 mod snapshot;
 mod space;
 mod space_map;
@@ -35,7 +36,7 @@ pub use space_map::signature_ablations_for;
 pub use status::BayesStatusSnapshot;
 
 use crate::deck_mode::{SoloDeckMode, build_canonical_cards};
-use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
+use crate::provenance::compute_file_sha256;
 use anchors::run_batch0_anchors;
 use anyhow::{Context, Result};
 use deepen::deepen_cell_high;
@@ -50,6 +51,7 @@ use lablife_lab::surrogate::{
 };
 use lablife_solo_ai::SoloFastNet;
 use lablife_store::solo::{SoloEvalRow, SoloSqliteReader, SoloSqliteWriter};
+use provenance_guard::resolve_and_verify_run;
 use snapshot::{archive_screen_rows, archive_screen_rows_from_dataset, reconstruct_from_snapshot};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -210,48 +212,23 @@ pub async fn run_bayes_explore(
     sweep_state.ensure_valid_initial_load()?;
 
     let writer = SoloSqliteWriter::open(&args.db).await?;
-    let snapshot = {
+    let (snapshot, existing_runs) = {
         let mut conn = writer.pool().acquire().await?;
-        SoloSqliteReader::read_dataset_snapshot(&mut conn).await?
+        let snap = SoloSqliteReader::read_dataset_snapshot(&mut conn).await?;
+        let runs = SoloSqliteReader::read_runs(&mut conn)
+            .await
+            .unwrap_or_default();
+        (snap, runs)
     };
-
-    let run_meta = capture_run_metadata_exact(
-        format!("lablife-solo-az bayes-explore --deck-mode {deck_mode_str}"),
-        &format!(
-            "engine={engine_mode};deck={deck_mode_str};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};max_cell={};oracle={};az_sims={}",
-            space.enumerate_coherent_cells().len(),
-            args.frontier_alpha,
-            args.screen_budget,
-            args.screen_games,
-            args.promote_budget,
-            args.promote_games,
-            args.max_cell_games,
-            args.oracle_games,
-            args.az_sims
-        ),
+    let (run_id, run_meta, notes) = resolve_and_verify_run(
+        &args,
+        snapshot.run.as_ref(),
+        &existing_runs,
+        engine_mode,
+        deck_mode_str,
         model_sha256,
-        Some(args.seed.to_string()),
-    );
-    let run_id = snapshot
-        .run
-        .as_ref()
-        .map(|r| r.run_id.clone())
-        .filter(|id| id.starts_with("bayes-explore"))
-        .unwrap_or_else(|| format!("bayes-explore-{}", run_meta.run_id));
-    let notes = format!(
-        "Cross-Mode Solo Bayes Explorer | engine={engine_mode} | deck={deck_mode_str} | model={} | cells={} | screen={}x{} | promote={}x{} | max_cell={} | oracle={} | az_sims={}",
-        args.model
-            .as_ref()
-            .map_or("none(heuristic)", |p| p.to_str().unwrap_or("custom")),
         space.enumerate_coherent_cells().len(),
-        args.screen_budget,
-        args.screen_games,
-        args.promote_budget,
-        args.promote_games,
-        args.max_cell_games,
-        args.oracle_games,
-        args.az_sims
-    );
+    )?;
     writer
         .insert_run(&run_id, &run_meta, i64::from(args.promote_games), &notes)
         .await?;
@@ -267,7 +244,7 @@ pub async fn run_bayes_explore(
         args.solo_voter_share,
     )?;
     let mut persisted_states: HashMap<String, PersistedCellEvalState> =
-        load_persisted_eval_states(&snapshot);
+        load_persisted_eval_states(&snapshot)?;
     let mut screen_archives: HashMap<String, Vec<SoloEvalRow>> = HashMap::new();
     for cfg_row in &snapshot.configs {
         if !cfg_row.is_control {
@@ -459,7 +436,7 @@ pub async fn run_bayes_explore(
                 &cfg,
                 &out.eval_rows,
                 &out.ablation_rows,
-            );
+            )?;
             println!(
                 "  [HI  b{next_iter}] {:<58} | S={:5.1} | BGG={:.3} | abls={}",
                 out.record.label,
@@ -494,11 +471,23 @@ pub async fn run_bayes_explore(
                     stopped_by_signal = true;
                     break;
                 }
+                let prev_mask = sweep_state.active_mask.clone();
+                sweep_state.reload(&space);
+                if sweep_state.active_mask != prev_mask {
+                    tracing::info!(
+                        iteration = next_iter,
+                        "Sweep config active mask changed mid-deepening; breaking early to re-plan"
+                    );
+                    break;
+                }
                 let cfg = cell_to_solo_config(&space, cell)?;
                 let cfg_id = cfg.config_id();
-                let Some(prev_state) = persisted_states.get(&cfg_id) else {
-                    continue;
-                };
+                let prev_state = persisted_states.get(&cfg_id).with_context(|| {
+                    format!(
+                        "selected deepen cell `{}` ({cfg_id}) missing from persisted_states",
+                        cfg.label
+                    )
+                })?;
                 did_work = true;
                 let out = deepen_cell_high(
                     &space,
@@ -522,7 +511,7 @@ pub async fn run_bayes_explore(
                     &cfg,
                     &co.eval_rows,
                     &co.ablation_rows,
-                );
+                )?;
                 println!(
                     "  [DEEP b{next_iter}] {:<48} | {}->{}g (+{}/o+{}) | S={:5.1}±{:.2} | BGG={:.3}",
                     co.record.label,
@@ -557,16 +546,24 @@ pub async fn run_bayes_explore(
                     &post_screen_surrogate,
                     &records,
                 )?);
-                tracing::info!(
-                    iteration = iter,
-                    max_cell_games = args.max_cell_games,
-                    active_grid_size = sweep_state
-                        .active_mask
-                        .as_ref()
-                        .map_or(0, lablife_lab::surrogate::MultiModeActiveMask::active_cell_count),
-                    path = %sweep_state.path.display(),
-                    "All active masked solo cells reached max_cell_games; waiting for sweep config update or shutdown"
-                );
+                if sweep_state.sampler.promote_budget == 0 {
+                    tracing::info!(
+                        iteration = iter,
+                        path = %sweep_state.path.display(),
+                        "Deepening paused: promote_budget is 0; waiting for sweep config update or shutdown"
+                    );
+                } else {
+                    tracing::info!(
+                        iteration = iter,
+                        max_cell_games = args.max_cell_games,
+                        active_grid_size = sweep_state.active_mask.as_ref().map_or(
+                            0,
+                            lablife_lab::surrogate::MultiModeActiveMask::active_cell_count,
+                        ),
+                        path = %sweep_state.path.display(),
+                        "All active masked solo cells reached max_cell_games; waiting for sweep config update or shutdown"
+                    );
+                }
                 if sweep_state.wait_for_change_or_stop(stop_flag, Duration::from_secs(2)) {
                     continue;
                 }

@@ -1,12 +1,13 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
+use super::deepen::deepen_cell_high;
 use super::deepen_merge::{
-    PersistedCellEvalState, merge_eval_summaries, next_rung_games, replace_high_observation,
-    target_oracle_games,
+    PersistedCellEvalState, load_persisted_eval_states, merge_eval_summaries, next_rung_games,
+    replace_high_observation, target_oracle_games,
 };
 use super::deepen_select::{DeepenBatchConfig, select_deepen_batch};
 use super::eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
-use super::snapshot::reconstruct_from_snapshot;
+use super::snapshot::{dataset_eval_to_summary_strict, reconstruct_from_snapshot};
 use super::space::{MODE_SHADOW_HUNT, build_solo_multi_mode_space, cell_to_solo_config};
 use super::status::{BayesStatusSnapshot, status_path_for_db};
 use super::{BayesExploreArgs, run_bayes_explore};
@@ -30,7 +31,12 @@ fn assert_close(field: &str, a: f64, b: f64, eps: f64) {
     );
 }
 
-fn assert_summary_equiv(merged: &SoloEvalSummary, single: &SoloEvalSummary, label: &str) {
+fn assert_summary_equiv(
+    merged: &SoloEvalSummary,
+    single: &SoloEvalSummary,
+    label: &str,
+    ucr_eps: f64,
+) {
     assert_eq!(merged.config_id, single.config_id, "{label}: config_id");
     assert_eq!(merged.agent_tier, single.agent_tier, "{label}: agent_tier");
     assert_eq!(merged.num_games, single.num_games, "{label}: num_games");
@@ -93,8 +99,8 @@ fn assert_summary_equiv(merged: &SoloEvalSummary, single: &SoloEvalSummary, labe
         merged.unique_coord_ratio, single.unique_coord_ratio
     );
     assert!(
-        ucr_diff <= 0.02,
-        "{label}: unique_coord_ratio drifted by {ucr_diff}"
+        ucr_diff <= ucr_eps,
+        "{label}: unique_coord_ratio drifted by {ucr_diff} (eps={ucr_eps})"
     );
     assert_close(
         &format!("{label}.charm_cmd_pick_rate"),
@@ -194,7 +200,7 @@ fn disjoint_seed_continuation_matches_single_pass_exact() {
         let (single, _) =
             eval_tier_raw_for_deck_mode(&cfg, Some(&cards), SoloAgentTier::Ismcts32, 32, &prefix)
                 .expect("single 0..32");
-        assert_summary_equiv(&merged, &single, cfg.archetype.key());
+        assert_summary_equiv(&merged, &single, cfg.archetype.key(), 0.02);
 
         // Negative control: overlapping `[0..16) + [0..16)` must NOT match `[0..32)`.
         let dup_merged = merge_eval_summaries(&cfg, &part1, &part1).expect("dup merge");
@@ -485,7 +491,8 @@ fn select_deepen_batch_blends_frontier_and_coverage_and_fails_on_engine_mismatch
         obs.push(scr.observation);
         let hi = evaluate_cell_high(&space, cell, Some(&cards), None, &[], &params).expect("hi");
         let mut st = PersistedCellEvalState::default();
-        st.record_outcome(&cfg, &hi.eval_rows, &hi.ablation_rows);
+        st.record_outcome(&cfg, &hi.eval_rows, &hi.ablation_rows)
+            .expect("record outcome");
         states.insert(cfg.config_id(), st);
         obs.push(hi.observation);
         records.insert(cell, hi.record);
@@ -523,5 +530,333 @@ fn select_deepen_batch_blends_frontier_and_coverage_and_fails_on_engine_mismatch
     assert!(
         picked.iter().any(|&(c, _)| c == pt_cells[0]),
         "coverage/mode frontier should include under-sampled patron-tour cell"
+    );
+}
+
+#[test]
+fn promote_then_deepen_matches_single_high_eval_both_deck_modes() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let cell = space.enumerate_mode_cells(0)[0];
+    let cfg = cell_to_solo_config(&space, cell).expect("cfg");
+
+    for deck_mode in [SoloDeckMode::Canonical, SoloDeckMode::PerSeed] {
+        let cards = build_canonical_cards(deck_mode).expect("cards");
+        let base_params = EvalStageParams {
+            run_id: "r",
+            games: 2,
+            az_sims: 4,
+            oracle_games: 2,
+            base_mp_bgg: 7.40,
+            solo_voter_share: 0.22,
+        };
+        let promo = evaluate_cell_high(&space, cell, cards.as_ref(), None, &[], &base_params)
+            .expect("promo 2");
+        let mut st = PersistedCellEvalState::default();
+        st.record_outcome(&cfg, &promo.eval_rows, &promo.ablation_rows)
+            .expect("record promo");
+        let deepened = deepen_cell_high(&space, cell, 4, cards.as_ref(), None, &st, &base_params)
+            .expect("deepen 2->4");
+        let single_params = EvalStageParams {
+            games: 4,
+            oracle_games: 4,
+            ..base_params
+        };
+        let single = evaluate_cell_high(&space, cell, cards.as_ref(), None, &[], &single_params)
+            .expect("single 4");
+
+        let mut st_deep = PersistedCellEvalState::default();
+        st_deep
+            .record_outcome(
+                &cfg,
+                &deepened.cell_outcome.eval_rows,
+                &deepened.cell_outcome.ablation_rows,
+            )
+            .expect("record deep");
+        let mut st_single = PersistedCellEvalState::default();
+        st_single
+            .record_outcome(&cfg, &single.eval_rows, &single.ablation_rows)
+            .expect("record single");
+
+        for tier in ["rnd", "grd", "clb32", "exp128", "orc128"] {
+            // At n = 2+2 games, ratio-of-sums vs game-count-weighted mean of ratios can differ by
+            // ~1/48 (e.g. `(1.0 + 7/8)/2 = 0.9375` vs `11/12 = 0.9167`) because `solo_evaluations`
+            // omits raw `total_scoring_entries`; every exact metric stays within `1e-5` / bit-exact.
+            assert_summary_equiv(
+                &st_deep.summaries_by_tier[tier],
+                &st_single.summaries_by_tier[tier],
+                &format!("{}-{tier}", deck_mode.as_str()),
+                0.05,
+            );
+        }
+        assert_eq!(
+            st_deep.ablations_by_kind.len(),
+            st_single.ablations_by_kind.len()
+        );
+        for (kind, d_abl) in &st_deep.ablations_by_kind {
+            let s_abl = &st_single.ablations_by_kind[kind];
+            assert_eq!(d_abl.num_seeds, s_abl.num_seeds);
+            assert_close(
+                &format!("{kind}.wr_delta"),
+                d_abl.win_rate_delta,
+                s_abl.win_rate_delta,
+                1e-5,
+            );
+            assert_close(
+                &format!("{kind}.prog_delta"),
+                d_abl.progress_delta,
+                s_abl.progress_delta,
+                1e-5,
+            );
+            assert_close(
+                &format!("{kind}.policy_jsd"),
+                d_abl.policy_jsd,
+                s_abl.policy_jsd,
+                1e-5,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn resume_rejects_mismatched_deck_mode_and_preserves_db_rows() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-prov-mismatch-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave65.sqlite");
+    let stop = AtomicBool::new(false);
+
+    let mut args = BayesExploreArgs::with_defaults(db_path.clone(), None);
+    args.threads = 4;
+    args.batches = 1;
+    args.screen_budget = 1;
+    args.promote_budget = 1;
+    args.min_per_mode_screen = 1;
+    args.min_pairs_per_mode = 1;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.max_cell_games = 4;
+    args.oracle_games = 2;
+    args.deck_mode = SoloDeckMode::PerSeed;
+    args.seed_anchors = false;
+
+    let st1 = run_bayes_explore(args.clone(), &stop)
+        .await
+        .expect("initial per-seed run")
+        .expect("status");
+
+    let (notes_before, eval_count_before) = {
+        let w = SoloSqliteWriter::open(&db_path).await.expect("open");
+        let snap = {
+            let mut conn = w.pool().acquire().await.expect("conn");
+            SoloSqliteReader::read_dataset_snapshot(&mut conn)
+                .await
+                .expect("snap")
+        };
+        w.close(false).await;
+        (snap.run.expect("run").notes, snap.evals.len())
+    };
+
+    let mut wrong_args = args;
+    wrong_args.deck_mode = SoloDeckMode::Canonical;
+    let err = run_bayes_explore(wrong_args, &stop)
+        .await
+        .expect_err("mismatched deck_mode must fail closed");
+    assert!(err.to_string().contains("deck_mode mismatch"), "err={err}");
+
+    let (run_after, eval_count_after) = {
+        let w = SoloSqliteWriter::open(&db_path).await.expect("reopen");
+        let snap = {
+            let mut conn = w.pool().acquire().await.expect("conn");
+            SoloSqliteReader::read_dataset_snapshot(&mut conn)
+                .await
+                .expect("snap")
+        };
+        w.close(false).await;
+        (snap.run.expect("run"), snap.evals.len())
+    };
+    assert_eq!(run_after.run_id, st1.run_id);
+    assert_eq!(
+        run_after.notes, notes_before,
+        "solo_runs.notes must stay untouched"
+    );
+    assert_eq!(eval_count_after, eval_count_before);
+}
+
+#[test]
+fn strict_decode_rejects_corrupt_json_and_unmatched_mode_metrics() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let cell = space.enumerate_mode_cells(0)[0];
+    let cfg = cell_to_solo_config(&space, cell).expect("cfg");
+    let cfg_row = lablife_store::solo::SoloDatasetConfigRow {
+        config_id: cfg.config_id(),
+        archetype: cfg.archetype.key().to_owned(),
+        label: cfg.label.clone(),
+        is_control: false,
+        config_json: String::new(),
+        total: 0.0,
+        sk: 0.0,
+        dr: 0.0,
+        tn: 0.0,
+        ae: 0.0,
+        sf: 0.0,
+        mn: 0.0,
+        pass_phase0: false,
+        notes: String::new(),
+    };
+    let bad_ev = lablife_store::solo::SoloDatasetEvalRow {
+        config_id: cfg.config_id(),
+        agent_tier: "rnd".to_owned(),
+        num_games: 2,
+        win_rate: 0.0,
+        avg_turns: 8.0,
+        avg_progress_norm: 0.2,
+        zero_exit_rate: 0.0,
+        pure_rotary_rate: 0.0,
+        stall_rotary_rate: Some(0.0),
+        unique_coord_ratio: 1.0,
+        charm_cmd_pick_rate: 0.5,
+        charm_cmd_offer_rate: 1.0,
+        sanctuary_use_rate: 0.0,
+        clutch_rate: 0.0,
+        walking_dead_frac: 0.0,
+        avg_q_gap: 0.0,
+        avg_max_no_progress: 0.0,
+        min_power_pick_rate: 0.0,
+        defeat_reasons_json: "{broken".to_owned(),
+        power_offered_json: "[]".to_owned(),
+        power_picked_json: "[]".to_owned(),
+        mode_metrics_json: "{}".to_owned(),
+    };
+    assert!(
+        dataset_eval_to_summary_strict(&cfg_row, &bad_ev).is_err(),
+        "corrupt JSON must fail strict decode"
+    );
+
+    let snap = lablife_store::solo::SoloDatasetSnapshot {
+        run: None,
+        configs: vec![cfg_row],
+        evals: vec![bad_ev],
+        ablations: Vec::new(),
+    };
+    assert!(
+        load_persisted_eval_states(&snap).is_err(),
+        "load_persisted_eval_states must fail closed on corrupt eval row"
+    );
+
+    let cards = build_canonical_cards(SoloDeckMode::Canonical)
+        .expect("cards")
+        .expect("canonical");
+    let (p1, _) =
+        eval_tier_range_for_deck_mode(&cfg, Some(&cards), SoloAgentTier::Random, 0, 2, "mm")
+            .expect("p1");
+    let (mut p2, _) =
+        eval_tier_range_for_deck_mode(&cfg, Some(&cards), SoloAgentTier::Random, 2, 4, "mm")
+            .expect("p2");
+    p2.mode_metrics
+        .insert("extra_only_in_delta".to_owned(), 1.0);
+    assert!(
+        merge_eval_summaries(&cfg, &p1, &p2)
+            .expect_err("one-sided mode_metrics key must fail")
+            .to_string()
+            .contains("mismatched mode_metrics key")
+    );
+}
+
+#[test]
+fn deepen_backfills_missing_oracle_tier() {
+    let space = build_solo_multi_mode_space().expect("space");
+    let cell = space.enumerate_mode_cells(0)[0];
+    let cfg = cell_to_solo_config(&space, cell).expect("cfg");
+    let cards = build_canonical_cards(SoloDeckMode::Canonical)
+        .expect("cards")
+        .expect("canonical");
+    let params = EvalStageParams {
+        run_id: "r",
+        games: 2,
+        az_sims: 4,
+        oracle_games: 2,
+        base_mp_bgg: 7.40,
+        solo_voter_share: 0.22,
+    };
+    let promo = evaluate_cell_high(&space, cell, Some(&cards), None, &[], &params).expect("promo");
+    let mut st = PersistedCellEvalState::default();
+    st.record_outcome(&cfg, &promo.eval_rows, &promo.ablation_rows)
+        .expect("record");
+    st.summaries_by_tier.remove("orc128");
+    let deepened = deepen_cell_high(&space, cell, 4, Some(&cards), None, &st, &params)
+        .expect("deepen must backfill missing orc128");
+    assert_eq!(deepened.delta_oracle_games, 4);
+    assert!(
+        deepened
+            .cell_outcome
+            .eval_rows
+            .iter()
+            .any(|e| e.agent_tier == "orc128" && e.num_games == 4)
+    );
+}
+
+#[tokio::test]
+#[ignore = "read-only live Wave 6.5 positive control; set LABLIFE_VERIFY_WAVE65_DB"]
+async fn replay_live_wave65_rnd_matches_stored_bit_for_bit() {
+    let db_path = std::path::PathBuf::from(
+        std::env::var("LABLIFE_VERIFY_WAVE65_DB").expect("set LABLIFE_VERIFY_WAVE65_DB"),
+    );
+    let reader = SoloSqliteReader::open_read_only(&db_path)
+        .await
+        .expect("open wave65 ro");
+    let snap = {
+        let mut conn = reader.pool().acquire().await.expect("conn");
+        SoloSqliteReader::read_dataset_snapshot(&mut conn)
+            .await
+            .expect("snap")
+    };
+    reader.close().await;
+
+    let ev = snap
+        .evals
+        .iter()
+        .find(|e| e.agent_tier == "rnd" && e.num_games == 96)
+        .expect("find rnd 96 row");
+    let cfg_row = snap
+        .configs
+        .iter()
+        .find(|c| c.config_id == ev.config_id && !c.is_control)
+        .expect("find cfg row");
+    let stored = dataset_eval_to_summary_strict(cfg_row, ev).expect("strict decode");
+    let cfg: lablife_solo::config::SoloConfig =
+        serde_json::from_str(&cfg_row.config_json).expect("decode SoloConfig");
+    let prefix = super::eval_cell::mode_seed_prefix("high", cfg.archetype.key());
+    let (replayed, _) =
+        eval_tier_range_for_deck_mode(&cfg, None, SoloAgentTier::Random, 0, 96, &prefix)
+            .expect("replay rnd 0..96 per-seed");
+
+    assert_eq!(
+        replayed.power_offered, stored.power_offered,
+        "power_offered bit-exact"
+    );
+    assert_eq!(
+        replayed.power_picked, stored.power_picked,
+        "power_picked bit-exact"
+    );
+    assert_eq!(
+        replayed.defeat_reasons, stored.defeat_reasons,
+        "defeat_reasons bit-exact"
+    );
+    assert_close(
+        "win_rate",
+        f64::from(replayed.win_rate),
+        f64::from(stored.win_rate),
+        1e-6,
+    );
+    assert_close(
+        "avg_turns",
+        f64::from(replayed.avg_turns),
+        f64::from(stored.avg_turns),
+        1e-6,
+    );
+    eprintln!(
+        "LIVE WAVE 6.5 REPLAY OK: {} ({}) power_offered/power_picked/defeat_reasons BIT-EXACT!",
+        cfg_row.label, cfg_row.config_id
     );
 }

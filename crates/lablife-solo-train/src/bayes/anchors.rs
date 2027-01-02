@@ -129,7 +129,7 @@ pub(super) async fn run_batch0_anchors(
         persisted_states
             .entry(hi.config_row.config_id.clone())
             .or_default()
-            .record_outcome(&cfg, &hi.eval_rows, &hi.ablation_rows);
+            .record_outcome(&cfg, &hi.eval_rows, &hi.ablation_rows)?;
         println!(
             "  [ANCH-HI  b{cur_iter}] {:<52} | S={:5.1} | BGG={:.3} | abls={}",
             hi.record.label,
