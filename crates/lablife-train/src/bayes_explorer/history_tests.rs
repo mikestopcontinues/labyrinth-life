@@ -2,7 +2,7 @@ use super::batch_builder::build_batch_from_plan;
 use super::snapshot_bgg::run_stage4_and_stage5;
 use super::snapshot_mc::run_stage3_mc;
 use super::snapshot_plan::build_snapshot_plan;
-use super::snapshot_pool::{build_active_pool, make_historical_grid_config};
+use super::snapshot_pool::build_active_pool;
 use super::snapshot_rows::{build_config_rows, build_target_curve_rows};
 use super::surrogate_fit::fit_surrogate_stage;
 use super::target_opt::{Stage25Context, Stage25Scratch, evaluate_config_target_opt};
@@ -52,7 +52,7 @@ fn mk_empty_deck() -> AvatarCohortDeck {
     }
 }
 
-fn mk_measured_cell(
+pub(super) fn mk_measured_cell(
     axes: &RulesLabAxes,
     players: usize,
     target: i16,
@@ -149,7 +149,7 @@ fn mk_measured_cell(
     }
 }
 
-fn insert_ruleset_cells(
+pub(super) fn insert_ruleset_cells(
     measured: &mut BTreeMap<String, CellOutput>,
     axes: &RulesLabAxes,
     pareto_mean: f32,
@@ -166,17 +166,17 @@ fn insert_ruleset_cells(
     }
 }
 
-struct PipelineRunOutput {
-    pool_stage: super::snapshot_pool::ActivePoolStage,
-    plan_stage: super::snapshot_plan::PlanStageOutput,
-    rows_out: super::snapshot_rows::ConfigRowsOutput,
-    curves: Vec<lablife_store::mp::SqliteTargetCurveRow>,
-    carry_over: HashMap<BoardId, Vec<String>>,
-    snapshot_plan: SnapshotPlan,
-    space: CartesianSpace,
+pub(super) struct PipelineRunOutput {
+    pub(super) pool_stage: super::snapshot_pool::ActivePoolStage,
+    pub(super) plan_stage: super::snapshot_plan::PlanStageOutput,
+    pub(super) rows_out: super::snapshot_rows::ConfigRowsOutput,
+    pub(super) curves: Vec<lablife_store::mp::SqliteTargetCurveRow>,
+    pub(super) carry_over: HashMap<BoardId, Vec<String>>,
+    pub(super) snapshot_plan: SnapshotPlan,
+    pub(super) space: CartesianSpace,
 }
 
-fn run_pipeline_stages(
+pub(super) fn run_pipeline_stages(
     sweep_cfg: &SweepConfig,
     measured: &BTreeMap<String, CellOutput>,
 ) -> PipelineRunOutput {
@@ -317,7 +317,12 @@ fn run_pipeline_stages(
     }
 }
 
-fn mk_sweep_cfg(axes: SweepAxesConfig, min: i16, max: i16, batch_games: usize) -> SweepConfig {
+pub(super) fn mk_sweep_cfg(
+    axes: SweepAxesConfig,
+    min: i16,
+    max: i16,
+    batch_games: usize,
+) -> SweepConfig {
     SweepConfig {
         schema_version: 4,
         updated_at: "2027-01-02T00:00:00Z".to_owned(),
@@ -340,11 +345,11 @@ fn mk_sweep_cfg(axes: SweepAxesConfig, min: i16, max: i16, batch_games: usize) -
     }
 }
 
-fn vec_s(xs: &[&str]) -> Vec<String> {
+pub(super) fn vec_s(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| (*s).to_owned()).collect()
 }
 
-fn mk_baseline_axes() -> RulesLabAxes {
+pub(super) fn mk_baseline_axes() -> RulesLabAxes {
     let mut ax = RulesLabAxes::canonical_baseline();
     ax.board = "open".to_owned();
     ax.hazard_move = "stop".to_owned();
@@ -361,48 +366,6 @@ fn mk_baseline_axes() -> RulesLabAxes {
     ax.side_hustle_mode = "off".to_owned();
     ax.greed_reinvention = "off".to_owned();
     ax
-}
-
-#[test]
-fn make_historical_grid_config_matches_cartesian_space_exactly() {
-    let sweep_cfg = mk_sweep_cfg(
-        SweepAxesConfig {
-            board: vec_s(&["open", "pm18"]),
-            hazard_move: vec_s(&["stop", "ricochet"]),
-            fresh_hex: vec_s(&["off", "once-per-turn"]),
-            goal_swap: vec_s(&["blind-top", "draw2-pick1"]),
-            sanctuary_slot: vec_s(&["none", "know-how", "luck", "philosophy"]),
-            sanctuary_mode: vec_s(&["self-or-perim", "card-only"]),
-            luck: vec_s(&["draw3-keep3", "replace-hand"]),
-            philosophy_mode: vec_s(&["discard-blind-top", "keep-goal-hand"]),
-            command: vec_s(&["canon5", "hijack3"]),
-            stealth_mode: vec_s(&["white-only", "local-teleport"]),
-            charm_mode: vec_s(&["flip-only", "peek-and-swap"]),
-            chapters_mode: vec_s(&["off", "three-act-33-66"]),
-            side_hustle_mode: vec_s(&["off", "greed-only"]),
-            greed_reinvention: vec_s(&["off", "on"]),
-        },
-        12,
-        28,
-        60,
-    );
-    let space = CartesianSpace::from_sweep_config(sweep_cfg).expect("space");
-    for idx in (0..space.per_board_total).step_by(97) {
-        for &bd in &space.boards {
-            let expected = space.decode_index(bd, idx);
-            let actual =
-                make_historical_grid_config(&expected.axes, space.target_range).expect("hist cfg");
-            assert_eq!(actual.id, expected.id);
-            assert_eq!(actual.key, expected.key);
-            assert_eq!(actual.label, expected.label);
-            assert_eq!(actual.board, expected.board);
-            assert_eq!(actual.target_seg, expected.target_seg);
-            assert_eq!(actual.ladder_id, expected.ladder_id);
-            assert_eq!(actual.targets_by_p, expected.targets_by_p);
-            assert_eq!(actual.coherent, expected.coherent);
-            assert_eq!(actual.axes, expected.axes);
-        }
-    }
 }
 
 #[test]
@@ -464,7 +427,7 @@ fn narrowed_sweep_preserves_historical_measured_rows_with_zero_gpu_weight_exact_
     assert_eq!(pool_stage.pool.len(), 4);
     assert_eq!(rows_out.sqlite_config_rows.len(), 4);
     assert_eq!(rows_out.total_measured_configs, 1);
-    assert_eq!(rows_out.historical_measured_configs, 3);
+    assert_eq!(rows_out.all_measured_configs, 3);
     assert_eq!(plan_stage.unmeas_board_count[&BoardId::Open], 1);
 
     let key_active = format!("{}|opt", rule_only_key(&active_meas));
@@ -558,9 +521,8 @@ fn narrowed_sweep_preserves_history_and_active_sym_scout_in_lazy_mode() {
     hist_pm18.hazard_move = "ricochet".to_owned();
 
     let mut measured = BTreeMap::new();
-    // Sym-only scout with games_per_match = 0, sym_games = 3 (missed by find_active_measured_configs).
-    let mut sym_cell = mk_measured_cell(&active_scout, 4, 18, 3, 0, 75.0);
-    sym_cell.row.games_per_match = 0;
+    // Realistic Sym-only active scout (`games_per_match == effective_games() == 3`).
+    let sym_cell = mk_measured_cell(&active_scout, 4, 18, 3, 0, 75.0);
     measured.insert(sym_cell.cell_key.clone(), sym_cell);
     insert_ruleset_cells(&mut measured, &hist_pm18, 92.0);
 
@@ -598,6 +560,8 @@ fn narrowed_sweep_preserves_history_and_active_sym_scout_in_lazy_mode() {
         plan_stage,
         rows_out,
         carry_over,
+        snapshot_plan,
+        space,
         ..
     } = run_pipeline_stages(&lazy_cfg, &measured);
 
@@ -646,5 +610,27 @@ fn narrowed_sweep_preserves_history_and_active_sym_scout_in_lazy_mode() {
         if let Some(co) = carry_over.get(&bd) {
             assert!(!co.contains(&key_hist_pm18));
         }
+    }
+
+    let board_weights = space.board_weights();
+    let batch = build_batch_from_plan(
+        1,
+        &snapshot_plan,
+        &lazy_cfg,
+        &space,
+        &board_weights,
+        &measured,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        &[],
+    );
+    assert!(!batch.tasks.is_empty());
+    for task in &batch.tasks {
+        let tk = format!("{}|opt", rule_only_key(&task.axes));
+        assert_ne!(
+            tk, key_hist_pm18,
+            "lazy batch_builder scheduled inactive historical config {tk}"
+        );
     }
 }

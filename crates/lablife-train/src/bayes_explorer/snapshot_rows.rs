@@ -18,7 +18,7 @@ pub(super) struct ConfigRowsOutput {
     pub(super) sqlite_config_rows: Vec<SqliteConfigRow>,
     pub(super) measured_by_board: HashMap<BoardId, usize>,
     pub(super) total_measured_configs: usize,
-    pub(super) historical_measured_configs: usize,
+    pub(super) all_measured_configs: usize,
     pub(super) total_measured_cells: usize,
     pub(super) settled_count: usize,
 }
@@ -338,13 +338,13 @@ pub(super) fn build_config_rows(
     let mut measured_by_board: HashMap<BoardId, usize> =
         BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
     let mut total_measured_configs = 0usize;
-    let mut historical_measured_configs = 0usize;
+    let mut all_measured_configs = 0usize;
     let mut total_measured_cells = 0usize;
     let mut settled_count = 0usize;
     let mut sqlite_config_rows: Vec<SqliteConfigRow> = Vec::with_capacity(built_rows.len());
     for (row, is_meas, in_active, bd, mc, is_set) in built_rows {
         if is_meas {
-            historical_measured_configs += 1;
+            all_measured_configs += 1;
             if in_active {
                 *measured_by_board.entry(bd).or_insert(0) += 1;
                 total_measured_configs += 1;
@@ -363,7 +363,7 @@ pub(super) fn build_config_rows(
         sqlite_config_rows,
         measured_by_board,
         total_measured_configs,
-        historical_measured_configs,
+        all_measured_configs,
         total_measured_cells,
         settled_count,
     })
@@ -431,8 +431,13 @@ pub(super) fn build_target_curve_rows(
             target_opts[ci].distinct_targets_measured >= 2 && !curve_persist_set.contains(&ci)
         })
         .collect();
-    multi_target_stats
-        .sort_by(|&a, &b| stats_per_cfg[b].j_mean.total_cmp(&stats_per_cfg[a].j_mean));
+    multi_target_stats.sort_by(|&a, &b| {
+        let sa = &stats_per_cfg[a];
+        let sb = &stats_per_cfg[b];
+        usize::from(pool_stage.in_active_sweep[sb.ci])
+            .cmp(&usize::from(pool_stage.in_active_sweep[sa.ci]))
+            .then_with(|| sb.j_mean.total_cmp(&sa.j_mean))
+    });
     for idx in multi_target_stats.into_iter().take(400) {
         curve_persist_set.insert(stats_per_cfg[idx].ci);
     }

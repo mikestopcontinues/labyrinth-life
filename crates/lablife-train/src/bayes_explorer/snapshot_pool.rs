@@ -140,9 +140,10 @@ pub(super) fn make_historical_grid_config(
     })
 }
 
-/// Stage 1: Builds the active evaluation pool (1 row per unique ruleset) plus ALL historically
-/// measured configs outside the active `sweep-config.json` mask (marked `in_active_sweep = false`
-/// so downstream acquisition strictly ignores them while `mp-sweep.sqlite` retains full evidence).
+/// Stage 1: Builds the active evaluation pool (1 row per unique ruleset) plus all historically
+/// skill-measured configs (`cell_has_skill_data`) outside the active `sweep-config.json` mask
+/// (marked `in_active_sweep = false` so downstream acquisition strictly ignores them while
+/// `mp-sweep.sqlite` retains real evidence without bloating on 0-skill Sym micro-scouts).
 #[allow(clippy::if_not_else)]
 pub(super) fn build_active_pool(
     ctx: &SnapshotCtx<'_>,
@@ -161,7 +162,8 @@ pub(super) fn build_active_pool(
         0x27d4_eb2fu32 ^ ((ctx.iteration.wrapping_add(1) as u32).wrapping_mul(2_246_822_519)),
     );
 
-    // Pre-index measured targets and one representative `RulesetAxes` per `rule_only_key`
+    // Pre-index measured targets (all WAL cells for surrogate fitting and active targeting)
+    // and one representative `RulesetAxes` per skill-measured rule (`cell_has_skill_data`).
     let t_min = ctx.space.target_range.min;
     let t_max = ctx.space.target_range.max;
     let coarse_step = ctx.space.target_range.coarse_step;
@@ -174,7 +176,9 @@ pub(super) fn build_active_pool(
         let p = h.row.players.clamp(2, 6);
         let t = h.row.target;
         let rk = rule_only_key(&h.row.axes);
-        rep_axes_by_rule.entry(rk.clone()).or_insert(&h.row.axes);
+        if cell_has_skill_data(h) {
+            rep_axes_by_rule.entry(rk.clone()).or_insert(&h.row.axes);
+        }
         measured_targets_by_rule.entry(rk).or_default().push((p, t));
     }
 
@@ -320,21 +324,16 @@ pub(super) fn build_active_pool(
         }
     }
 
-    // Retain 100% of historically measured configs outside the active sweep mask (and in LAZY
-    // mode, catch any active Sym-only scout missed by `find_active_measured_configs`).
+    // Retain 100% of real skill-measured historical configs (`cell_has_skill_data`) outside the
+    // active sweep mask. Inactive Sym-only 0-skill micro-scouts stay out of `pool` and
+    // `mp-sweep.sqlite` (`option_perf` ignores them and `fit_surrogate_stage` trains directly on
+    // 100% of `ctx.measured`), keeping live publishes and SQLite compact. Active Sym-only scouts
+    // already enter via `enumerate_all` / `find_active_measured_configs` because
+    // `effective_games() == sym.max(ec).max(cp)`.
     let mut skipped_historical = 0usize;
     for (rk, rep_ax) in rep_axes_by_rule {
         let key = format!("{rk}|opt");
         if pool_keys_set.contains(&key) {
-            continue;
-        }
-        if is_lazy_mode && let Some(active_cfg) = ctx.space.parse_active_key(&key) {
-            if let Some(s) = measured_keys_by_board.get_mut(&active_cfg.board) {
-                s.insert(active_cfg.key.clone());
-            }
-            active_keys_set.insert(active_cfg.key.clone());
-            pool_keys_set.insert(active_cfg.key.clone());
-            pool_map.insert(active_cfg.key.clone(), active_cfg);
             continue;
         }
         if let Some(hist_cfg) = make_historical_grid_config(rep_ax, ctx.space.target_range) {
