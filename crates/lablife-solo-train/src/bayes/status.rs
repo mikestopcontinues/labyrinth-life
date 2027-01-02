@@ -40,6 +40,12 @@ pub struct ModeStatusRow {
     pub appeal_delta_sd: f64,
     pub inversion_rate: f64,
     pub mean_high_minus_clb32: f64,
+    #[serde(default)]
+    pub deepened: usize,
+    #[serde(default)]
+    pub mean_high_games: f64,
+    #[serde(default)]
+    pub max_high_games: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +73,10 @@ pub struct BayesStatusSnapshot {
     pub total_coherent_cells: usize,
     #[serde(default)]
     pub active_grid_size: usize,
+    #[serde(default)]
+    pub max_cell_games: u32,
+    #[serde(default)]
+    pub deepened_cells: usize,
     #[serde(default)]
     pub config_updated_at: Option<String>,
     #[serde(default)]
@@ -119,6 +129,8 @@ pub struct StatusWriteCtx<'a> {
     pub active_mask: Option<&'a MultiModeActiveMask>,
     pub config_updated_at: Option<&'a str>,
     pub warning: Option<&'a str>,
+    pub promote_games: u32,
+    pub max_cell_games: u32,
 }
 
 /// Builds and atomically writes `<db-stem>-status.json` next to `ctx.db_path`.
@@ -141,9 +153,12 @@ pub fn write_status_snapshot(
         active_mask,
         config_updated_at,
         warning,
+        promote_games,
+        max_cell_games,
     } = *ctx;
     let mut modes = Vec::with_capacity(space.mode_count());
     let mut total_coherent_cells = 0usize;
+    let mut total_deepened_cells = 0usize;
     let mut fallback_enabled_modes = Vec::with_capacity(space.mode_count());
     for m_idx in 0..space.mode_count() {
         let mode_id = space.mode_id(m_idx).unwrap_or("").to_owned();
@@ -173,6 +188,20 @@ pub fn write_status_snapshot(
             let mean_d = high_deltas.iter().map(|&(d, _)| d).sum::<f64>() / n;
             (inv, mean_d)
         };
+        let high_depths: Vec<u32> = records
+            .values()
+            .filter(|r| r.cell.mode_idx == m_idx && r.fidelity == EvalFidelity::High)
+            .filter_map(|r| r.high_games)
+            .collect();
+        let deepened = high_depths.iter().filter(|&&g| g > promote_games).count();
+        total_deepened_cells += deepened;
+        let (mean_high_games, max_high_games) = if high_depths.is_empty() {
+            (0.0, 0)
+        } else {
+            let sum: u64 = high_depths.iter().map(|&g| u64::from(g)).sum();
+            let max_g = high_depths.iter().copied().max().unwrap_or(0);
+            (sum as f64 / high_depths.len() as f64, max_g)
+        };
         modes.push(ModeStatusRow {
             mode_id,
             total_cells,
@@ -187,6 +216,9 @@ pub fn write_status_snapshot(
             appeal_delta_sd,
             inversion_rate,
             mean_high_minus_clb32,
+            deepened,
+            mean_high_games,
+            max_high_games,
         });
     }
     let active_grid_size =
@@ -268,6 +300,8 @@ pub fn write_status_snapshot(
         iteration,
         total_coherent_cells,
         active_grid_size,
+        max_cell_games,
+        deepened_cells: total_deepened_cells,
         config_updated_at: config_updated_at.map(str::to_owned),
         enabled_modes,
         warning: warning.map(str::to_owned),

@@ -100,7 +100,10 @@ pub fn archive_screen_rows_from_dataset(
     out
 }
 
-fn dataset_eval_to_summary(row: &SoloDatasetConfigRow, ev: &SoloDatasetEvalRow) -> SoloEvalSummary {
+pub(super) fn dataset_eval_to_summary(
+    row: &SoloDatasetConfigRow,
+    ev: &SoloDatasetEvalRow,
+) -> SoloEvalSummary {
     let defeat_reasons: BTreeMap<String, u32> =
         serde_json::from_str(&ev.defeat_reasons_json).unwrap_or_default();
     let power_offered: [u32; 16] = serde_json::from_str(&ev.power_offered_json)
@@ -290,6 +293,7 @@ pub fn reconstruct_from_snapshot(
                     audience: bundle.audience,
                     high_minus_clb32: None,
                     is_inverted: None,
+                    high_games: None,
                 },
             );
         }
@@ -342,6 +346,7 @@ pub fn reconstruct_from_snapshot(
                     audience: bundle.audience,
                     high_minus_clb32,
                     is_inverted,
+                    high_games: Some(hv.num_games.max(1) as u32),
                 },
             );
         }

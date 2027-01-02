@@ -1,15 +1,20 @@
-//! Unified 2-stage multi-fidelity Cross-Mode Solo Bayesian Explorer (`lablife-solo-az bayes-explore`).
+//! Continuous multi-rung solo deepening explorer (`lablife-solo-az bayes-explore`).
 //!
 //! 100% CPU/Rayon (never acquires `GpuLease`):
 //! - Stage A (`EvalFidelity::Screen`): strictly `(Rnd, Grd, Clb32)` scored via
 //!   `compute_solo_screen_score` (no weak 0-sim `Pol` inversion).
 //! - Stage B (`EvalFidelity::High`): `Exp128` + `Orc128` by default (OOD-free), or explicit
 //!   `--model <path>` for neural `AZ` + `Oracle`, plus namespaced paired-CRN ablations (`MN`).
-//! - Seeds a Batch-0 anchor & control wave (7 in-grid configs) on fresh DBs, persists atomically
-//!   via `SoloSqliteWriter::upsert_cell_atomic`, resumes cleanly with monotonic `iteration` and
-//!   exact `screen_*` score reconstruction, hot-reloads `solo-sweep-config.json` each batch, and
-//!   writes `<db-stem>-status.json` each batch.
+//! - Phase 2 (Continuous Deepening): once active masked cells reach `promote_games`, keeps
+//!   deepening along a doubling seed ladder (`96 -> 192 -> 384 -> 768`, `orc128` `64 -> 128 ->
+//!   256 -> 512`) using disjoint CRN seed slices and exact sufficient-statistic merging.
 
+mod anchors;
+mod deepen;
+mod deepen_merge;
+mod deepen_select;
+#[cfg(test)]
+mod deepen_tests;
 mod eval_cell;
 mod snapshot;
 mod space;
@@ -21,22 +26,27 @@ mod sweep_tests;
 #[cfg(test)]
 mod tests;
 
+pub use deepen_merge::DEFAULT_MAX_CELL_GAMES;
 pub use eval_cell::{
     DEFAULT_SOLO_VOTER_SHARE, evaluate_audience_bundle, to_config_row, to_eval_row, to_score_row,
 };
 use space::{build_solo_multi_mode_space, cell_to_solo_config};
-use space_map::{crowned_v7_anchor_configs, solo_config_to_cell};
-pub use space_map::{signature_ablations_for, wave6_champion_seed_configs};
+pub use space_map::signature_ablations_for;
 pub use status::BayesStatusSnapshot;
 
 use crate::deck_mode::{SoloDeckMode, build_canonical_cards};
 use crate::provenance::{capture_run_metadata_exact, compute_file_sha256};
+use anchors::run_batch0_anchors;
 use anyhow::{Context, Result};
-use eval_cell::{EvalStageParams, evaluate_cell_high, evaluate_cell_screen};
+use deepen::deepen_cell_high;
+use deepen_merge::{PersistedCellEvalState, load_persisted_eval_states, replace_high_observation};
+use deepen_select::{DeepenBatchConfig, select_deepen_batch};
+use eval_cell::{EvalStageParams, EvaluatedCellRecord, evaluate_cell_high, evaluate_cell_screen};
 use lablife_audience::solo_space::solo_wave6_default_sampler_config;
 use lablife_lab::surrogate::{
-    MultiModeBatchConfig, MultiModeCellId, MultiModeSamplerConfig, MultiModeSurrogateConfig,
-    fit_multi_mode_surrogate, select_multi_mode_batch_masked,
+    MultiModeBatchConfig, MultiModeCellId, MultiModeFactorSpace, MultiModeObservation,
+    MultiModeSamplerConfig, MultiModeSurrogate, MultiModeSurrogateConfig, fit_multi_mode_surrogate,
+    select_multi_mode_batch_masked,
 };
 use lablife_solo_ai::SoloFastNet;
 use lablife_store::solo::{SoloEvalRow, SoloSqliteReader, SoloSqliteWriter};
@@ -58,6 +68,7 @@ pub struct BayesExploreArgs {
     pub promote_budget: usize,
     pub screen_games: u32,
     pub promote_games: u32,
+    pub max_cell_games: u32,
     pub az_sims: usize,
     pub oracle_games: u32,
     pub frontier_alpha: f64,
@@ -85,6 +96,7 @@ impl BayesExploreArgs {
             promote_budget: d.promote_budget,
             screen_games: 32,
             promote_games: 96,
+            max_cell_games: DEFAULT_MAX_CELL_GAMES,
             az_sims: 128,
             oracle_games: 64,
             frontier_alpha: d.frontier_alpha,
@@ -107,6 +119,13 @@ impl BayesExploreArgs {
         if self.promote_games == 0 {
             anyhow::bail!("--promote-games must be > 0");
         }
+        if self.max_cell_games < self.promote_games {
+            anyhow::bail!(
+                "--max-cell-games ({}) must be >= --promote-games ({})",
+                self.max_cell_games,
+                self.promote_games
+            );
+        }
         if self.oracle_games == 0 {
             anyhow::bail!("--oracle-games must be > 0");
         }
@@ -117,7 +136,40 @@ impl BayesExploreArgs {
     }
 }
 
-/// Runs the resumable 2-stage multi-fidelity cross-mode solo Bayesian explorer (CPU/Rayon only).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_status(
+    args: &BayesExploreArgs,
+    run_id: &str,
+    state: &str,
+    engine_mode: &str,
+    deck_mode: &str,
+    host: &str,
+    iteration: usize,
+    sweep_state: &SweepReloadState,
+    space: &MultiModeFactorSpace,
+    surrogate: &MultiModeSurrogate,
+    records: &HashMap<MultiModeCellId, EvaluatedCellRecord>,
+) -> Result<BayesStatusSnapshot> {
+    let ctx = status::StatusWriteCtx {
+        db_path: &args.db,
+        run_id,
+        state,
+        engine_mode,
+        deck_mode,
+        host,
+        iteration,
+        base_mp_bgg: args.base_mp_bgg,
+        solo_voter_share: args.solo_voter_share,
+        active_mask: sweep_state.active_mask.as_ref(),
+        config_updated_at: sweep_state.config_updated_at.as_deref(),
+        warning: sweep_state.warning.as_deref(),
+        promote_games: args.promote_games,
+        max_cell_games: args.max_cell_games,
+    };
+    status::write_status_snapshot(&ctx, space, surrogate, records)
+}
+
+/// Runs the resumable continuous multi-rung cross-mode solo Bayesian explorer (CPU/Rayon only).
 pub async fn run_bayes_explore(
     args: BayesExploreArgs,
     stop_flag: &AtomicBool,
@@ -138,9 +190,9 @@ pub async fn run_bayes_explore(
     } else {
         (None, None)
     };
-    let engine_mode = if net.is_some() { "neural" } else { "heuristic" };
+    let is_neural = net.is_some();
+    let engine_mode = if is_neural { "neural" } else { "heuristic" };
     let deck_mode_str = args.deck_mode.as_str();
-
     let canonical_cards = build_canonical_cards(args.deck_mode)?;
     let space = build_solo_multi_mode_space()?;
     let cli_sampler = MultiModeSamplerConfig {
@@ -158,24 +210,22 @@ pub async fn run_bayes_explore(
     sweep_state.ensure_valid_initial_load()?;
 
     let writer = SoloSqliteWriter::open(&args.db).await?;
-
     let snapshot = {
         let mut conn = writer.pool().acquire().await?;
         SoloSqliteReader::read_dataset_snapshot(&mut conn).await?
     };
 
-    // Reuse existing `bayes-explore` run_id on resume so `read_dataset_snapshot` keeps seeing
-    // all previously screened & promoted cells across restarts.
     let run_meta = capture_run_metadata_exact(
         format!("lablife-solo-az bayes-explore --deck-mode {deck_mode_str}"),
         &format!(
-            "engine={engine_mode};deck={deck_mode_str};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};oracle={};az_sims={}",
+            "engine={engine_mode};deck={deck_mode_str};modes=4;cells={};alpha={:.2};screen={}/{};promote={}/{};max_cell={};oracle={};az_sims={}",
             space.enumerate_coherent_cells().len(),
             args.frontier_alpha,
             args.screen_budget,
             args.screen_games,
             args.promote_budget,
             args.promote_games,
+            args.max_cell_games,
             args.oracle_games,
             args.az_sims
         ),
@@ -189,7 +239,7 @@ pub async fn run_bayes_explore(
         .filter(|id| id.starts_with("bayes-explore"))
         .unwrap_or_else(|| format!("bayes-explore-{}", run_meta.run_id));
     let notes = format!(
-        "Cross-Mode Solo Bayes Explorer | engine={engine_mode} | deck={deck_mode_str} | model={} | cells={} | screen={}x{} | promote={}x{} | oracle={} | az_sims={}",
+        "Cross-Mode Solo Bayes Explorer | engine={engine_mode} | deck={deck_mode_str} | model={} | cells={} | screen={}x{} | promote={}x{} | max_cell={} | oracle={} | az_sims={}",
         args.model
             .as_ref()
             .map_or("none(heuristic)", |p| p.to_str().unwrap_or("custom")),
@@ -198,6 +248,7 @@ pub async fn run_bayes_explore(
         args.screen_games,
         args.promote_budget,
         args.promote_games,
+        args.max_cell_games,
         args.oracle_games,
         args.az_sims
     );
@@ -205,13 +256,18 @@ pub async fn run_bayes_explore(
         .insert_run(&run_id, &run_meta, i64::from(args.promote_games), &notes)
         .await?;
 
-    let (mut observations, mut records) = reconstruct_from_snapshot(
+    let (mut observations, mut records): (
+        Vec<MultiModeObservation>,
+        HashMap<MultiModeCellId, EvaluatedCellRecord>,
+    ) = reconstruct_from_snapshot(
         &space,
         &snapshot.configs,
         &snapshot.evals,
         args.base_mp_bgg,
         args.solo_voter_share,
     )?;
+    let mut persisted_states: HashMap<String, PersistedCellEvalState> =
+        load_persisted_eval_states(&snapshot);
     let mut screen_archives: HashMap<String, Vec<SoloEvalRow>> = HashMap::new();
     for cfg_row in &snapshot.configs {
         if !cfg_row.is_control {
@@ -235,140 +291,33 @@ pub async fn run_bayes_explore(
         resumed_obs = observations.len(),
         resumed_records = records.len(),
         resumed_iter = iter,
+        max_cell_games = args.max_cell_games,
         "Starting cross-mode solo bayes-explore"
     );
 
     let sur_cfg = MultiModeSurrogateConfig::default();
-    let mut last_status: Option<BayesStatusSnapshot> = None;
     let mut stopped_by_signal = false;
-
-    // Batch-0 anchor & control wave on fresh DBs (prevents cold-start corner bias and mode starvation).
-    if observations.is_empty()
-        && (args.seed_anchors || args.seed_champions)
-        && !stop_flag.load(Ordering::SeqCst)
-    {
-        let mut seed_cfgs = Vec::new();
-        if args.seed_anchors {
-            seed_cfgs.extend(crowned_v7_anchor_configs());
-        }
-        if args.seed_champions {
-            seed_cfgs.extend(wave6_champion_seed_configs());
-        }
-        let mut seen_cells = std::collections::HashSet::new();
-        let mut anchor_cells: Vec<MultiModeCellId> = seed_cfgs
-            .into_iter()
-            .filter_map(|c| solo_config_to_cell(&space, &c))
-            .filter(|cell| seen_cells.insert(*cell))
-            .collect();
-        if let Some(ref mask) = sweep_state.active_mask {
-            anchor_cells.retain(|c| mask.is_cell_active(*c));
-        }
-        if anchor_cells.is_empty() {
-            tracing::info!(
-                "Skipping Batch-0 anchors: active sweep mask excludes all seed anchor cells"
-            );
-        } else {
-            iter += 1;
-            let bt0 = Instant::now();
-            for cell in anchor_cells {
-                if stop_flag.load(Ordering::SeqCst) {
-                    stopped_by_signal = true;
-                    break;
-                }
-                let screen_params = EvalStageParams {
-                    run_id: &run_id,
-                    games: args.screen_games,
-                    az_sims: args.az_sims,
-                    oracle_games: args.oracle_games,
-                    base_mp_bgg: args.base_mp_bgg,
-                    solo_voter_share: args.solo_voter_share,
-                };
-                let scr =
-                    evaluate_cell_screen(&space, cell, canonical_cards.as_ref(), &screen_params)?;
-                let arch = archive_screen_rows(&scr.eval_rows);
-                writer
-                    .upsert_cell_atomic(&scr.config_row, &scr.eval_rows, &scr.score_row, &[])
-                    .await?;
-                screen_archives.insert(scr.config_row.config_id.clone(), arch.clone());
-                println!(
-                    "  [ANCH-SCR b{iter}] {:<52} | S={:5.1} | BGG={:.3}",
-                    scr.record.label, scr.record.score, scr.record.audience.solo_bgg
-                );
-                observations.push(scr.observation);
-                records.insert(scr.record.cell, scr.record);
-
-                if stop_flag.load(Ordering::SeqCst) {
-                    stopped_by_signal = true;
-                    break;
-                }
-                let high_params = EvalStageParams {
-                    run_id: &run_id,
-                    games: args.promote_games,
-                    az_sims: args.az_sims,
-                    oracle_games: args.oracle_games,
-                    base_mp_bgg: args.base_mp_bgg,
-                    solo_voter_share: args.solo_voter_share,
-                };
-                let hi = evaluate_cell_high(
-                    &space,
-                    cell,
-                    canonical_cards.as_ref(),
-                    net.as_ref(),
-                    &arch,
-                    &high_params,
-                )?;
-                writer
-                    .upsert_cell_atomic(
-                        &hi.config_row,
-                        &hi.eval_rows,
-                        &hi.score_row,
-                        &hi.ablation_rows,
-                    )
-                    .await?;
-                println!(
-                    "  [ANCH-HI  b{iter}] {:<52} | S={:5.1} | BGG={:.3} | abls={}",
-                    hi.record.label,
-                    hi.record.score,
-                    hi.record.audience.solo_bgg,
-                    hi.ablation_rows.len()
-                );
-                observations.push(hi.observation);
-                records.insert(hi.record.cell, hi.record);
-            }
-
-            let updated_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
-                .context("fit multi-mode solo surrogate after Batch-0 anchors")?;
-            let state_label = if stopped_by_signal {
-                "stopped"
-            } else {
-                "running"
-            };
-            let status_ctx = status::StatusWriteCtx {
-                db_path: &args.db,
-                run_id: &run_id,
-                state: state_label,
-                engine_mode,
-                deck_mode: deck_mode_str,
-                host: &run_meta.host,
-                iteration: iter,
-                base_mp_bgg: args.base_mp_bgg,
-                solo_voter_share: args.solo_voter_share,
-                active_mask: sweep_state.active_mask.as_ref(),
-                config_updated_at: sweep_state.config_updated_at.as_deref(),
-                warning: sweep_state.warning.as_deref(),
-            };
-            let st =
-                status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
-            println!(
-                "=== Batch-0 Anchors (iter {iter}) done in {:.1}s | records={} | pareto={} (HV={:.3}) ===",
-                bt0.elapsed().as_secs_f32(),
-                records.len(),
-                st.pareto_frontier.len(),
-                st.pareto_hypervolume
-            );
-            last_status = Some(st);
-        }
-    }
+    let mut last_status = run_batch0_anchors(
+        &args,
+        &run_id,
+        engine_mode,
+        deck_mode_str,
+        &run_meta.host,
+        &mut iter,
+        &space,
+        &sur_cfg,
+        &sweep_state,
+        &writer,
+        canonical_cards.as_ref(),
+        net.as_ref(),
+        &mut screen_archives,
+        &mut persisted_states,
+        &mut observations,
+        &mut records,
+        stop_flag,
+        &mut stopped_by_signal,
+    )
+    .await?;
 
     let mut adaptive_batches_done = 0usize;
     loop {
@@ -438,22 +387,18 @@ pub async fn run_bayes_explore(
                 iter = next_iter;
                 let updated = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
                     .context("refit multi-mode solo surrogate before shutdown")?;
-                let ctx = status::StatusWriteCtx {
-                    db_path: &args.db,
-                    run_id: &run_id,
-                    state: "stopped",
+                last_status = Some(emit_status(
+                    &args,
+                    &run_id,
+                    "stopped",
                     engine_mode,
-                    deck_mode: deck_mode_str,
-                    host: &run_meta.host,
-                    iteration: iter,
-                    base_mp_bgg: args.base_mp_bgg,
-                    solo_voter_share: args.solo_voter_share,
-                    active_mask: sweep_state.active_mask.as_ref(),
-                    config_updated_at: sweep_state.config_updated_at.as_deref(),
-                    warning: sweep_state.warning.as_deref(),
-                };
-                last_status = Some(status::write_status_snapshot(
-                    &ctx, &space, &updated, &records,
+                    deck_mode_str,
+                    &run_meta.host,
+                    iter,
+                    &sweep_state,
+                    &space,
+                    &updated,
+                    &records,
                 )?);
             }
             tracing::info!(
@@ -477,22 +422,23 @@ pub async fn run_bayes_explore(
         )
         .context("select multi-mode solo promote batch")?;
 
+        let high_params = EvalStageParams {
+            run_id: &run_id,
+            games: args.promote_games,
+            az_sims: args.az_sims,
+            oracle_games: args.oracle_games,
+            base_mp_bgg: args.base_mp_bgg,
+            solo_voter_share: args.solo_voter_share,
+        };
         for cell in promo_batch.promote_cells {
             if stop_flag.load(Ordering::SeqCst) {
                 stopped_by_signal = true;
                 break;
             }
             did_work = true;
-            let cfg_id = cell_to_solo_config(&space, cell)?.config_id();
+            let cfg = cell_to_solo_config(&space, cell)?;
+            let cfg_id = cfg.config_id();
             let arch = screen_archives.get(&cfg_id).map_or(&[][..], Vec::as_slice);
-            let high_params = EvalStageParams {
-                run_id: &run_id,
-                games: args.promote_games,
-                az_sims: args.az_sims,
-                oracle_games: args.oracle_games,
-                base_mp_bgg: args.base_mp_bgg,
-                solo_voter_share: args.solo_voter_share,
-            };
             let out = evaluate_cell_high(
                 &space,
                 cell,
@@ -509,6 +455,11 @@ pub async fn run_bayes_explore(
                     &out.ablation_rows,
                 )
                 .await?;
+            persisted_states.entry(cfg_id).or_default().record_outcome(
+                &cfg,
+                &out.eval_rows,
+                &out.ablation_rows,
+            );
             println!(
                 "  [HI  b{next_iter}] {:<58} | S={:5.1} | BGG={:.3} | abls={}",
                 out.record.label,
@@ -516,8 +467,76 @@ pub async fn run_bayes_explore(
                 out.record.audience.solo_bgg,
                 out.ablation_rows.len()
             );
-            observations.push(out.observation);
+            replace_high_observation(&mut observations, out.observation);
             records.insert(out.record.cell, out.record);
+        }
+
+        if !did_work && !stop_flag.load(Ordering::SeqCst) {
+            let deepen_cfg = DeepenBatchConfig {
+                budget: sweep_state.sampler.promote_budget,
+                promote_games: args.promote_games,
+                max_cell_games: args.max_cell_games,
+                frontier_alpha: sweep_state.sampler.frontier_alpha,
+                seed: batch_cfg.seed,
+                is_neural,
+            };
+            let deepen_batch = select_deepen_batch(
+                &space,
+                &post_screen_surrogate,
+                &records,
+                &persisted_states,
+                sweep_state.active_mask.as_ref(),
+                &deepen_cfg,
+            )
+            .context("select continuous deepening solo batch")?;
+            for (cell, target_games) in deepen_batch {
+                if stop_flag.load(Ordering::SeqCst) {
+                    stopped_by_signal = true;
+                    break;
+                }
+                let cfg = cell_to_solo_config(&space, cell)?;
+                let cfg_id = cfg.config_id();
+                let Some(prev_state) = persisted_states.get(&cfg_id) else {
+                    continue;
+                };
+                did_work = true;
+                let out = deepen_cell_high(
+                    &space,
+                    cell,
+                    target_games,
+                    canonical_cards.as_ref(),
+                    net.as_ref(),
+                    prev_state,
+                    &high_params,
+                )?;
+                let co = out.cell_outcome;
+                writer
+                    .upsert_cell_atomic(
+                        &co.config_row,
+                        &co.eval_rows,
+                        &co.score_row,
+                        &co.ablation_rows,
+                    )
+                    .await?;
+                persisted_states.entry(cfg_id).or_default().record_outcome(
+                    &cfg,
+                    &co.eval_rows,
+                    &co.ablation_rows,
+                );
+                println!(
+                    "  [DEEP b{next_iter}] {:<48} | {}->{}g (+{}/o+{}) | S={:5.1}±{:.2} | BGG={:.3}",
+                    co.record.label,
+                    out.prev_primary_games,
+                    out.next_primary_games,
+                    out.delta_primary_games,
+                    out.delta_oracle_games,
+                    co.record.score,
+                    co.observation.score_se,
+                    co.record.audience.solo_bgg
+                );
+                replace_high_observation(&mut observations, co.observation);
+                records.insert(co.record.cell, co.record);
+            }
         }
 
         if stopped_by_signal {
@@ -525,34 +544,28 @@ pub async fn run_bayes_explore(
         }
         if !did_work {
             if args.batches == 0 && sweep_state.active_mask.is_some() {
-                let idle_ctx = status::StatusWriteCtx {
-                    db_path: &args.db,
-                    run_id: &run_id,
-                    state: "idle",
+                last_status = Some(emit_status(
+                    &args,
+                    &run_id,
+                    "idle",
                     engine_mode,
-                    deck_mode: deck_mode_str,
-                    host: &run_meta.host,
-                    iteration: iter,
-                    base_mp_bgg: args.base_mp_bgg,
-                    solo_voter_share: args.solo_voter_share,
-                    active_mask: sweep_state.active_mask.as_ref(),
-                    config_updated_at: sweep_state.config_updated_at.as_deref(),
-                    warning: sweep_state.warning.as_deref(),
-                };
-                last_status = Some(status::write_status_snapshot(
-                    &idle_ctx,
+                    deck_mode_str,
+                    &run_meta.host,
+                    iter,
+                    &sweep_state,
                     &space,
                     &post_screen_surrogate,
                     &records,
                 )?);
                 tracing::info!(
                     iteration = iter,
+                    max_cell_games = args.max_cell_games,
                     active_grid_size = sweep_state
                         .active_mask
                         .as_ref()
                         .map_or(0, lablife_lab::surrogate::MultiModeActiveMask::active_cell_count),
                     path = %sweep_state.path.display(),
-                    "All active masked solo cells evaluated; waiting for sweep config update or shutdown"
+                    "All active masked solo cells reached max_cell_games; waiting for sweep config update or shutdown"
                 );
                 if sweep_state.wait_for_change_or_stop(stop_flag, Duration::from_secs(2)) {
                     continue;
@@ -560,7 +573,11 @@ pub async fn run_bayes_explore(
                 stopped_by_signal = true;
                 break;
             }
-            tracing::info!(iteration = iter, "All active solo cells evaluated");
+            tracing::info!(
+                iteration = iter,
+                max_cell_games = args.max_cell_games,
+                "All active solo cells reached max_cell_games"
+            );
             break;
         }
         iter = next_iter;
@@ -573,25 +590,24 @@ pub async fn run_bayes_explore(
         } else {
             "running"
         };
-        let status_ctx = status::StatusWriteCtx {
-            db_path: &args.db,
-            run_id: &run_id,
-            state: state_label,
+        let st = emit_status(
+            &args,
+            &run_id,
+            state_label,
             engine_mode,
-            deck_mode: deck_mode_str,
-            host: &run_meta.host,
-            iteration: iter,
-            base_mp_bgg: args.base_mp_bgg,
-            solo_voter_share: args.solo_voter_share,
-            active_mask: sweep_state.active_mask.as_ref(),
-            config_updated_at: sweep_state.config_updated_at.as_deref(),
-            warning: sweep_state.warning.as_deref(),
-        };
-        let st = status::write_status_snapshot(&status_ctx, &space, &updated_surrogate, &records)?;
+            deck_mode_str,
+            &run_meta.host,
+            iter,
+            &sweep_state,
+            &space,
+            &updated_surrogate,
+            &records,
+        )?;
         println!(
-            "=== Bayes Batch {iter} done in {:.1}s | records={} | pareto={} (HV={:.3}) ===",
+            "=== Bayes Batch {iter} done in {:.1}s | records={} | deepened={} | pareto={} (HV={:.3}) ===",
             bt0.elapsed().as_secs_f32(),
             records.len(),
+            st.deepened_cells,
             st.pareto_frontier.len(),
             st.pareto_hypervolume
         );
@@ -606,22 +622,15 @@ pub async fn run_bayes_explore(
         };
         let final_surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
             .context("final multi-mode solo surrogate fit")?;
-        let final_ctx = status::StatusWriteCtx {
-            db_path: &args.db,
-            run_id: &run_id,
-            state: final_state,
+        last_status = Some(emit_status(
+            &args,
+            &run_id,
+            final_state,
             engine_mode,
-            deck_mode: deck_mode_str,
-            host: &run_meta.host,
-            iteration: iter,
-            base_mp_bgg: args.base_mp_bgg,
-            solo_voter_share: args.solo_voter_share,
-            active_mask: sweep_state.active_mask.as_ref(),
-            config_updated_at: sweep_state.config_updated_at.as_deref(),
-            warning: sweep_state.warning.as_deref(),
-        };
-        last_status = Some(status::write_status_snapshot(
-            &final_ctx,
+            deck_mode_str,
+            &run_meta.host,
+            iter,
+            &sweep_state,
             &space,
             &final_surrogate,
             &records,

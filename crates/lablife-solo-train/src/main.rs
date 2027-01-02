@@ -186,6 +186,9 @@ enum Command {
         screen_games: u32,
         #[arg(long, default_value_t = 96)]
         promote_games: u32,
+        /// Maximum primary games per cell along the continuous doubling ladder (`96->192->384->768`).
+        #[arg(long, default_value_t = bayes::DEFAULT_MAX_CELL_GAMES)]
+        max_cell_games: u32,
         #[arg(long, default_value_t = 128)]
         az_sims: usize,
         #[arg(long, default_value_t = 64)]
@@ -395,6 +398,7 @@ async fn main() -> Result<()> {
             promote_budget,
             screen_games,
             promote_games,
+            max_cell_games,
             az_sims,
             oracle_games,
             frontier_alpha,
@@ -418,6 +422,7 @@ async fn main() -> Result<()> {
                 promote_budget,
                 screen_games,
                 promote_games,
+                max_cell_games,
                 az_sims,
                 oracle_games,
                 frontier_alpha,

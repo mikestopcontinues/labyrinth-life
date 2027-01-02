@@ -404,6 +404,7 @@ async fn exhausted_active_grid_exits_cleanly_in_finite_mode() {
     args.batches = 2;
     args.screen_games = 2;
     args.promote_games = 2;
+    args.max_cell_games = args.promote_games;
     args.oracle_games = 2;
     args.seed_anchors = false;
     args.sweep_config = Some(cfg_path);

@@ -71,6 +71,7 @@ pub struct EvaluatedCellRecord {
     pub audience: SoloAudienceResult,
     pub high_minus_clb32: Option<f64>,
     pub is_inverted: Option<bool>,
+    pub high_games: Option<u32>,
 }
 
 /// Output of evaluating one cell at either Stage A (`Screen`) or Stage B (`High`).
@@ -210,7 +211,7 @@ pub fn evaluate_audience_bundle(
         .map_err(|e| anyhow::anyhow!("audience evaluation failed on {}: {e}", cfg.label))
 }
 
-fn mode_seed_prefix(stage: &str, mode_id: &str) -> String {
+pub(super) fn mode_seed_prefix(stage: &str, mode_id: &str) -> String {
     format!("solo-bayes-{stage}-{mode_id}")
 }
 
@@ -348,6 +349,7 @@ pub fn evaluate_cell_screen(
         audience: bundle.audience,
         high_minus_clb32: None,
         is_inverted: None,
+        high_games: None,
     };
 
     Ok(CellEvalOutcome {
@@ -567,6 +569,7 @@ pub fn evaluate_cell_high(
         audience: bundle.audience,
         high_minus_clb32: Some(high_minus_clb32),
         is_inverted: Some(is_inverted),
+        high_games: Some(high.num_games),
     };
 
     Ok(CellEvalOutcome {
