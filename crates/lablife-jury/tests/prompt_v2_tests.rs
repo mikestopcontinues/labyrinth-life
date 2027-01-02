@@ -186,10 +186,10 @@ fn unified_set_fit_applies_agency_gate_symmetrically_at_low_agency() {
     };
 
     let raw10 = RawModelScores10 {
-        grok: 6.0,
+        grok: Some(6.0),
         fable: 7.0,
         astra: 6.8,
-        carbon: 5.5,
+        carbon: Some(5.5),
         decision2: 6.9,
     };
     for ontology in RoleOntology::ALL {

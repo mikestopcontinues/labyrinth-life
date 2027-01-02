@@ -103,46 +103,57 @@ pub(super) fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Jur
     Ok(serde_json::from_str(&raw)?)
 }
 
-pub(super) fn compute_pooled_stats(values: &[[f64; 5]]) -> PooledModelStats {
-    let stat_for = |idx: usize| -> ModelStatPair {
-        let n = values.len();
+pub(super) fn compute_pooled_stats(values: &[[Option<f64>; 5]]) -> JuryResult<PooledModelStats> {
+    let opt_stat_for = |idx: usize| -> Option<ModelStatPair> {
+        let present: Vec<f64> = values.iter().filter_map(|r| r[idx]).collect();
+        let n = present.len();
         if n == 0 {
-            return ModelStatPair {
-                mean10: 0.0,
-                sd10: 1.0,
-            };
+            return None;
         }
         let nf = n as f64;
-        let mean = values.iter().map(|r| r[idx]).sum::<f64>() / nf;
+        let mean = present.iter().sum::<f64>() / nf;
         let sd = if n > 1 {
-            let var = values.iter().map(|r| (r[idx] - mean).powi(2)).sum::<f64>() / (nf - 1.0);
+            let var = present.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (nf - 1.0);
             var.sqrt()
         } else {
             1.0
         };
         let sd_rounded = round4(sd);
-        ModelStatPair {
+        Some(ModelStatPair {
             mean10: round4(mean),
             sd10: if sd_rounded.is_finite() && sd_rounded > 1e-9 {
                 sd_rounded
             } else {
                 1.0
             },
-        }
+        })
     };
-    PooledModelStats {
-        grok: stat_for(0),
-        fable: stat_for(1),
-        astra: stat_for(2),
-        carbon: stat_for(3),
-        decision2: stat_for(4),
-    }
+    let req_stat_for = |idx: usize, judge: &str| -> JuryResult<ModelStatPair> {
+        opt_stat_for(idx).ok_or_else(|| {
+            JuryError::InvalidInput(format!(
+                "cannot compute pooled calibration stats: required judge `{judge}` has 0 samples"
+            ))
+        })
+    };
+    Ok(PooledModelStats {
+        grok: opt_stat_for(0),
+        fable: req_stat_for(1, "fable")?,
+        astra: req_stat_for(2, "astra")?,
+        carbon: opt_stat_for(3),
+        decision2: req_stat_for(4, "decision2")?,
+    })
 }
 
 /// Builds and atomically publishes both `all-120-roles-deck-audit.json` and
 /// `human-2rater-ppi-calibration-study.json` from the Prompt-v2 raw/report artifacts.
 pub fn run_publish_audit(input: &PublishAuditInput) -> JuryResult<PublishAuditOutput> {
     let raw: Rescore120Checkpoint = read_json_file(&input.raw_path)?;
+    if raw.is_mock {
+        return Err(JuryError::InvalidInput(format!(
+            "refusing to publish mock checkpoint `{}`",
+            input.raw_path.display()
+        )));
+    }
     let report: RecalibratePanelReport = read_json_file(&input.report_path)?;
     let ratings: HumanRoleRatingsStore = read_json_file(&input.ratings_path)?;
     let pool: RecalibratePoolFile = read_json_file(&input.pool_path)?;

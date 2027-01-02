@@ -178,7 +178,7 @@ fn decision2_request_and_pmf_parser_match_wire_contract_and_fail_loud() {
         Some(0.25)
     );
 
-    // Fallback to numeric `score` (0..4 scale) when probabilities sum <= 0.5
+    // Fallback to numeric `score` (0..4 scale) when probability mass is below 0.98
     let score_only_env = json!({
         "answers": {
             "labyrinth_highbrow_wit": { "score": 3.0 },
@@ -260,6 +260,7 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         .to_string(),
     )]);
     let anth = AnthropicJudgeProvider::new("sk-ant-test")
+        .unwrap()
         .with_endpoint(format!("{}/v1/messages", anth_srv.base_url));
     let anth_val = anth.judge_json(&low_max_req).await.unwrap();
     assert_eq!(anth_val["slot"], "fable");
@@ -290,6 +291,7 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         .to_string(),
     )]);
     let gem = GeminiJudgeProvider::new("gm-test")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", gem_srv.base_url));
     let gem_val = gem.judge_json(&gem_req).await.unwrap();
     assert_eq!(gem_val["slot"], "helium");
@@ -320,6 +322,7 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         ),
     ]);
     let or_provider = OpenRouterJudgeProvider::new("or-secret-test")
+        .unwrap()
         .with_endpoint(format!("{}/api/v1/chat/completions", or_srv.base_url))
         .with_retry_base_delay_ms(5);
     let or_val = or_provider.judge_json(&or_req).await.unwrap();
@@ -357,6 +360,7 @@ async fn frontier_http_providers_handle_thinking_blocks_openrouter_schema_and_de
         .to_string(),
     )]);
     let d2_provider = GeminiDecisionProvider::new("gm-dec-key")
+        .unwrap()
         .with_endpoint(format!("{}/v1beta/decisions", d2_srv.base_url));
     let d2_res = d2_provider
         .evaluate_decision(&DecisionRequest {
@@ -422,7 +426,7 @@ async fn evaluate_single_role_uses_real_decision2_provider_not_synthetic_proxy()
     assert_eq!(panel.decision2.voice1_to5, 1.5);
     assert_eq!(panel.decision2.agency1_to5, 2.0);
     assert_eq!(panel.decision2.score10_equiv, 2.13);
-    assert_eq!(panel.panel_models, Some(PanelModelIds::frontier()));
+    assert_eq!(panel.panel_models, Some(PanelModelIds::legacy_five()));
 }
 
 struct FlakyOnceDecisionProvider {
@@ -514,10 +518,8 @@ async fn rescore_120_handles_duplicate_card_ids_resumes_atomically_and_merges_so
         ))
     };
     let panel = Arc::new(CriticPanelConfig {
-        grok: (stub("grok"), DEFAULT_GROK_MODEL.to_owned()),
         fable: (stub("fable"), DEFAULT_FABLE_MODEL.to_owned()),
         astra: (stub("astra"), DEFAULT_ASTRA_MODEL.to_owned()),
-        carbon: (stub("carbon"), DEFAULT_CARBON_MODEL.to_owned()),
         decision2: (
             Arc::new(FlakyOnceDecisionProvider {
                 fail_once: Arc::clone(&fail_once),
@@ -590,4 +592,49 @@ async fn rescore_120_handles_duplicate_card_ids_resumes_atomically_and_merges_so
         .await
         .unwrap_err();
     assert!(mix_err.to_string().contains("refusing to mix"));
+}
+
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn xai_provider_uses_official_api_x_ai_endpoint_and_bearer_auth() {
+    use lablife_jury::provider::{DEFAULT_XAI_ENDPOINT, JudgeRequest, OpenRouterJudgeProvider};
+
+    assert_eq!(DEFAULT_XAI_ENDPOINT, "https://api.x.ai/v1/chat/completions");
+    let default_xai = OpenRouterJudgeProvider::from_xai_key("xai-secret-test").unwrap();
+    assert_eq!(default_xai.endpoint(), DEFAULT_XAI_ENDPOINT);
+    assert_eq!(default_xai.provider_name(), "xai");
+
+    let srv = CaptureHttpServer::spawn(vec![(
+        "200 OK",
+        "",
+        json!({
+            "choices": [{ "message": { "content": "{\"ok\":true,\"slot\":\"grok5\"}" } }],
+            "usage": { "prompt_tokens": 321, "completion_tokens": 45 }
+        })
+        .to_string(),
+    )]);
+    let xai = default_xai.with_endpoint(format!("{}/v1/chat/completions", srv.base_url));
+    let req = JudgeRequest {
+        model: "grok-5-beta".to_owned(),
+        system_prompt: "sys".to_owned(),
+        user_prompt: "user".to_owned(),
+        json_schema: None,
+        max_tokens: 512,
+        timeout_secs: 10,
+    };
+    let (val, usage) = xai.judge_json_with_usage(&req).await.unwrap();
+    assert_eq!(val["slot"], "grok5");
+    assert_eq!(usage.unwrap()["prompt_tokens"], 321);
+    let reqs = srv.join();
+    assert_eq!(reqs.len(), 1);
+    let first_line = reqs[0].lines().next().unwrap_or("");
+    assert!(
+        first_line.starts_with("POST /v1/chat/completions "),
+        "unexpected request line: {first_line}"
+    );
+    assert!(
+        reqs[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer xai-secret-test")
+    );
 }

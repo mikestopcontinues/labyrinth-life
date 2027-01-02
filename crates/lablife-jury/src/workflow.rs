@@ -1,5 +1,5 @@
 //! Reusable role-evaluation and queued role-brainstorming workflows, data-dir resolution,
-//! audience artifact path management, and 5-model frontier critic panel construction.
+//! audience artifact path management, and active 3-model frontier critic panel construction.
 
 mod panel;
 
@@ -180,7 +180,7 @@ struct PlannedSeedWork {
     formatted: FormattedCustomRoleText,
 }
 
-/// Runs the queued writer-pod brainstorm + 5-model critic evaluation workflow with atomic status updates.
+/// Runs the queued writer-pod brainstorm + active 3-model critic evaluation workflow with atomic status updates.
 pub async fn run_gen_roles_workflow(
     input: &GenRolesWorkflowInput,
 ) -> JuryResult<GenRolesWorkflowOutput> {
@@ -222,7 +222,7 @@ pub async fn run_gen_roles_workflow(
     res
 }
 
-/// Runs the queued writer-pod brainstorm + 5-model critic evaluation workflow with an injected
+/// Runs the queued writer-pod brainstorm + active 3-model critic evaluation workflow with an injected
 /// [`CriticPanelConfig`] (enabling custom or delayed `JudgeProvider` test doubles without env vars).
 pub async fn run_gen_roles_workflow_with_panel(
     input: &GenRolesWorkflowInput,

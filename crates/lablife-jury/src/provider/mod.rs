@@ -4,6 +4,7 @@
 
 mod cli;
 mod decision;
+mod decision_expanded;
 #[cfg(feature = "http")]
 mod http;
 
@@ -13,6 +14,15 @@ pub use decision::{
     DECISION2_VOICE_INSTRUCTIONS, DecisionJudgeProvider, DecisionRequest, MockDecisionProvider,
     VOICE_RUBRIC, build_decision2_request_body, extract_decision2_expected_score_1_to_5,
     parse_decision2_response,
+};
+pub use decision_expanded::{
+    AUTHENTIC_WIT_INSTRUCTIONS, AUTHENTIC_WIT_RUBRIC, DECISION2_EXP_INPUT_PREAMBLE,
+    Decision2ChoiceAnswer, Decision2ExpandedEvaluation, Decision2ScoreAnswer,
+    EMBODIMENT_JOY_INSTRUCTIONS, EMBODIMENT_JOY_RUBRIC, EXPANDED_AGENCY_KEY, EXPANDED_CHOICE_KEYS,
+    EXPANDED_SCORE_KEYS, ExpandedDecisionJudgeProvider, PLAYFUL_DELIGHT_INSTRUCTIONS,
+    PLAYFUL_DELIGHT_RUBRIC, TABLE_READ_LAUGH_INSTRUCTIONS, TABLE_READ_LAUGH_RUBRIC,
+    THEMATIC_FIT_INSTRUCTIONS, THEMATIC_FIT_RUBRIC, build_decision2_expanded_request_body,
+    parse_decision2_expanded_response,
 };
 #[cfg(feature = "http")]
 pub use http::{
@@ -26,9 +36,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub const DEFAULT_GROK_MODEL: &str = "grok-4.7";
+pub const DEFAULT_GROK5_MODEL: &str = "grok-5-beta";
+pub const DEFAULT_XAI_ENDPOINT: &str = "https://api.x.ai/v1/chat/completions";
 pub const DEFAULT_FABLE_MODEL: &str = "claude-fable-5-2";
 pub const DEFAULT_ASTRA_MODEL: &str = "openai/gpt-6.3-astra";
 pub const DEFAULT_CARBON_MODEL: &str = "gemini-4-helium";
+pub const DEFAULT_NEON_MODEL: &str = "gemini-4-neon";
 pub const DEFAULT_DECISION2_MODEL: &str = "gemini-decision-2";
 
 /// Floor for `max_tokens` / `maxOutputTokens` on frontier reasoning/thinking models

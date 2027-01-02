@@ -51,10 +51,10 @@ fn unified_prompt_v2_scoring_removes_stratum_bias_and_double_penalties() {
     );
 
     let raw10 = RawModelScores10 {
-        grok: 2.0, // zero weight under lambda=0.25 3-family vector
+        grok: Some(2.0), // zero weight under lambda=0.25 3-family vector
         fable: 8.5,
         astra: 8.4,
-        carbon: 2.0, // zero weight under lambda=0.25 3-family vector
+        carbon: Some(2.0), // zero weight under lambda=0.25 3-family vector
         decision2: 7.2,
     };
     let ai_score = compute_unified_set_fit_score_100(&SetFitScoreInput {
@@ -94,8 +94,8 @@ fn unified_prompt_v2_scoring_removes_stratum_bias_and_double_penalties() {
     let alt_zero_weight = compute_unified_set_fit_score_100(&SetFitScoreInput {
         flat_name: "lola, invoicing the epistemological pun-parish",
         raw10: RawModelScores10 {
-            grok: 10.0,
-            carbon: 10.0,
+            grok: Some(10.0),
+            carbon: Some(10.0),
             ..raw10
         },
         powers: [Power::Logic, Power::Philosophy],
@@ -191,17 +191,17 @@ async fn mock_five_model_panel_upserts_custom_option_without_shifting_numbers() 
             mean_punch10: 8.1,
             mean_appeal10: 8.0,
             raw10: RawModelScores10 {
-                grok: 8.0,
+                grok: Some(8.0),
                 fable: 8.0,
                 astra: 8.0,
-                carbon: 8.0,
+                carbon: Some(8.0),
                 decision2: 7.0,
             },
             notes: CriticNotes {
-                grok: "ok".to_owned(),
+                grok: Some("ok".to_owned()),
                 fable: "ok".to_owned(),
                 astra: "ok".to_owned(),
-                carbon: "ok".to_owned(),
+                carbon: Some("ok".to_owned()),
             },
             extra: BTreeMap::new(),
         }],
@@ -795,17 +795,17 @@ fn make_audit_row(idx: usize, powers: [Power; 2]) -> All120AuditRow {
         mean_punch10: 8.0,
         mean_appeal10: 7.9,
         raw10: RawModelScores10 {
-            grok: 8.0,
+            grok: Some(8.0),
             fable: 8.0,
             astra: 8.0,
-            carbon: 8.0,
+            carbon: Some(8.0),
             decision2: 7.0,
         },
         notes: CriticNotes {
-            grok: "ok".to_owned(),
+            grok: Some("ok".to_owned()),
             fable: "ok".to_owned(),
             astra: "ok".to_owned(),
-            carbon: "ok".to_owned(),
+            carbon: Some("ok".to_owned()),
         },
         extra: BTreeMap::new(),
     }
@@ -877,7 +877,7 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     use std::time::Duration;
     use tokio::sync::{Barrier, Notify};
 
-    const EXPECTED_CONCURRENCY: usize = 16;
+    const EXPECTED_CONCURRENCY: usize = 12;
 
     let tmp = test_temp_dir("lablife-jury-conc-seeds");
 
@@ -902,7 +902,7 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     write_json_atomically(&wr_path, &initial_wr).unwrap();
     write_json_atomically(&audit_path, &audit).unwrap();
 
-    // Gate the first 16 provider calls behind a Barrier (deterministic concurrency proof >= 16)
+    // Gate the first 12 provider calls behind a Barrier (6 concurrent seeds * 2 active critics)
     // and serialize `base-001` completions in strict reverse interleaved order via Notify
     // (insp 4 -> insp 3 -> insp 1 -> insp 2) so deterministic `option_number` assignment is
     // proven without wall-clock sleeps!
@@ -1010,18 +1010,13 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     };
 
     let panel = Arc::new(CriticPanelConfig {
-        grok: (make_critic("d-grok", 8.0, true), "grok-4.7".to_owned()),
         fable: (
-            make_critic("d-fable", 8.3, false),
+            make_critic("d-fable", 8.3, true),
             "claude-fable-5-2".to_owned(),
         ),
         astra: (
             make_critic("d-astra", 8.2, false),
             "openai/gpt-6.3-astra".to_owned(),
-        ),
-        carbon: (
-            make_critic("d-carbon", 8.1, false),
-            "gemini-4-helium".to_owned(),
         ),
         decision2: (
             Arc::new(MockDecisionProvider::default_mock()),
@@ -1058,7 +1053,7 @@ async fn gen_roles_parallelizes_seed_scoring_deterministically_with_speedup() {
     assert_eq!(out.added_by_card.get("base-002"), Some(&4));
     assert!(
         peak_in_flight.load(Ordering::SeqCst) >= EXPECTED_CONCURRENCY,
-        "expected >= {EXPECTED_CONCURRENCY} concurrent provider calls (4 seeds * 4 critics), got {}",
+        "expected >= {EXPECTED_CONCURRENCY} concurrent provider calls (6 seeds * 2 active critics), got {}",
         peak_in_flight.load(Ordering::SeqCst)
     );
 
@@ -1336,10 +1331,8 @@ async fn gen_roles_parallelizes_writer_pod_chunks_with_deterministic_chunk_merge
     };
 
     let panel = Arc::new(CriticPanelConfig {
-        grok: (critic_stub("grok"), "grok-4.7".to_owned()),
         fable: (fable, "claude-fable-5-2".to_owned()),
         astra: (critic_stub("astra"), "openai/gpt-6.3-astra".to_owned()),
-        carbon: (critic_stub("carbon"), "gemini-4-helium".to_owned()),
         decision2: (
             Arc::new(MockDecisionProvider::default_mock()),
             "gemini-decision-2".to_owned(),
@@ -1507,6 +1500,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ),
     ]);
     let anth = AnthropicJudgeProvider::new("test-key")
+        .unwrap()
         .with_endpoint(format!("{}/v1/messages", srv_anth.base_url))
         .with_retry_base_delay_ms(5);
     let anth_res = anth.judge_json(&req).await.unwrap();
@@ -1529,6 +1523,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ),
     ]);
     let gem = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_gem.base_url))
         .with_retry_base_delay_ms(5);
     let gem_res = gem.judge_json(&req).await.unwrap();
@@ -1543,6 +1538,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         r#"{"error":"invalid_request"}"#,
     )]);
     let anth_400 = AnthropicJudgeProvider::new("test-key")
+        .unwrap()
         .with_endpoint(format!("{}/v1/messages", srv_anth_400.base_url))
         .with_retry_base_delay_ms(5);
     let err_a400 = anth_400.judge_json(&req).await.unwrap_err();
@@ -1558,6 +1554,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         r#"{"error":"invalid_argument"}"#,
     )]);
     let gem_400 = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_gem_400.base_url))
         .with_retry_base_delay_ms(5);
     let err_g400 = gem_400.judge_json(&req).await.unwrap_err();
@@ -1574,6 +1571,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ("503 Service Unavailable", "", r#"{"error":"try3"}"#),
     ]);
     let gem_exhaust = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_exhaust.base_url))
         .with_retry_base_delay_ms(5);
     let err_ex = gem_exhaust.judge_json(&req).await.unwrap_err();
@@ -1692,10 +1690,8 @@ async fn gen_roles_drops_hallucinated_card_ids_before_critic_scoring_or_upsert()
     };
 
     let panel = Arc::new(CriticPanelConfig {
-        grok: (critic_stub("grok"), "grok-4.7".to_owned()),
         fable: (fable, "claude-fable-5-2".to_owned()),
         astra: (critic_stub("astra"), "openai/gpt-6.3-astra".to_owned()),
-        carbon: (critic_stub("carbon"), "gemini-4-helium".to_owned()),
         decision2: (
             Arc::new(MockDecisionProvider::default_mock()),
             "gemini-decision-2".to_owned(),

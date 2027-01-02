@@ -126,7 +126,15 @@ pub fn extract_decision2_expected_score_1_to_5(
                 sum += p;
                 exp += f64::from(i + 1) * p;
             }
-            if sum > 0.5 {
+            if sum > 1.02 {
+                return Err(JuryError::ProviderFailed {
+                    provider: "gemini-decision-2".to_owned(),
+                    detail: format!(
+                        "decision answer `{question_key}` contained invalid probability mass sum={sum:.4} (> 1.02)"
+                    ),
+                });
+            }
+            if sum >= 0.98 {
                 let expected = round4(exp / sum);
                 if !(1.0..=5.0).contains(&expected) {
                     return Err(JuryError::ProviderFailed {
@@ -159,7 +167,7 @@ pub fn extract_decision2_expected_score_1_to_5(
     Err(JuryError::ProviderFailed {
         provider: "gemini-decision-2".to_owned(),
         detail: format!(
-            "decision answer `{question_key}` contained neither valid probabilities (sum > 0.5) nor a finite numeric score"
+            "decision answer `{question_key}` contained neither valid probabilities (mass in [0.98, 1.02]) nor a finite numeric score"
         ),
     })
 }

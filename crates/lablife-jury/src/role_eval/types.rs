@@ -23,10 +23,12 @@ pub struct ModelStatPair {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PooledModelStats {
-    pub grok: ModelStatPair,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<ModelStatPair>,
     pub fable: ModelStatPair,
     pub astra: ModelStatPair,
-    pub carbon: ModelStatPair,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<ModelStatPair>,
     pub decision2: ModelStatPair,
 }
 
@@ -34,10 +36,10 @@ pub struct PooledModelStats {
 /// `openai/gpt-6.3-astra`, `gemini-4-helium`, `gemini-decision-2`), eliminating the legacy
 /// Prompt-v1 canonical-vs-AI stratum split.
 pub const UNIFIED_191_PROMPT_V2_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair {
+    grok: Some(ModelStatPair {
         mean10: 6.0564,
         sd10: 1.9483,
-    },
+    }),
     fable: ModelStatPair {
         mean10: 6.1189,
         sd10: 1.5949,
@@ -46,10 +48,10 @@ pub const UNIFIED_191_PROMPT_V2_STATS: PooledModelStats = PooledModelStats {
         mean10: 6.0716,
         sd10: 1.9874,
     },
-    carbon: ModelStatPair {
+    carbon: Some(ModelStatPair {
         mean10: 5.7147,
         sd10: 1.9489,
-    },
+    }),
     decision2: ModelStatPair {
         mean10: 5.8906,
         sd10: 1.5000,
@@ -82,21 +84,36 @@ pub struct SingleCriticEvaluation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelModelIds {
-    pub grok: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<String>,
     pub fable: String,
     pub astra: String,
-    pub carbon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<String>,
     pub decision2: String,
 }
 
 impl PanelModelIds {
+    /// Active 3-model live panel (`claude-fable-5-2`, `openai/gpt-6.3-astra`, `gemini-decision-2`).
     #[must_use]
     pub fn frontier() -> Self {
         Self {
-            grok: DEFAULT_GROK_MODEL.to_owned(),
+            grok: None,
             fable: DEFAULT_FABLE_MODEL.to_owned(),
             astra: DEFAULT_ASTRA_MODEL.to_owned(),
-            carbon: DEFAULT_CARBON_MODEL.to_owned(),
+            carbon: None,
+            decision2: DEFAULT_DECISION2_MODEL.to_owned(),
+        }
+    }
+
+    /// Legacy 5-model v3 panel IDs (`grok-4.7` + `gemini-4-helium` retained for replay/tests).
+    #[must_use]
+    pub fn legacy_five() -> Self {
+        Self {
+            grok: Some(DEFAULT_GROK_MODEL.to_owned()),
+            fable: DEFAULT_FABLE_MODEL.to_owned(),
+            astra: DEFAULT_ASTRA_MODEL.to_owned(),
+            carbon: Some(DEFAULT_CARBON_MODEL.to_owned()),
             decision2: DEFAULT_DECISION2_MODEL.to_owned(),
         }
     }
@@ -114,13 +131,18 @@ pub struct Decision2SingleEvaluation {
     pub agency_probabilities: Option<BTreeMap<String, f64>>,
 }
 
+/// Critic panel evaluation payload. Active live scoring populates `fable`, `astra`, and
+/// `decision2` (with `grok` and `carbon` set to `None` / omitted in JSON); legacy 5-model
+/// checkpoints deserialize cleanly with `Some(...)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FiveModelPanelResult {
-    pub grok: SingleCriticEvaluation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<SingleCriticEvaluation>,
     pub fable: SingleCriticEvaluation,
     pub astra: SingleCriticEvaluation,
-    pub carbon: SingleCriticEvaluation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<SingleCriticEvaluation>,
     pub decision2: Decision2SingleEvaluation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_models: Option<PanelModelIds>,
@@ -129,24 +151,26 @@ pub struct FiveModelPanelResult {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawModelScores10 {
-    pub grok: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<f64>,
     pub fable: f64,
     pub astra: f64,
-    pub carbon: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<f64>,
     pub decision2: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CriticNotes {
-    #[serde(default)]
-    pub grok: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<String>,
     #[serde(default)]
     pub fable: String,
     #[serde(default)]
     pub astra: String,
-    #[serde(default)]
-    pub carbon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

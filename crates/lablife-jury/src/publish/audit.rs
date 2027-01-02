@@ -15,13 +15,14 @@ use crate::rescore::{
     Rescore120CardResult, Rescore120Checkpoint, RescoreTargetRole, score_panel_raw10,
 };
 use crate::role_eval::{
-    CriticNotes, PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PeerStemIndex, PooledModelStats,
-    RawModelScores10, SetFitScoreInput, compute_unified_set_fit_score_100, majority_vote,
+    CriticNotes, PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PanelSoftShares, PeerStemIndex,
+    PooledModelStats, RawModelScores10, SetFitScoreInput, aggregate_panel,
+    compute_unified_set_fit_score_100,
 };
 use lablife_core::Power;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,16 +51,6 @@ pub struct AuditSummary {
     pub initial18_vindicated_in_full_deck_count: usize,
     pub rubric_anchor_count: usize,
     pub blind_evaluated_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditSoftShares {
-    pub ontology: BTreeMap<String, f64>,
-    pub world_layer: BTreeMap<String, f64>,
-    pub register: BTreeMap<String, f64>,
-    pub human_domain: BTreeMap<String, f64>,
-    pub comedic_device: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,7 +85,7 @@ pub struct PublishedAuditRow {
     pub human_domain: RoleHumanDomain,
     pub comedic_device: RoleComedicDevice,
     pub inhabitable_agency10: f64,
-    pub soft_shares: AuditSoftShares,
+    pub soft_shares: PanelSoftShares,
     pub syntactic_frame: RoleSyntacticFrame,
     pub non_boundary_clunker_flag: bool,
 }
@@ -111,21 +102,6 @@ pub struct PublishedAuditDocument {
     pub ranked120: Vec<PublishedAuditRow>,
     pub pooled_model_calibration_stats: PooledModelStats,
     pub calibration_methodology: String,
-}
-
-fn vote_shares<T: Copy + Serialize>(votes: &[T; 4]) -> BTreeMap<String, f64> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for v in votes {
-        let key = serde_json::to_value(v)
-            .ok()
-            .and_then(|val| val.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        *counts.entry(key).or_insert(0) += 1;
-    }
-    counts
-        .into_iter()
-        .map(|(k, c)| (k, round2((c as f64) / 4.0)))
-        .collect()
 }
 
 fn z_to_norm100(score: f64, mean: f64, sd: f64) -> f64 {
@@ -207,103 +183,63 @@ pub(super) fn build_published_audit_document(
     existing_audit: Option<&Value>,
     generated_at: &str,
 ) -> JuryResult<PublishedAuditDocument> {
-    let all_vecs: Vec<[f64; 5]> = raw
+    let all_vecs: Vec<[Option<f64>; 5]> = raw
         .cards
         .values()
         .map(|c| {
             let r = score_panel_raw10(&c.panel);
-            [r.grok, r.fable, r.astra, r.carbon, r.decision2]
+            [
+                r.grok,
+                Some(r.fable),
+                Some(r.astra),
+                r.carbon,
+                Some(r.decision2),
+            ]
         })
         .collect();
-    let pooled_stats = compute_pooled_stats(&all_vecs);
+    let pooled_stats = compute_pooled_stats(&all_vecs)?;
 
     let mut resolved = Vec::with_capacity(targets.len());
     let mut canon_vecs = Vec::with_capacity(targets.len());
     for t in targets {
         let card = resolve_card_for_target(t, &pool.roles, raw)?;
         let r = score_panel_raw10(&card.panel);
-        canon_vecs.push([r.grok, r.fable, r.astra, r.carbon, r.decision2]);
+        canon_vecs.push([
+            r.grok,
+            Some(r.fable),
+            Some(r.astra),
+            r.carbon,
+            Some(r.decision2),
+        ]);
         resolved.push((t, card, r));
     }
-    let model_raw10_stats = compute_pooled_stats(&canon_vecs);
+    let model_raw10_stats = compute_pooled_stats(&canon_vecs)?;
     let peer_stem_index =
         PeerStemIndex::from_flat_names(resolved.iter().map(|(_, c, _)| c.flat_name.as_str()));
     let existing_meta = extract_existing_audit_meta(existing_audit);
 
     let mut rows = Vec::with_capacity(resolved.len());
     for (idx, (target, card, raw10)) in resolved.iter().enumerate() {
-        let panel = &card.panel;
-        let ont_votes = [
-            panel.fable.ontology,
-            panel.astra.ontology,
-            panel.carbon.ontology,
-            panel.grok.ontology,
-        ];
-        let wl_votes = [
-            panel.fable.world_layer,
-            panel.astra.world_layer,
-            panel.carbon.world_layer,
-            panel.grok.world_layer,
-        ];
-        let reg_votes = [
-            panel.fable.register,
-            panel.astra.register,
-            panel.carbon.register,
-            panel.grok.register,
-        ];
-        let dom_votes = [
-            panel.fable.human_domain,
-            panel.astra.human_domain,
-            panel.carbon.human_domain,
-            panel.grok.human_domain,
-        ];
-        let dev_votes = [
-            panel.fable.comedic_device,
-            panel.astra.comedic_device,
-            panel.carbon.comedic_device,
-            panel.grok.comedic_device,
-        ];
-        let ontology = majority_vote(&ont_votes);
-        let world_layer = majority_vote(&wl_votes);
-        let register = majority_vote(&reg_votes);
-        let human_domain = majority_vote(&dom_votes);
-        let comedic_device = majority_vote(&dev_votes);
-
-        let harmony =
-            peer_stem_index.score_excluding(&card.flat_name, world_layer, Some(&card.flat_name));
-        let agency10 = round2(
-            (panel.grok.inhabitable_agency10
-                + panel.fable.inhabitable_agency10
-                + panel.astra.inhabitable_agency10
-                + panel.carbon.inhabitable_agency10
-                + (1.0 + 2.25 * (panel.decision2.agency1_to5 - 1.0)))
-                / 5.0,
+        let agg = aggregate_panel(&card.panel);
+        let harmony = peer_stem_index.score_excluding(
+            &card.flat_name,
+            agg.world_layer,
+            Some(&card.flat_name),
         );
         let deck_composite100 = compute_unified_set_fit_score_100(&SetFitScoreInput {
             flat_name: &card.flat_name,
             raw10: *raw10,
             powers: target.powers,
-            inhabitable_agency10: agency10,
-            ontology: Some(ontology),
-            register: Some(register),
-            comedic_device: Some(comedic_device),
+            inhabitable_agency10: agg.inhabitable_agency10,
+            ontology: Some(agg.ontology),
+            register: Some(agg.register),
+            comedic_device: Some(agg.comedic_device),
             is_canonical_original: true,
             set_harmony_pts: harmony,
             plackett_luce_log_worth: 0.0,
             pooled_stats: Some(pooled_stats),
         });
 
-        let mut iterate_voters = Vec::new();
-        for (name, val) in [
-            ("grok", raw10.grok),
-            ("fable", raw10.fable),
-            ("astra", raw10.astra),
-            ("carbon", raw10.carbon),
-        ] {
-            if val < 5.0 {
-                iterate_voters.push(name.to_owned());
-            }
-        }
         let formatted = resolve_custom_role_formatting(&card.print_name)?;
         let (blind_code, was_in_initial18_clinic) = existing_meta
             .get(&target.id)
@@ -311,22 +247,6 @@ pub(super) fn build_published_audit_document(
             .cloned()
             .unwrap_or_else(|| (format!("CARD_{:03}", idx + 1), false));
         let is_rubric_anchor = PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS.contains(&target.id.as_str());
-        let mean_raw10 =
-            round2((raw10.grok + raw10.fable + raw10.astra + raw10.carbon + raw10.decision2) / 5.0);
-        let mean_punch10 = round2(
-            (panel.grok.labyrinth_wit10
-                + panel.fable.labyrinth_wit10
-                + panel.astra.labyrinth_wit10
-                + panel.carbon.labyrinth_wit10)
-                / 4.0,
-        );
-        let mean_appeal10 = round2(
-            (panel.grok.deck_fit_and_appeal10
-                + panel.fable.deck_fit_and_appeal10
-                + panel.astra.deck_fit_and_appeal10
-                + panel.carbon.deck_fit_and_appeal10)
-                / 4.0,
-        );
 
         rows.push(PublishedAuditRow {
             deck_rank: 0,
@@ -340,29 +260,20 @@ pub(super) fn build_published_audit_document(
             was_in_initial18_clinic,
             is_rubric_anchor,
             blind_evaluated: !is_rubric_anchor,
-            iterate_votes_out_of4: iterate_voters.len(),
-            iterate_voters,
+            iterate_votes_out_of4: agg.iterate_voters.len(),
+            iterate_voters: agg.iterate_voters,
             deck_composite100,
-            mean_raw10,
-            mean_punch10,
-            mean_appeal10,
-            raw10: *raw10,
-            punch10: RawModelScores10 {
-                grok: round2(panel.grok.labyrinth_wit10),
-                fable: round2(panel.fable.labyrinth_wit10),
-                astra: round2(panel.astra.labyrinth_wit10),
-                carbon: round2(panel.carbon.labyrinth_wit10),
-                decision2: round2(panel.decision2.score10_equiv),
-            },
-            appeal10: RawModelScores10 {
-                grok: round2(panel.grok.deck_fit_and_appeal10),
-                fable: round2(panel.fable.deck_fit_and_appeal10),
-                astra: round2(panel.astra.deck_fit_and_appeal10),
-                carbon: round2(panel.carbon.deck_fit_and_appeal10),
-                decision2: round2(panel.decision2.score10_equiv),
-            },
+            mean_raw10: agg.mean_raw10,
+            mean_punch10: agg.mean_punch10,
+            mean_appeal10: agg.mean_appeal10,
+            raw10: agg.raw10,
+            punch10: agg.punch10,
+            appeal10: agg.appeal10,
             norm100: RawModelScores10 {
-                grok: z_to_norm100(raw10.grok, pooled_stats.grok.mean10, pooled_stats.grok.sd10),
+                grok: raw10
+                    .grok
+                    .zip(pooled_stats.grok)
+                    .map(|(g, st)| z_to_norm100(g, st.mean10, st.sd10)),
                 fable: z_to_norm100(
                     raw10.fable,
                     pooled_stats.fable.mean10,
@@ -373,36 +284,24 @@ pub(super) fn build_published_audit_document(
                     pooled_stats.astra.mean10,
                     pooled_stats.astra.sd10,
                 ),
-                carbon: z_to_norm100(
-                    raw10.carbon,
-                    pooled_stats.carbon.mean10,
-                    pooled_stats.carbon.sd10,
-                ),
+                carbon: raw10
+                    .carbon
+                    .zip(pooled_stats.carbon)
+                    .map(|(c, st)| z_to_norm100(c, st.mean10, st.sd10)),
                 decision2: z_to_norm100(
                     raw10.decision2,
                     pooled_stats.decision2.mean10,
                     pooled_stats.decision2.sd10,
                 ),
             },
-            notes: CriticNotes {
-                grok: panel.grok.note.clone(),
-                fable: panel.fable.note.clone(),
-                astra: panel.astra.note.clone(),
-                carbon: panel.carbon.note.clone(),
-            },
-            ontology,
-            world_layer,
-            register,
-            human_domain,
-            comedic_device,
-            inhabitable_agency10: agency10,
-            soft_shares: AuditSoftShares {
-                ontology: vote_shares(&ont_votes),
-                world_layer: vote_shares(&wl_votes),
-                register: vote_shares(&reg_votes),
-                human_domain: vote_shares(&dom_votes),
-                comedic_device: vote_shares(&dev_votes),
-            },
+            notes: agg.notes,
+            ontology: agg.ontology,
+            world_layer: agg.world_layer,
+            register: agg.register,
+            human_domain: agg.human_domain,
+            comedic_device: agg.comedic_device,
+            inhabitable_agency10: agg.inhabitable_agency10,
+            soft_shares: agg.soft_shares,
             syntactic_frame: classify_role_syntactic_frame(&card.flat_name),
             non_boundary_clunker_flag: false,
         });
@@ -447,13 +346,16 @@ pub(super) fn build_published_audit_document(
             full120_card_deck_context_provided_to_all_juries: true,
             prompt_fnv1a64: report.prompt_fnv1a64.clone(),
             prompt_commit: PUBLISHED_PROMPT_COMMIT.to_owned(),
-            evaluators: vec![
+            evaluators: [
                 raw.panel_models.grok.clone(),
-                raw.panel_models.fable.clone(),
-                raw.panel_models.astra.clone(),
+                Some(raw.panel_models.fable.clone()),
+                Some(raw.panel_models.astra.clone()),
                 raw.panel_models.carbon.clone(),
-                raw.panel_models.decision2.clone(),
-            ],
+                Some(raw.panel_models.decision2.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             scoring_weights: ScoringWeightsMap::prompt_v2(),
             rubric_anchor_card_ids: PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS
                 .iter()
