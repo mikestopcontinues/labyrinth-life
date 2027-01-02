@@ -10,12 +10,25 @@ use std::collections::{BTreeMap, HashSet};
 
 #[test]
 fn make_historical_grid_config_matches_cartesian_space_exactly() {
+    let goal_swaps: Vec<String> = lablife_core::canonical_axis_catalog()
+        .axes
+        .iter()
+        .find(|a| a.id == lablife_core::AxisId::GoalSwap)
+        .expect("goal_swap axis")
+        .options
+        .iter()
+        .filter(|o| o.in_sweep)
+        .map(|o| o.value.to_owned())
+        .collect();
+    assert!(goal_swaps.contains(&"draw1-pick-hand".to_owned()));
+    assert!(goal_swaps.contains(&"keep-goal-hand".to_owned()));
+
     let sweep_cfg = mk_sweep_cfg(
         SweepAxesConfig {
             board: vec_s(&["open", "pm18"]),
             hazard_move: vec_s(&["stop", "ricochet"]),
             fresh_hex: vec_s(&["off", "once-per-turn"]),
-            goal_swap: vec_s(&["blind-top", "draw2-pick1"]),
+            goal_swap: goal_swaps.clone(),
             sanctuary_slot: vec_s(&["none", "know-how", "luck", "philosophy"]),
             sanctuary_mode: vec_s(&["self-or-perim", "card-only"]),
             luck: vec_s(&["draw3-keep3", "replace-hand"]),
@@ -47,6 +60,17 @@ fn make_historical_grid_config_matches_cartesian_space_exactly() {
             assert_eq!(actual.coherent, expected.coherent);
             assert_eq!(actual.axes, expected.axes);
         }
+    }
+
+    // Explicitly verify every sweepable `goal_swap` option produces a distinct, matching ID.
+    let mut seen_ids = HashSet::new();
+    for gs in &goal_swaps {
+        let mut ax = mk_baseline_axes();
+        ax.goal_swap.clone_from(gs);
+        let hist = make_historical_grid_config(&ax, space.target_range).expect("hist cfg");
+        let parsed = space.parse_active_key(&hist.key).expect("active match");
+        assert_eq!(hist.id, parsed.id);
+        assert!(seen_ids.insert(hist.id), "duplicate id for goal_swap={gs}");
     }
 }
 

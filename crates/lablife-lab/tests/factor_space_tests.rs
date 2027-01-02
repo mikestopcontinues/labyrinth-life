@@ -371,6 +371,34 @@ fn mp_axis_space_adapter_preserves_factor_space_and_v13_full_coherent_count() {
             .key,
         parsed.key
     );
+
+    // Every sweepable `goal_swap` option in the canonical catalog must produce a distinct ID.
+    let catalog = lablife_core::canonical_axis_catalog();
+    let gs_spec = catalog
+        .axes
+        .iter()
+        .find(|a| a.id == lablife_core::AxisId::GoalSwap)
+        .expect("goal_swap catalog entry");
+    let mut ids = HashSet::new();
+    let mut saw_kgh = false;
+    for opt in gs_spec.options.iter().filter(|o| o.in_sweep) {
+        if opt.value == "keep-goal-hand" {
+            saw_kgh = true;
+        }
+        let mut ax = first.axes.clone();
+        ax.goal_swap = opt.value.to_owned();
+        let norm = lablife_lab::surrogate::NormalizedAxes::from_axes(&ax);
+        let id = lablife_lab::surrogate::format_config_id(&norm);
+        assert!(
+            ids.insert(id.clone()),
+            "duplicate format_config_id `{id}` for goal_swap=`{}`",
+            opt.value
+        );
+    }
+    assert!(
+        saw_kgh,
+        "expected keep-goal-hand in canonical goal_swap sweep options"
+    );
 }
 
 #[test]

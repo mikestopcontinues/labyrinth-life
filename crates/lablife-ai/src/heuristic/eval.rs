@@ -60,11 +60,15 @@ pub fn count_board_goal_matches(state: &GameState, player: &PlayerState) -> u32 
 #[inline]
 pub(crate) fn should_swap_void_goal(state: &GameState, player_id: PlayerId) -> bool {
     let p = &state.players[player_id as usize];
-    let current_matches = count_board_goal_matches(state, p) as f32;
+    let cur = count_board_goal_matches(state, p);
+    let current_matches = cur as f32;
     match state.ruleset.goal_swap {
         GoalSwapMode::Draw2Pick1 => current_matches + 0.35 < 0.312 * (state.board.len() as f32),
         GoalSwapMode::Draw1PickHand => current_matches + 0.30 < 0.340 * (state.board.len() as f32),
-        GoalSwapMode::KeepGoalHand => current_matches + 0.35 < 0.285 * (state.board.len() as f32),
+        GoalSwapMode::KeepGoalHand => p
+            .hand
+            .iter()
+            .any(|&cid| count_board_matches_for_card(state, cid) > cur),
         GoalSwapMode::BlindTop => current_matches + 0.5 < 0.2353 * (state.board.len() as f32),
     }
 }
@@ -405,5 +409,52 @@ pub(crate) fn evaluate_state_after_resolution(
         | GamePhase::CharmSwap { .. }
         | GamePhase::TrimHand { .. }
         | GamePhase::GameOver { .. } => evaluate_state_for_player(state, actor_id, difficulty),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_swap_void_goal;
+    use super::{count_board_goal_matches, count_board_matches_for_card};
+    use lablife_rules::engine::{apply_action_mut, create_game, get_legal_actions};
+    use lablife_rules::types::{GamePhase, GoalSwapMode, RulesetSpec};
+
+    #[test]
+    fn should_swap_void_goal_keep_goal_hand_uses_known_hand_strictly() {
+        let rs = RulesetSpec {
+            goal_swap: GoalSwapMode::KeepGoalHand,
+            ..RulesetSpec::canonical()
+        };
+        let mut s = create_game("kgh-heur", 2, 12, rs, None).expect("game");
+        while matches!(
+            s.phase,
+            GamePhase::SetupGoal { .. }
+                | GamePhase::SetupPlace { .. }
+                | GamePhase::SetupExplorer { .. }
+        ) {
+            let a = get_legal_actions(&s, 4)[0];
+            apply_action_mut(&mut s, a).expect("setup");
+        }
+        let goal = s.players[0].goal_card_id.expect("goal");
+        // Build a synthetic hand state from real deck cards: find one strictly better and one <= cur.
+        let cur = count_board_goal_matches(&s, &s.players[0]);
+        let mut best_better = None;
+        let mut not_better = None;
+        for &cid in &s.draw_pile {
+            let m = count_board_matches_for_card(&s, cid);
+            if m > cur && best_better.is_none() {
+                best_better = Some(cid);
+            } else if m <= cur && not_better.is_none() && cid != goal {
+                not_better = Some(cid);
+            }
+        }
+        if let Some(better_cid) = best_better {
+            s.players[0].hand = vec![better_cid];
+            assert!(should_swap_void_goal(&s, 0));
+        }
+        if let Some(eq_or_worse_cid) = not_better {
+            s.players[0].hand = vec![eq_or_worse_cid];
+            assert!(!should_swap_void_goal(&s, 0));
+        }
     }
 }

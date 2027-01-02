@@ -148,36 +148,15 @@ impl CartesianSpace {
             return Err("active sanctuary_slot requires a non-none sanctuary_mode".to_owned());
         }
 
-        let sm_slug = |m: &str| match m {
-            "self-or-perim" => "sr",
-            "self-and-perim" => "sp",
-            "card-only" => "co",
-            "self-or-card" => "sc",
-            "self-and-card" => "ac",
-            _ => "nn",
-        };
-        let lk_slug = |l: &str| match l {
-            "draw3-keep3" => "d3",
-            "draw2-keep3" => "d2",
-            "replace-hand" => "rh",
-            _ => "ls",
-        };
-        let ph_slug = |p: &str| match p {
-            "discard-blind-top" => "pb",
-            "discard-draw2-pick1" => "p2",
-            "discard-draw1-hand" => "p1",
-            "keep-goal-hand" => "pk",
-            _ => "ps",
-        };
-
         let mut sk_combos = Vec::new();
         let mut sk_seen = HashSet::new();
-        let mut push_sk = |luck: &str, phil: &str, slot: &str, mode: &str, slug: String| {
+        let mut push_sk = |luck: &str, phil: &str, slot: &str, mode: &str| {
             let sk_key = format!("{slot}|{mode}");
             let combo_key = format!("{luck}|{phil}|{sk_key}");
             if !sk_seen.insert(combo_key.clone()) {
                 return;
             }
+            let slug = super::space_index::format_sk_slug_parts(slot, mode, luck, phil);
             sk_combos.push(SkCombo {
                 luck: luck.to_owned(),
                 philosophy: phil.to_owned(),
@@ -194,13 +173,7 @@ impl CartesianSpace {
                 "none" => {
                     for lk in &non_sanc_lucks {
                         for ph in &non_sanc_phils {
-                            push_sk(
-                                lk,
-                                ph,
-                                "none",
-                                "none",
-                                format!("{}-{}-none", lk_slug(lk), ph_slug(ph)),
-                            );
+                            push_sk(lk, ph, "none", "none");
                         }
                     }
                 }
@@ -208,13 +181,7 @@ impl CartesianSpace {
                     for lk in &non_sanc_lucks {
                         for ph in &non_sanc_phils {
                             for sm in &sm_list {
-                                push_sk(
-                                    lk,
-                                    ph,
-                                    "know-how",
-                                    sm,
-                                    format!("{}-{}-kh-{}", lk_slug(lk), ph_slug(ph), sm_slug(sm)),
-                                );
+                                push_sk(lk, ph, "know-how", sm);
                             }
                         }
                     }
@@ -222,26 +189,14 @@ impl CartesianSpace {
                 "luck" => {
                     for ph in &non_sanc_phils {
                         for sm in &sm_list {
-                            push_sk(
-                                "sanctuary",
-                                ph,
-                                "luck",
-                                sm,
-                                format!("lk-{}-{}", ph_slug(ph), sm_slug(sm)),
-                            );
+                            push_sk("sanctuary", ph, "luck", sm);
                         }
                     }
                 }
                 "philosophy" => {
                     for lk in &non_sanc_lucks {
                         for sm in &sm_list {
-                            push_sk(
-                                lk,
-                                "sanctuary",
-                                "philosophy",
-                                sm,
-                                format!("ph-{}-{}", lk_slug(lk), sm_slug(sm)),
-                            );
+                            push_sk(lk, "sanctuary", "philosophy", sm);
                         }
                     }
                 }

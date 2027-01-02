@@ -64,7 +64,58 @@ fn extend_domain(active: &[String], extra: BTreeSet<String>) -> Vec<String> {
     out
 }
 
-fn format_extra_slug(n: &NormalizedAxes<'_>) -> String {
+/// Formats the canonical DefenseSlot/Luck/Philosophy slug component used inside config IDs.
+#[must_use]
+pub(super) fn format_sk_slug_parts(
+    slot: &str,
+    sanctuary_mode: &str,
+    luck: &str,
+    philosophy_mode: &str,
+) -> String {
+    let sm_slug = match sanctuary_mode {
+        "self-or-perim" => "sr",
+        "self-and-perim" => "sp",
+        "card-only" => "co",
+        "self-or-card" => "sc",
+        "self-and-card" => "ac",
+        _ => "nn",
+    };
+    let lk_slug = match luck {
+        "draw3-keep3" => "d3",
+        "draw2-keep3" => "d2",
+        "replace-hand" => "rh",
+        _ => "ls",
+    };
+    let ph_slug = match philosophy_mode {
+        "discard-blind-top" => "pb",
+        "discard-draw2-pick1" => "p2",
+        "discard-draw1-hand" => "p1",
+        "keep-goal-hand" => "pk",
+        _ => "ps",
+    };
+    match slot {
+        "none" => format!("{lk_slug}-{ph_slug}-none"),
+        "know-how" => format!("{lk_slug}-{ph_slug}-kh-{sm_slug}"),
+        "luck" => format!("lk-{ph_slug}-{sm_slug}"),
+        "philosophy" => format!("ph-{lk_slug}-{sm_slug}"),
+        other => format!("{lk_slug}-{ph_slug}-{other}"),
+    }
+}
+
+/// Formats the canonical DefenseSlot/Luck/Philosophy slug component for `n`.
+#[must_use]
+pub fn format_sk_slug(n: &NormalizedAxes<'_>) -> String {
+    format_sk_slug_parts(
+        n.sanctuary_slot,
+        n.sanctuary_mode,
+        n.luck,
+        n.philosophy_mode,
+    )
+}
+
+/// Formats the canonical extra-axis suffix slug for `n`.
+#[must_use]
+pub fn format_extra_slug(n: &NormalizedAxes<'_>) -> String {
     let mut s = String::new();
     if n.fresh_hex == "once-per-turn" {
         s.push_str("-fh1");
@@ -102,6 +153,18 @@ fn format_extra_slug(n: &NormalizedAxes<'_>) -> String {
         s.push_str("-gr");
     }
     s
+}
+
+/// Formats the canonical Multiplayer config ID (`mp-{board}-{hm}-{sk}-{cmd}{extra}-opt`).
+#[must_use]
+pub fn format_config_id(n: &NormalizedAxes<'_>) -> String {
+    let hm_slug = if n.hazard_move == "stop" { "st" } else { "rc" };
+    let sk_slug = format_sk_slug(n);
+    let extra_slug = format_extra_slug(n);
+    format!(
+        "mp-{}-{hm_slug}-{sk_slug}-{}{extra_slug}-opt",
+        n.board, n.command,
+    )
 }
 
 impl CartesianSpace {
@@ -282,15 +345,7 @@ impl CartesianSpace {
         }
         let norm = c.normalized();
         let axes = norm.into_key_ruleset_axes();
-        let hm_slug = if c.hazard_move == "stop" { "st" } else { "rc" };
-        let extra_slug = format_extra_slug(&norm);
-
-        let id = format!(
-            "mp-{}-{hm_slug}-{}-{}{extra_slug}-opt",
-            c.board.as_str(),
-            c.sk.slug,
-            c.command,
-        );
+        let id = format_config_id(&norm);
         let target_seg = "opt".to_owned();
         let key = full_key(&axes, &target_seg);
         let label = format_decoupled_label(&axes, c.board, &targets_by_p);

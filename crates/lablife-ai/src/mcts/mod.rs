@@ -344,7 +344,8 @@ where
     // On blind-draw decision roots (ChooseVoidGoal, or ChoosePower offering Luck/Greed/Philosophy),
     // automatically split the simulation budget across >= 8 independent determinizations so
     // MCTS estimates E[V(drawn)] instead of probability-matching a single sampled card!
-    let is_blind_void_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. });
+    let is_blind_void_root = matches!(root_state.phase, GamePhase::ChooseVoidGoal { .. })
+        && root_state.ruleset.goal_swap != lablife_rules::types::GoalSwapMode::KeepGoalHand;
     let is_blind_root = is_blind_void_root
         || matches!(root_state.phase, GamePhase::ChoosePower { played_card_id, .. } if {
             let ps = root_state.card(played_card_id).powers;

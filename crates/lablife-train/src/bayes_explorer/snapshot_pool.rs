@@ -3,7 +3,7 @@ use lablife_audience::{RulesetAxes, try_build_ruleset_from_axes};
 use lablife_lab::surrogate::{
     BoardId, EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig, Mulberry32, NEIGHBOR_CAP_PER_BOARD,
     NEIGHBOR_LEADERS_PER_BOARD, NormalizedAxes, PROBE_TOTAL_BUDGET, SparseRow, TargetRangeConfig,
-    format_decoupled_label, full_key, rule_only_key,
+    format_config_id, format_decoupled_label, full_key, rule_only_key,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -23,76 +23,6 @@ pub(super) struct ActivePoolStage {
     pub(super) in_active_sweep: Vec<bool>,
 }
 
-fn sk_slug_for_axes(n: &NormalizedAxes<'_>) -> String {
-    let sm_slug = match n.sanctuary_mode {
-        "self-or-perim" => "sr",
-        "self-and-perim" => "sp",
-        "card-only" => "co",
-        "self-or-card" => "sc",
-        "self-and-card" => "ac",
-        _ => "nn",
-    };
-    let lk_slug = match n.luck {
-        "draw3-keep3" => "d3",
-        "draw2-keep3" => "d2",
-        "replace-hand" => "rh",
-        _ => "ls",
-    };
-    let ph_slug = match n.philosophy_mode {
-        "discard-blind-top" => "pb",
-        "discard-draw2-pick1" => "p2",
-        "discard-draw1-hand" => "p1",
-        "keep-goal-hand" => "pk",
-        _ => "ps",
-    };
-    match n.sanctuary_slot {
-        "none" => format!("{lk_slug}-{ph_slug}-none"),
-        "know-how" => format!("{lk_slug}-{ph_slug}-kh-{sm_slug}"),
-        "luck" => format!("lk-{ph_slug}-{sm_slug}"),
-        "philosophy" => format!("ph-{lk_slug}-{sm_slug}"),
-        _ => format!("{lk_slug}-{ph_slug}-{}", n.sanctuary_slot),
-    }
-}
-
-fn extra_slug_for_axes(n: &NormalizedAxes<'_>) -> String {
-    let mut s = String::new();
-    if n.fresh_hex == "once-per-turn" {
-        s.push_str("-fh1");
-    }
-    match n.goal_swap {
-        "draw2-pick1" => s.push_str("-gd2"),
-        "draw1-pick-hand" => s.push_str("-gd1"),
-        _ => {}
-    }
-    match n.stealth_mode {
-        "white-or-same-card" => s.push_str("-sws"),
-        "same-card-only" => s.push_str("-ssc"),
-        "local-teleport" => s.push_str("-slt"),
-        _ => {}
-    }
-    match n.charm_mode {
-        "peek-and-swap" => s.push_str("-cps"),
-        "flip-and-peek" => s.push_str("-cfp"),
-        _ => {}
-    }
-    match n.chapters_mode {
-        "midlife-50" => s.push_str("-c50"),
-        "late-twist-66" => s.push_str("-c66"),
-        "three-act-33-66" => s.push_str("-c33"),
-        _ => {}
-    }
-    match n.side_hustle_mode {
-        "luck-only" => s.push_str("-shl"),
-        "know-how-only" => s.push_str("-shk"),
-        "greed-only" => s.push_str("-shg"),
-        _ => {}
-    }
-    if n.greed_reinvention == "on" {
-        s.push_str("-gr");
-    }
-    s
-}
-
 pub(super) fn make_historical_grid_config(
     raw_axes: &RulesetAxes,
     target_range: TargetRangeConfig,
@@ -105,18 +35,7 @@ pub(super) fn make_historical_grid_config(
     for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
         targets_by_p[p] = def.clamp(target_range.min, target_range.max);
     }
-    let hm_slug = if norm.hazard_move == "stop" {
-        "st"
-    } else {
-        "rc"
-    };
-    let sk_slug = sk_slug_for_axes(&norm);
-    let extra_slug = extra_slug_for_axes(&norm);
-    let id = format!(
-        "mp-{}-{hm_slug}-{sk_slug}-{}{extra_slug}-opt",
-        board.as_str(),
-        norm.command,
-    );
+    let id = format_config_id(&norm);
     let target_seg = "opt".to_owned();
     let key = full_key(&axes, &target_seg);
     let label = format_decoupled_label(&axes, board, &targets_by_p);

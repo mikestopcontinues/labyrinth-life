@@ -75,11 +75,14 @@ pub fn accumulate_mechanic_totals(
         t.local_teleport_games += g;
         t.local_teleport_stealth_uses += sym.pwr_totals[Power::Stealth.index()];
     }
-    if matches!(ax.goal_swap.as_str(), "draw2-pick1" | "draw1-pick-hand") {
+    if matches!(
+        ax.goal_swap.as_str(),
+        "draw2-pick1" | "draw1-pick-hand" | "keep-goal-hand"
+    ) {
         t.void_swap_games += g;
         t.void_swaps += sym.void_swap_sum.round() as u64;
     }
-    if ax.goal_swap == "draw1-pick-hand" {
+    if matches!(ax.goal_swap.as_str(), "draw1-pick-hand" | "keep-goal-hand") {
         t.void_pick_hand_games += g;
         t.pick_goal_from_hand_actions += sym.pick_goal_from_hand_sum.round() as u64;
     }

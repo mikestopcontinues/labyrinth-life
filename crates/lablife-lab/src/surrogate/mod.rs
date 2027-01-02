@@ -86,7 +86,7 @@ pub use solo_acq_adapter::{
 };
 pub use solo_space::{SoloFactorSpaceAdapter, SoloFactorSpaceSpec};
 pub use space_core::{CartesianSpace, MpAxisSpaceAdapter};
-pub use space_index::GridConfigChoices;
+pub use space_index::{GridConfigChoices, format_config_id, format_extra_slug, format_sk_slug};
 pub use space_sampling::enumerate_active_one_edit_keys;
 pub use target_opt::{
     TargetCurveBasis, condition_target_curve_1d, predict_ridge_target_curve_exact,
