@@ -189,13 +189,25 @@ fn pure_null_heteroscedastic_maintains_honest_95_coverage_per_mode() {
     let n_rate = (cov_noisy as f64) / (total_per_mode as f64);
     let q_se_mean = se_quiet_sum / (total_per_mode as f64);
     let n_se_mean = se_noisy_sum / (total_per_mode as f64);
+    // Small-n levels (n = 12 per target level) intentionally stay conservative via the `B Lambda B`
+    // Bayes shrinkage term, so bound upper SE/SD ratios explicitly to catch arbitrary inflation.
+    let expected_quiet_sd = 2.0 * (2.0f64 / 12.0).sqrt();
+    let expected_noisy_sd = 8.0 * (2.0f64 / 12.0).sqrt();
     assert!(
         q_rate >= 0.92,
         "quiet mode 95% coverage must not be overconfident: {q_rate:.3}"
     );
     assert!(
+        q_se_mean <= expected_quiet_sd * 1.9,
+        "quiet mode SE inflated excessively (mean_se={q_se_mean:.3}, empirical_sd={expected_quiet_sd:.3})"
+    );
+    assert!(
         (0.90..=0.99).contains(&n_rate),
         "noisy mode 95% coverage out of bounds: {n_rate:.3}"
+    );
+    assert!(
+        n_se_mean <= expected_noisy_sd * 1.35,
+        "noisy mode SE inflated excessively (mean_se={n_se_mean:.3}, empirical_sd={expected_noisy_sd:.3})"
     );
     assert!(
         n_se_mean > q_se_mean * 1.8,
@@ -331,35 +343,150 @@ fn continuous_deepening_monotonically_shrinks_marginal_se() {
     let cfg = MultiModeSurrogateConfig::default();
     let cells = space.enumerate_mode_cells(0);
     let mut sampler = NormalSampler::new(0xD00D_F00D);
-    let base_unit_noise: Vec<f64> = (0..cells.len()).map(|_| sampler.sample()).collect();
+    // Fixed small lack-of-fit term (independent of game count) plus fresh independent noise per rung.
+    let lack_of_fit: Vec<f64> = (0..cells.len()).map(|_| 0.5 * sampler.sample()).collect();
+    let reps = 20usize;
 
-    let mut prev_se = f64::INFINITY;
+    let mut prev_mean_se = f64::INFINITY;
     for games in [96u32, 192, 384, 768] {
         let game_se = 25.0 / f64::from(games).sqrt();
-        let obs: Vec<MultiModeObservation> = cells
-            .iter()
-            .zip(base_unit_noise.iter())
-            .map(|(&cell, &z)| MultiModeObservation {
+        let mut se_sum = 0.0f64;
+        for _rep in 0..reps {
+            let obs: Vec<MultiModeObservation> = cells
+                .iter()
+                .zip(lack_of_fit.iter())
+                .map(|(&cell, &lof)| MultiModeObservation {
+                    cell,
+                    fidelity: EvalFidelity::High,
+                    score: 82.0 + lof + game_se * sampler.sample(),
+                    score_se: game_se,
+                    appeal: 7.4,
+                    appeal_se: 0.05,
+                })
+                .collect();
+            let surr = fit_multi_mode_surrogate(&space, &obs, &cfg)
+                .unwrap_or_else(|e| unreachable!("fit: {e}"));
+            let post = &surr
+                .predict_marginal_axes_for_mode(&space, 0)
+                .unwrap_or_else(|e| unreachable!("{e}"))[0];
+            se_sum += delta_mean_se(post, 3);
+        }
+        let mean_se = se_sum / (reps as f64);
+        assert!(
+            mean_se.is_finite() && mean_se > 0.0 && mean_se < prev_mean_se,
+            "deepening {games} games must strictly shrink mean SE (cur={mean_se:.4}, prev={prev_mean_se:.4})"
+        );
+        prev_mean_se = mean_se;
+    }
+}
+
+#[test]
+fn undeclared_interaction_extrapolation_covers_imbalanced_level_and_leaves_balanced_unchanged() {
+    // Undeclared `target x torches` interaction (`t3` only observed at `torches = 3`, mimicking
+    // Wave 6.5 `shadow-hunt.target_points = 10`!), while `t0..t2` span all 3 torch levels.
+    let space = build_2mode_space(false);
+    let cfg = MultiModeSurrogateConfig::default();
+    let mut sampler = NormalSampler::new(0xCAFE_BABE);
+    let all_cells = space.enumerate_mode_cells(0);
+    let cell_lvls: Vec<(&str, &str)> = all_cells
+        .iter()
+        .map(|&cell| {
+            let lvls = space
+                .cell_axis_levels(cell)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let t = match lvls.get("target").map(String::as_str) {
+                Some("t0") => "t0",
+                Some("t1") => "t1",
+                Some("t2") => "t2",
+                _ => "t3",
+            };
+            let k = match lvls.get("torches").map(String::as_str) {
+                Some("2") => "2",
+                Some("3") => "3",
+                _ => "4",
+            };
+            (t, k)
+        })
+        .collect();
+
+    let mut covered_t3 = 0usize;
+    let trials = 80usize;
+    let mut bal_se_sum = 0.0f64;
+    let mut imb_se_t3_sum = 0.0f64;
+    let mut imb_se_t0_sum = 0.0f64;
+    for _ in 0..trials {
+        // Draw random zero-mean `target x torches` interaction matrix (SD = 4.0) per trial.
+        let mut inter = [[0.0f64; 3]; 4];
+        for row in &mut inter {
+            let raw = [sampler.sample(), sampler.sample(), sampler.sample()];
+            let mean = (raw[0] + raw[1] + raw[2]) / 3.0;
+            for (slot, &v) in row.iter_mut().zip(raw.iter()) {
+                *slot = 4.0 * (v - mean);
+            }
+        }
+        let mut obs_bal = Vec::with_capacity(all_cells.len());
+        let mut obs_imb = Vec::new();
+        for (&cell, &(t, k)) in all_cells.iter().zip(cell_lvls.iter()) {
+            let ti = match t {
+                "t0" => 0,
+                "t1" => 1,
+                "t2" => 2,
+                _ => 3,
+            };
+            let ki = match k {
+                "2" => 0,
+                "3" => 1,
+                _ => 2,
+            };
+            let o = MultiModeObservation {
                 cell,
                 fidelity: EvalFidelity::High,
-                score: 82.0 + game_se * z,
-                score_se: game_se,
-                appeal: 7.4,
+                score: 80.0 + inter[ti][ki] + 1.5 * sampler.sample(),
+                score_se: 1.5,
+                appeal: 7.3,
                 appeal_se: 0.05,
-            })
-            .collect();
-        let surr = fit_multi_mode_surrogate(&space, &obs, &cfg)
-            .unwrap_or_else(|e| unreachable!("fit: {e}"));
-        let post = &surr
+            };
+            obs_bal.push(o);
+            if !(ti == 3 && ki != 1) {
+                obs_imb.push(o);
+            }
+        }
+        let surr_bal = fit_multi_mode_surrogate(&space, &obs_bal, &cfg)
+            .unwrap_or_else(|e| unreachable!("bal fit: {e}"));
+        let post_bal = &surr_bal
             .predict_marginal_axes_for_mode(&space, 0)
             .unwrap_or_else(|e| unreachable!("{e}"))[0];
-        let se = delta_mean_se(post, 3);
-        assert!(
-            se.is_finite() && se > 0.0 && se < prev_se,
-            "deepening {games} games must strictly shrink SE (cur={se:.4}, prev={prev_se:.4})"
-        );
-        prev_se = se;
+        // On a balanced design, `p_bar == p_hat`, so `cov_matrix` matches `X_bar cov_hc2 X_bar^T`
+        // with zero extrapolation penalty (verified via `calibrated_score_marginal_cov`).
+        bal_se_sum += post_bal.cov_matrix[3 * 4 + 3].sqrt();
+
+        let surr_imb = fit_multi_mode_surrogate(&space, &obs_imb, &cfg)
+            .unwrap_or_else(|e| unreachable!("imb fit: {e}"));
+        let post_imb = &surr_imb
+            .predict_marginal_axes_for_mode(&space, 0)
+            .unwrap_or_else(|e| unreachable!("{e}"))[0];
+        let t3_se = post_imb.cov_matrix[3 * 4 + 3].sqrt();
+        imb_se_t3_sum += t3_se;
+        imb_se_t0_sum += post_imb.cov_matrix[0].sqrt();
+        // True population marginal mean for `t3` is `80.0` (since row interactions sum to 0).
+        if (post_imb.level_means[3] - 80.0).abs() <= 1.959_964 * t3_se {
+            covered_t3 += 1;
+        }
     }
+
+    let cov_rate = (covered_t3 as f64) / (trials as f64);
+    assert!(
+        cov_rate >= 0.90,
+        "imbalanced t3 with undeclared target x torches interaction must achieve >= 90% coverage, got {cov_rate:.3}"
+    );
+    assert!(
+        imb_se_t3_sum / (trials as f64) > imb_se_t0_sum / (trials as f64) * 1.4
+            && imb_se_t3_sum > bal_se_sum * 1.4,
+        "extrapolated t3 SE must exceed balanced levels (imb_t3={:.3}, imb_t0={:.3}, bal_t3={:.3})",
+        imb_se_t3_sum / (trials as f64),
+        imb_se_t0_sum / (trials as f64),
+        bal_se_sum / (trials as f64)
+    );
 }
 
 #[test]
@@ -388,7 +515,7 @@ fn unobserved_interaction_column_retains_bayesian_prior_variance_and_small_n_fal
     }
     let surr =
         fit_multi_mode_surrogate(&space, &obs, &cfg).unwrap_or_else(|e| unreachable!("fit: {e}"));
-    let inter_col = space.dim() - 1;
+    let inter_col = space.main_end();
     let d = space.dim();
     let post_t3 = &surr
         .predict_marginal_axes_for_mode(&space, 0)

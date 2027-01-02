@@ -554,3 +554,89 @@ pub fn unpack_cov_upper_f32(bytes: &[u8], dim: usize) -> LabResult<Vec<f64>> {
     }
     Ok(cov)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regularized_hc2_matches_dense_reference_and_applies_leverage_correction() {
+        let (d, main_end, prior_sd) = (3usize, 2usize, 10.0f64);
+        let (mut xd, mut ys, mut ses) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..16 {
+            let f = f64::from(i);
+            let (a, b) = (
+                if i % 2 == 0 { 1.0 } else { -0.8 },
+                if i % 3 == 0 { 1.0 } else { -0.4 },
+            );
+            let (x1, x2, y, se) = match i {
+                0 => (3.5, 0.0, 22.0, 1.0), // high-leverage outlier
+                1 => (0.0, 3.0, -5.0, 2.5),
+                _ => (
+                    a,
+                    b,
+                    5.0 + 1.7 * a - 0.9 * b + (f * 0.7).sin() * 4.0,
+                    1.5 + (f % 4.0),
+                ),
+            };
+            xd.push([1.0, x1, x2]);
+            ys.push(y);
+            ses.push(se);
+        }
+        let rows: Vec<SparseRow> = xd
+            .iter()
+            .map(|r| SparseRow {
+                idx: vec![0, 1, 2],
+                val: r.to_vec(),
+            })
+            .collect();
+        let csr = pack_csr_matrix(&rows.iter().collect::<Vec<_>>(), d);
+        let fit = fit_weighted_ridge_sparse(&csr, &ys, &ses, prior_sd, main_end);
+        let got = regularized_hc2_cov_sparse(&csr, &ys, &ses, &fit, prior_sd, main_end);
+        let (cb, p2) = (&fit.cov_beta, prior_sd * prior_sd);
+        let (mut m2, mut m0) = ([0.0f64; 9], [0.0f64; 9]);
+        for (a, lv) in [1e-4, 1.5 / p2, 6.0 / p2].into_iter().enumerate() {
+            m2[a * d + a] = lv;
+            m0[a * d + a] = lv;
+        }
+        for i in 0..ys.len() {
+            let (x, w) = (xd[i], 1.0 / (ses[i] * ses[i] + fit.tau2));
+            let r = ys[i] - (0..d).map(|a| x[a] * fit.beta[a]).sum::<f64>();
+            let qf: f64 = (0..d)
+                .flat_map(|a| (0..d).map(move |b| x[a] * cb[a * d + b] * x[b]))
+                .sum();
+            let h = (w * qf.max(0.0)).min(0.85);
+            let (s2, s0) = ((r * r) / (1.0 - h).max(0.15), r * r);
+            for a in 0..d {
+                for b in 0..d {
+                    m2[a * d + b] += w * w * s2 * x[a] * x[b];
+                    m0[a * d + b] += w * w * s0 * x[a] * x[b];
+                }
+            }
+        }
+        let sand = |m: &[f64; 9]| {
+            let (mut t, mut o) = ([0.0f64; 9], [0.0f64; 9]);
+            for i in 0..d {
+                for j in 0..d {
+                    t[i * d + j] = (0..d).map(|k| fit.cov_beta[i * d + k] * m[k * d + j]).sum();
+                }
+            }
+            for i in 0..d {
+                for j in 0..d {
+                    o[i * d + j] = (0..d).map(|k| t[i * d + k] * fit.cov_beta[k * d + j]).sum();
+                }
+            }
+            o
+        };
+        let (exp2, exp0) = (sand(&m2), sand(&m0));
+        for idx in 0..9 {
+            assert!((got[idx] - exp2[idx]).abs() < 1e-11, "idx={idx}");
+        }
+        assert!(
+            (got[4] - exp0[4]).abs() > 1e-2,
+            "leverage shift missing: {} vs {}",
+            got[4],
+            exp0[4]
+        );
+    }
+}

@@ -499,6 +499,19 @@ impl MultiModeSurrogate {
         }
     }
 
+    pub(super) const fn score_prior_sd_val(&self) -> f64 {
+        self.score_prior_sd
+    }
+
+    pub(super) fn base_score_obs_for_cell(&self, cell: MultiModeCellId) -> Option<(f64, f64)> {
+        let base_map = if self.uses_high_as_base {
+            &self.high_agg
+        } else {
+            &self.screen_agg
+        };
+        base_map.get(&cell).map(|agg| agg.score)
+    }
+
     /// Computes the Bayesian-regularized HC2 sandwich covariance for `score_base` so marginal
     /// contrast SEs reflect actual empirical residual dispersion instead of the exploration
     /// `tau2 >= 0.25 * score_prior_sd^2` clamp, while keeping `score_base` untouched.

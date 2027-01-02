@@ -2,6 +2,7 @@
 //! within a [`MultiModeFactorSpace`] mode slice, backed by [`MultiModeSurrogate`].
 
 use super::multi_mode_bayes::MultiModeSurrogate;
+use super::multi_mode_extrap::{CompanionImbalanceTracker, estimate_mode_two_way_interaction_var};
 use super::multi_mode_space::MultiModeFactorSpace;
 use crate::error::{LabError, LabResult};
 
@@ -10,9 +11,13 @@ use crate::error::{LabError, LabResult};
 pub struct MarginalAxisPosterior {
     pub axis_name: String,
     pub level_values: Vec<String>,
-    /// Marginal expected High-fidelity score `bar_x_k^T beta + delta_m` for each level `0..K`.
+    /// Marginal expected High-fidelity score `bar_x_k^T beta + delta_m` for each level `0..K`
+    /// (Screen-scale additive basis plus mode shift `delta_m` on mixed-fidelity fits).
     pub level_means: Vec<f64>,
-    /// Symmetric `K x K` epistemic posterior covariance `bar_x_i^T cov_beta bar_x_j`.
+    /// Symmetric PSD `K x K` posterior covariance `bar_x_i^T cov_hc2 bar_x_j` using
+    /// Bayesian-regularized HC2 sandwich covariance on `score_base`, plus a diagonal
+    /// companion-imbalance interaction extrapolation term `sum_b sig_int(m,a,b)^2 ||p_bar_b - p_hat_b||^2`
+    /// (`0.0` when balanced across companions). Assumes an additive + declared-interactions model.
     pub cov_matrix: Vec<f64>,
     /// Number of coherent cells averaged per level `0..K`.
     pub coherent_counts: Vec<usize>,
@@ -48,11 +53,13 @@ impl MultiModeSurrogate {
         let mut base_tested: Vec<Vec<bool>> = (0..axis_count)
             .map(|ax_idx| vec![false; sp.axis(ax_idx).map_or(0, |a| a.levels.len())])
             .collect();
+        let mut imbalance = CompanionImbalanceTracker::new(sp);
         for cell in self.base_fit_cells() {
             if cell.mode_idx != mode_idx {
                 continue;
             }
             if let Some(coords) = sp.decode_index(cell.local_cell_idx) {
+                imbalance.record_observed(&coords);
                 for (ax_idx, &lvl) in coords.iter().enumerate() {
                     if let Some(slot) = base_tested.get_mut(ax_idx).and_then(|v| v.get_mut(lvl)) {
                         *slot = true;
@@ -60,7 +67,7 @@ impl MultiModeSurrogate {
                 }
             }
         }
-        self.predict_marginal_axes_with_mask(space, mode_idx, Some(&base_tested))
+        self.predict_marginal_axes_with_mask(space, mode_idx, Some(&base_tested), Some(&imbalance))
     }
 
     fn predict_marginal_axes_with_mask(
@@ -68,6 +75,7 @@ impl MultiModeSurrogate {
         space: &MultiModeFactorSpace,
         mode_idx: usize,
         tested_levels: Option<&[Vec<bool>]>,
+        imbalance: Option<&CompanionImbalanceTracker>,
     ) -> LabResult<Vec<MarginalAxisPosterior>> {
         let score_base = self.score_base_fit();
         if space.dim() != score_base.dim {
@@ -106,6 +114,7 @@ impl MultiModeSurrogate {
         let mut filt_counts = make_counts();
         let mut all_sums = tested_levels.map(|_| make_sums());
         let mut all_counts = tested_levels.map(|_| make_counts());
+        let mut avg_tracker = imbalance.map(|_| CompanionImbalanceTracker::new(sp));
 
         // Precompute whether each axis has at least one tested level; axes with zero tested
         // levels are left unconstrained so every cell remains eligible.
@@ -158,6 +167,9 @@ impl MultiModeSurrogate {
                 }
                 if untested_cnt == 0 || (untested_cnt == 1 && sole_untested_ax == ax_idx) {
                     filt_counts[ax_idx][lvl] += 1;
+                    if let Some(tr) = avg_tracker.as_mut() {
+                        tr.record_averaged(ax_idx, lvl, &coords);
+                    }
                     let acc = &mut filt_sums[ax_idx][lvl];
                     for (&col, &val) in row.idx.iter().zip(row.val.iter()) {
                         let c = usize::from(col);
@@ -176,6 +188,13 @@ impl MultiModeSurrogate {
         };
         let beta = &score_base.beta;
         let cov_beta = self.calibrated_score_marginal_cov(space)?;
+        let sig_int = if imbalance.is_some() {
+            Some(estimate_mode_two_way_interaction_var(
+                self, space, mode_idx, sp,
+            )?)
+        } else {
+            None
+        };
 
         let mut out = Vec::with_capacity(axis_count);
         for ax_idx in 0..axis_count {
@@ -217,7 +236,8 @@ impl MultiModeSurrogate {
                 mean_vecs.push(x_bar);
             }
 
-            // Compute `K x K` covariance `C[i, j] = x_bar_i^T cov_beta x_bar_j`.
+            // Compute `K x K` covariance `C[i, j] = x_bar_i^T cov_hc2 x_bar_j` plus diagonal
+            // companion-imbalance interaction extrapolation variance (zero when balanced).
             let mut cov_x: Vec<Vec<f64>> = Vec::with_capacity(k);
             for xj in &mean_vecs {
                 let mut tmp = vec![0.0f64; dim];
@@ -242,6 +262,12 @@ impl MultiModeSurrogate {
                     }
                     if i == j {
                         dot = dot.max(0.0);
+                        if let (Some(obs_tr), Some(avg_tr), Some(si)) =
+                            (imbalance, avg_tracker.as_ref(), sig_int.as_ref())
+                            && filt_counts[ax_idx][i] > 0
+                        {
+                            dot += obs_tr.extrapolation_var_against(avg_tr, ax_idx, i, si);
+                        }
                     }
                     cov_matrix[i * k + j] = dot;
                     cov_matrix[j * k + i] = dot;
@@ -469,7 +495,7 @@ mod tests {
             .unwrap_or_else(|e| unreachable!("{e}"));
         let v_unfilt = contrast_var_01(
             &surr
-                .predict_marginal_axes_with_mask(&space, 0, None)
+                .predict_marginal_axes_with_mask(&space, 0, None, None)
                 .unwrap_or_else(|e| unreachable!("{e}"))[0],
         );
         let v_filt = contrast_var_01(
@@ -513,7 +539,7 @@ mod tests {
         let naive_all_measured = vec![vec![true, true], vec![true, true], vec![true; 6]];
         let v_inflated = contrast_var_01(
             &surr
-                .predict_marginal_axes_with_mask(&space, 0, Some(&naive_all_measured))
+                .predict_marginal_axes_with_mask(&space, 0, Some(&naive_all_measured), None)
                 .unwrap_or_else(|e| unreachable!("{e}"))[0],
         );
         let v_base = contrast_var_01(
@@ -609,7 +635,7 @@ mod tests {
         let v_tested = contrast_var_01(motion);
         let v_unfilt = contrast_var_01(
             &surr
-                .predict_marginal_axes_with_mask(&space, 0, None)
+                .predict_marginal_axes_with_mask(&space, 0, None, None)
                 .unwrap_or_else(|e| unreachable!("{e}"))[0],
         );
         assert!(

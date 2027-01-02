@@ -11,6 +11,7 @@ mod metrics;
 mod multi_mode_acq;
 mod multi_mode_bayes;
 mod multi_mode_delta;
+mod multi_mode_extrap;
 mod multi_mode_keys;
 mod multi_mode_marginals;
 mod multi_mode_space;
