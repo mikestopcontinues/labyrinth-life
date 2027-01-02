@@ -6,12 +6,12 @@
 //! diagonal extrapolation variance is `sum_{b != a} sigma_int(m, a, b)^2 * ||p_bar_b - p_hat_b||^2`.
 //! It equals `0.0` identically on balanced designs and preserves symmetry and positive semidefiniteness.
 
-use super::factor_space::FactorSpace;
+use super::factor_space::{FactorFeatureBasis, FactorSpace};
 use super::multi_mode_bayes::MultiModeSurrogate;
-use super::multi_mode_space::MultiModeFactorSpace;
+use super::types::RidgeFit;
 use crate::error::LabResult;
 
-/// Empirical per-mode and per-pair two-way interaction variance estimates from base-fit residuals.
+/// Empirical per-mode and per-pair two-way interaction variance estimates from marginal-fit residuals.
 #[derive(Debug, Clone)]
 pub(super) struct TwoWayInteractionVar {
     mode_mean: f64,
@@ -39,37 +39,34 @@ impl TwoWayInteractionVar {
 }
 
 /// Estimates empirical two-way interaction variance net of within-group noise via one-way
-/// random-effects ANOVA on base-fit residuals `r_i = y_i - x_i^T beta` within `mode_idx`.
+/// random-effects ANOVA on mode-local marginal-fit residuals `r_i = y_i - x_i^T beta`.
 pub(super) fn estimate_mode_two_way_interaction_var(
     surrogate: &MultiModeSurrogate,
-    space: &MultiModeFactorSpace,
     mode_idx: usize,
     sp: &FactorSpace,
+    basis: &FactorFeatureBasis,
+    marginal_fit: &RidgeFit,
 ) -> LabResult<TwoWayInteractionVar> {
     let ax_cnt = sp.axis_count();
-    let base_fit = surrogate.score_base_fit();
     let cap_sq = (surrogate.score_prior_sd_val() * surrogate.score_prior_sd_val()) / 6.0;
     if ax_cnt < 2 || !cap_sq.is_finite() || cap_sq <= 0.0 {
         return Ok(TwoWayInteractionVar::zero(ax_cnt));
     }
 
     let mut cell_res: Vec<(Vec<usize>, f64)> = Vec::new();
-    for cell in surrogate.base_fit_cells() {
+    for (&cell, &(y, _se)) in surrogate.marginal_score_obs() {
         if cell.mode_idx != mode_idx {
             continue;
         }
-        let Some((y, _se)) = surrogate.base_score_obs_for_cell(*cell) else {
-            continue;
-        };
         let Some(coords) = sp.decode_index(cell.local_cell_idx) else {
             continue;
         };
-        let row = space.encode_cell(*cell)?;
+        let row = basis.encode_coords(&coords)?;
         let mut pred = 0.0f64;
         for (&col, &val) in row.idx.iter().zip(row.val.iter()) {
             let c = usize::from(col);
-            if c < base_fit.beta.len() {
-                pred += val * base_fit.beta[c];
+            if c < marginal_fit.beta.len() {
+                pred += val * marginal_fit.beta[c];
             }
         }
         let r = y - pred;
@@ -142,8 +139,16 @@ pub(super) fn estimate_mode_two_way_interaction_var(
             let ms_int = ssb / df_int;
             let ms_w = ssw / df_w;
             let n0 = (n_tot as f64 - sum_n2 / (n_tot as f64)) / df_b;
+            // Conservative heuristic multiplier `df_int / (df_int - 2)` (capped at `2.0` for
+            // `df_int <= 2`) reflecting finite-df variance estimation uncertainty; balanced
+            // designs still yield `0.0` identically via `||p_bar - p_hat||^2 = 0`.
+            let df_scale = if df_int > 2.0 {
+                (df_int / (df_int - 2.0)).min(2.0)
+            } else {
+                2.0
+            };
             let est = if n0 > 1e-6 && ms_int.is_finite() && ms_w.is_finite() {
-                ((ms_int - ms_w) / n0).clamp(0.0, cap_sq)
+                (((ms_int - ms_w) / n0).max(0.0) * df_scale).clamp(0.0, cap_sq)
             } else {
                 0.0
             };
@@ -201,6 +206,7 @@ impl CompanionImbalanceTracker {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn record_observed(&mut self, coords: &[usize]) {
         let ax_cnt = self.level_counts.len();
         for (a, &la) in coords.iter().enumerate().take(ax_cnt) {
@@ -230,7 +236,7 @@ impl CompanionImbalanceTracker {
     }
 
     /// Returns `sum_{b != a} sig_int(m, a, b)^2 * ||p_bar_b - p_hat_b||_2^2` (`0.0` when balanced
-    /// or when `(a, la)` has zero observed base-fit cells).
+    /// or when `(a, la)` has zero observed cells).
     pub(super) fn extrapolation_var_against(
         &self,
         avg: &Self,
@@ -264,6 +270,26 @@ impl CompanionImbalanceTracker {
             total += var_ab * l2_sq;
         }
         total.max(0.0)
+    }
+
+    /// Computes extrapolation variance using in-slice support `self` when present, falling back
+    /// to unscoped observed support `fallback` when `(a, la)` has zero in-slice observations so
+    /// off-slice-only levels still receive honest extrapolation variance.
+    pub(super) fn extrapolation_var_with_fallback(
+        &self,
+        fallback: Option<&Self>,
+        avg: &Self,
+        a: usize,
+        la: usize,
+        sig_int: &TwoWayInteractionVar,
+    ) -> f64 {
+        if self.counts[a][la] > 0 {
+            self.extrapolation_var_against(avg, a, la, sig_int)
+        } else if let Some(fb) = fallback {
+            fb.extrapolation_var_against(avg, a, la, sig_int)
+        } else {
+            0.0
+        }
     }
 }
 

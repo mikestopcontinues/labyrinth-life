@@ -1,6 +1,6 @@
 //! Canonical pure, zero-I/O Labyrinth Life Wave-6.5 4-mode solo factor space schema and UI
 //! metadata, shared as the single source of truth across `lablife-solo-train` and `lablife-labd`
-//! (`42,480` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
+//! (`43,200` coherent cells across 4 modes; shared axes `["deck_size", "restless_burn_cards"]`).
 
 use super::solo_space_modes::{
     PATRON_TOUR_AXES, PATRON_TOUR_FORBIDDEN, PATRON_TOUR_INTERACTIONS, THE_OTHER_YOU_AXES,
@@ -78,7 +78,7 @@ pub struct SoloWave6ModeDef {
     pub interactions: &'static [SoloWave6PairDef],
 }
 
-/// Complete canonical Wave-6.5 4-mode solo factor space descriptor (`42,480` coherent cells).
+/// Complete canonical Wave-6.5 4-mode solo factor space descriptor (`43,200` coherent cells).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoloWave6SpaceDef {
@@ -95,8 +95,9 @@ pub(crate) const fn opt(
 }
 
 // ---- Shadow Hunt ----
-const SH_DECK_SIZE: [SoloWave6OptionDef; 5] = [
+const SH_DECK_SIZE: [SoloWave6OptionDef; 6] = [
     opt("24", "24 cards", "Tight, urgent clock"),
+    opt("25", "25 cards", "Compact tactical clock"),
     opt("26", "26 cards", "Brisk pace"),
     opt("28", "28 cards", "Balanced standard clock"),
     opt("30", "30 cards", "Generous setup window"),

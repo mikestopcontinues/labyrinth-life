@@ -190,11 +190,24 @@ fn canonical_wave6_space_matches_exact_counts_and_defaults() {
     let c_uw = coherent_count(MODE_USURPERS_WAKE);
     let c_ty = coherent_count(MODE_THE_OTHER_YOU);
     let c_pt = coherent_count(MODE_PATRON_TOUR);
-    assert_eq!(c_sh, 3_600);
+    assert_eq!(c_sh, 4_320);
     assert_eq!(c_uw, 28_512);
     assert_eq!(c_ty, 2_688);
     assert_eq!(c_pt, 7_680);
-    assert_eq!(c_sh + c_uw + c_ty + c_pt, 42_480);
+    assert_eq!(c_sh + c_uw + c_ty + c_pt, 43_200);
+
+    let sh_mode = space
+        .modes
+        .iter()
+        .find(|m| m.mode_id == MODE_SHADOW_HUNT)
+        .expect("shadow-hunt mode");
+    let sh_deck = sh_mode
+        .axes
+        .iter()
+        .find(|a| a.name == "deck_size")
+        .expect("shadow-hunt deck_size axis");
+    let deck_vals: Vec<&str> = sh_deck.options.iter().map(|o| o.value).collect();
+    assert_eq!(deck_vals, vec!["24", "25", "26", "28", "30", "32"]);
 
     let d = solo_wave6_default_sampler_config();
     assert_eq!(d.screen_budget, 12);
@@ -322,6 +335,13 @@ fn parses_every_wave6_mode_and_enum_encoding_and_rejects_controls_or_drift() {
     assert!(solo_config_json_to_wave6_key(&bad_bonus.to_string()).is_none());
 
     // Wave-6.5 extended boundary levels must parse cleanly (and retired 11/12 rejected).
+    let mut sh_25 = shadow_json("always-one-hex-toward", "one-torch-only");
+    sh_25["common"]["clock"] = json!({ "deck-as-clock": { "deck_size": 25 } });
+    let (m_25, parts_25) =
+        solo_config_json_to_wave6_parts(&sh_25.to_string()).expect("valid shadow-hunt deck=25");
+    assert_eq!(m_25, MODE_SHADOW_HUNT);
+    assert_eq!(parts_25["deck_size"], "25");
+
     let mut sh_ext = shadow_json("always-one-hex-toward", "one-torch-only");
     sh_ext["archetype"]["target_points"] = json!(6);
     assert!(

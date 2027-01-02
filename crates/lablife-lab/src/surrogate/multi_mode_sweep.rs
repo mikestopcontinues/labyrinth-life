@@ -29,6 +29,10 @@ pub struct MultiModeSweepConfig {
     pub enabled_modes: Vec<String>,
     pub modes: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub sampler: MultiModeSamplerConfig,
+    /// Optional per-cell deepening ceiling (`None` = use runner default, `Some(0)` = uncapped
+    /// progressive doubling, `Some(96..=65_536)` = explicit cap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cell_games: Option<u32>,
 }
 
 /// Precompiled bitmask over every coherent cell inside a [`MultiModeFactorSpace`].
@@ -174,6 +178,15 @@ fn validate_sampler_config(sampler: &MultiModeSamplerConfig) -> LabResult<()> {
     Ok(())
 }
 
+fn validate_max_cell_games(max_cell_games: Option<u32>) -> LabResult<()> {
+    match max_cell_games {
+        None | Some(0 | 96..=65_536) => Ok(()),
+        Some(v) => Err(LabError::InvalidFactorSpace(format!(
+            "maxCellGames must be omitted, 0 (uncapped), or in [96, 65536], got {v}"
+        ))),
+    }
+}
+
 impl MultiModeFactorSpace {
     /// Exposes the ordered [`FactorAxisSpec`] definitions for one mode slice.
     #[must_use]
@@ -207,6 +220,7 @@ impl MultiModeFactorSpace {
             enabled_modes,
             modes,
             sampler,
+            max_cell_games: None,
         }
     }
 
@@ -218,6 +232,7 @@ impl MultiModeFactorSpace {
         cfg: &MultiModeSweepConfig,
     ) -> LabResult<MultiModeActiveMask> {
         validate_sampler_config(&cfg.sampler)?;
+        validate_max_cell_games(cfg.max_cell_games)?;
         if cfg.enabled_modes.is_empty() {
             return Err(LabError::InvalidFactorSpace(
                 "enabledModes must contain at least 1 mode".to_owned(),
@@ -342,5 +357,83 @@ impl MultiModeFactorSpace {
             mode_active_counts,
             active_cell_count: total_active,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surrogate::{ModeSliceSpec, MultiModeSpaceSpec, SoloFactorSpaceSpec};
+
+    fn sample_space() -> MultiModeFactorSpace {
+        let spec = MultiModeSpaceSpec {
+            modes: vec![ModeSliceSpec {
+                mode_id: "shadow-hunt".to_owned(),
+                space: SoloFactorSpaceSpec {
+                    axes: vec![FactorAxisSpec {
+                        name: "deck_size".to_owned(),
+                        levels: vec!["24".to_owned(), "30".to_owned()],
+                    }],
+                    forbidden_pairs: Vec::new(),
+                    interactions: Vec::new(),
+                },
+            }],
+            shared_axes: Vec::new(),
+        };
+        MultiModeFactorSpace::try_new(&spec).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    fn sample_sampler() -> MultiModeSamplerConfig {
+        MultiModeSamplerConfig {
+            screen_budget: 12,
+            promote_budget: 4,
+            min_per_mode_screen: 1,
+            frontier_alpha: 0.65,
+        }
+    }
+
+    #[test]
+    fn max_cell_games_serde_round_trip_and_absent_defaults_none() {
+        let space = sample_space();
+        let cfg = space.default_sweep_config(sample_sampler());
+        assert_eq!(cfg.max_cell_games, None);
+        let raw = serde_json::to_value(&cfg).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(raw.get("maxCellGames").is_none());
+        let decoded: MultiModeSweepConfig =
+            serde_json::from_value(raw).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(decoded.max_cell_games, None);
+
+        for val in [0u32, 96, 3072, 65_536] {
+            let mut c = cfg.clone();
+            c.max_cell_games = Some(val);
+            let json = serde_json::to_value(&c).unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(
+                json.get("maxCellGames").and_then(serde_json::Value::as_u64),
+                Some(u64::from(val))
+            );
+            let back: MultiModeSweepConfig =
+                serde_json::from_value(json).unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(back.max_cell_games, Some(val));
+            assert!(space.compile_active_mask(&back).is_ok());
+        }
+    }
+
+    #[test]
+    fn max_cell_games_rejects_out_of_range_values() {
+        let space = sample_space();
+        let base = space.default_sweep_config(sample_sampler());
+        assert!(space.compile_active_mask(&base).is_ok());
+        for bad in [1u32, 50, 95, 65_537, 100_000] {
+            let mut c = base.clone();
+            c.max_cell_games = Some(bad);
+            let err = space
+                .compile_active_mask(&c)
+                .err()
+                .unwrap_or_else(|| unreachable!("expected error for maxCellGames={bad}"));
+            assert!(
+                matches!(err, LabError::InvalidFactorSpace(_)),
+                "unexpected error variant for {bad}: {err:?}"
+            );
+        }
     }
 }
