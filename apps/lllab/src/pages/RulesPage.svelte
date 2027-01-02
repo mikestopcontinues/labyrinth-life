@@ -118,7 +118,7 @@
       <Button
         active={Boolean(s.filter.activeSweepOnly)}
         aria-pressed={s.filter.activeSweepOnly ? 'true' : 'false'}
-        disabled={!s.data?.activeSweepConfig}
+        disabled={!s.data?.activeSweepConfig && !s.filter.activeSweepOnly}
         onclick={s.toggleActiveSweepOnly}
         title={
           s.data?.activeSweepConfig

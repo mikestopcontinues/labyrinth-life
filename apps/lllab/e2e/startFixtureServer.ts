@@ -56,6 +56,8 @@ const child = spawn(
     env: {
       ...process.env,
       LABLIFE_DATA_DIR: dataDir,
+      LABLIFE_SOLO_COSMO_HOST: 'off',
+      LABLIFE_AUTO_SOLO_SYNC: '0',
     },
   },
 );

@@ -3,10 +3,12 @@
 
 use super::model::JointSummaryRecord;
 use crate::cache::{FileStamp, RulesSnapshotKey};
-use lablife_core::{AxisId, canonical_axis_catalog};
+use lablife_audience::RulesetAxes;
+use lablife_core::AxisId;
 pub use lablife_lab::surrogate::{
     enumerate_active_one_edit_keys, format_opt_config_key, parse_config_key_axes,
 };
+use lablife_store::mp::MpAxisScoreRow;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -29,6 +31,25 @@ fn record_axis_value(rec: &JointSummaryRecord, axis: AxisId) -> &str {
     }
 }
 
+fn axis_row_value(row: &MpAxisScoreRow, axis: AxisId) -> &str {
+    match axis {
+        AxisId::Board => &row.board,
+        AxisId::HazardMove => &row.hazard_move,
+        AxisId::FreshHex => &row.fresh_hex,
+        AxisId::GoalSwap => &row.goal_swap,
+        AxisId::SanctuarySlot => &row.sanctuary_slot,
+        AxisId::SanctuaryMode => &row.sanctuary_mode,
+        AxisId::Luck => &row.luck,
+        AxisId::Philosophy => &row.philosophy_mode,
+        AxisId::Command => &row.command,
+        AxisId::Stealth => &row.stealth_mode,
+        AxisId::Charm => &row.charm_mode,
+        AxisId::Chapters => &row.chapters_mode,
+        AxisId::SideHustle => &row.side_hustle_mode,
+        AxisId::GreedReinvention => &row.greed_reinvention,
+    }
+}
+
 fn is_axis_active_for_slot(axis: AxisId, sanctuary_slot: &str) -> bool {
     match axis {
         AxisId::SanctuaryMode => sanctuary_slot != "none",
@@ -48,13 +69,10 @@ fn is_axis_active_for_slot(axis: AxisId, sanctuary_slot: &str) -> bool {
     }
 }
 
-/// Returns `true` when `rec` falls inside `active_sweep.axes` (matching conditional sanctuary
-/// activation and using canonical axis defaults for omitted optional axes). Returns `false` when
-/// `active_sweep` is absent or malformed so callers never treat missing sweep metadata as a match.
-#[must_use]
-pub(crate) fn matches_active_sweep_config(
-    rec: &JointSummaryRecord,
+fn matches_axis_getter<'a>(
     active_sweep: Option<&Value>,
+    slot: &str,
+    mut get_val: impl FnMut(AxisId) -> &'a str,
 ) -> bool {
     let Some(axes_obj) = active_sweep
         .and_then(|v| v.get("axes"))
@@ -62,20 +80,19 @@ pub(crate) fn matches_active_sweep_config(
     else {
         return false;
     };
-    let catalog = canonical_axis_catalog();
-    let slot = rec.axes.sanctuary_slot.as_str();
-    for spec in &catalog.axes {
-        if !is_axis_active_for_slot(spec.id, slot) {
+    for axis in AxisId::ALL {
+        if !is_axis_active_for_slot(axis, slot) {
             continue;
         }
-        let raw_val = record_axis_value(rec, spec.id);
+        let default_val = axis.rules_default();
+        let raw_val = get_val(axis);
         let rec_val = if raw_val.is_empty() {
-            spec.default_value
+            default_val
         } else {
             raw_val
         };
         let allowed = axes_obj
-            .get(spec.sweep_key)
+            .get(axis.sweep_key())
             .and_then(Value::as_array)
             .filter(|a| !a.is_empty());
         if let Some(arr) = allowed {
@@ -83,21 +100,99 @@ pub(crate) fn matches_active_sweep_config(
                 return false;
             }
         } else if matches!(
-            spec.id,
+            axis,
             AxisId::FreshHex
                 | AxisId::GoalSwap
+                | AxisId::SanctuaryMode
+                | AxisId::Luck
                 | AxisId::Philosophy
                 | AxisId::Stealth
                 | AxisId::Charm
                 | AxisId::Chapters
                 | AxisId::SideHustle
                 | AxisId::GreedReinvention
-        ) && rec_val != spec.default_value
+        ) && rec_val != default_val
         {
             return false;
         }
     }
     true
+}
+
+/// Returns `true` when `rec` falls inside `active_sweep.axes` (matching conditional sanctuary
+/// activation and `AxisId::rules_default()` for omitted/empty optional axes without allocating).
+#[must_use]
+pub(crate) fn matches_active_sweep_config(
+    rec: &JointSummaryRecord,
+    active_sweep: Option<&Value>,
+) -> bool {
+    matches_axis_getter(active_sweep, &rec.axes.sanctuary_slot, |axis| {
+        record_axis_value(rec, axis)
+    })
+}
+
+fn axis_row_to_ruleset_axes(row: &MpAxisScoreRow) -> RulesetAxes {
+    RulesetAxes {
+        board: row.board.clone(),
+        hazard_move: row.hazard_move.clone(),
+        fresh_hex: row.fresh_hex.clone(),
+        goal_swap: row.goal_swap.clone(),
+        sanctuary_slot: row.sanctuary_slot.clone(),
+        sanctuary_mode: row.sanctuary_mode.clone(),
+        luck: row.luck.clone(),
+        philosophy_mode: row.philosophy_mode.clone(),
+        command: row.command.clone(),
+        stealth_mode: row.stealth_mode.clone(),
+        charm_mode: row.charm_mode.clone(),
+        chapters_mode: row.chapters_mode.clone(),
+        side_hustle_mode: row.side_hustle_mode.clone(),
+        greed_reinvention: row.greed_reinvention.clone(),
+        rules_weight: 0,
+        target_offset: 0,
+    }
+}
+
+/// Selects the top `per_board_cap` measured active-sweep config keys per board directly from
+/// compact `MpAxisScoreRow`s so active rows ranked past the global summary cap in 50k+ row DBs
+/// are always fetched and eligible for frontier pinning.
+#[must_use]
+pub(crate) fn select_top_active_keys_per_board(
+    rows: &[MpAxisScoreRow],
+    active_sweep: Option<&Value>,
+    per_board_cap: usize,
+) -> Vec<String> {
+    if per_board_cap == 0 || active_sweep.is_none() {
+        return Vec::new();
+    }
+    let mut by_board: HashMap<&str, Vec<&MpAxisScoreRow>> = HashMap::new();
+    for row in rows {
+        if row.avg_n < 1 || !row.joint_score_5p.is_finite() {
+            continue;
+        }
+        if !matches_axis_getter(active_sweep, &row.sanctuary_slot, |axis| {
+            axis_row_value(row, axis)
+        }) {
+            continue;
+        }
+        let board = if row.board.is_empty() {
+            "open"
+        } else {
+            row.board.as_str()
+        };
+        by_board.entry(board).or_default().push(row);
+    }
+    let mut keys = Vec::new();
+    let mut boards: Vec<&str> = by_board.keys().copied().collect();
+    boards.sort_unstable();
+    for board in boards {
+        if let Some(mut bucket) = by_board.remove(board) {
+            bucket.sort_by(|a, b| b.joint_score_5p.total_cmp(&a.joint_score_5p));
+            for row in bucket.into_iter().take(per_board_cap) {
+                keys.push(format_opt_config_key(&axis_row_to_ruleset_axes(row)));
+            }
+        }
+    }
+    keys
 }
 
 fn format_file_stamp(st: FileStamp) -> String {
@@ -311,23 +406,55 @@ pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
     )
 }
 
-/// Slices up to `max_records` candidates for `/api/overview`, guaranteeing that `priority_key`
-/// (e.g. `topConfigKey`) is included even when more than `max_records` Pareto entries precede it.
+/// Ranks up to `max_records` candidates for `/api/overview` independently of active-sweep
+/// ordering: `priority_key` first, then global `pinned_keys` (frontier), then remaining records
+/// sorted descending by global `joint_score_5p`.
 #[must_use]
-pub(crate) fn select_overview_candidates<'a>(
+pub(crate) fn select_overview_candidates<'a, S: std::hash::BuildHasher>(
     ui_records: &'a [JointSummaryRecord],
     priority_key: Option<&str>,
+    pinned_keys: &HashSet<String, S>,
     max_records: usize,
 ) -> Vec<&'a JointSummaryRecord> {
-    let cap = ui_records.len().min(max_records);
-    let mut out: Vec<&'a JointSummaryRecord> = ui_records[..cap].iter().collect();
+    if max_records == 0 || ui_records.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<&'a JointSummaryRecord> =
+        Vec::with_capacity(ui_records.len().min(max_records));
+    let mut seen: HashSet<&'a str> = HashSet::with_capacity(ui_records.len().min(max_records));
     if let Some(pk) = priority_key
-        && !out.is_empty()
-        && !out.iter().any(|r| r.key == pk)
-        && let Some(top) = ui_records[cap..].iter().find(|r| r.key == pk)
-        && let Some(last) = out.last_mut()
+        && let Some(top) = ui_records.iter().find(|r| r.key == pk)
+        && seen.insert(top.key.as_str())
     {
-        *last = top;
+        out.push(top);
+    }
+    let mut pinned: Vec<&'a JointSummaryRecord> = ui_records
+        .iter()
+        .filter(|r| {
+            (r.joint_pareto_std || pinned_keys.contains(&r.key)) && !seen.contains(r.key.as_str())
+        })
+        .collect();
+    pinned.sort_by(|a, b| b.joint_score_5p.total_cmp(&a.joint_score_5p));
+    for r in pinned {
+        if out.len() >= max_records {
+            break;
+        }
+        if seen.insert(r.key.as_str()) {
+            out.push(r);
+        }
+    }
+    let mut rest: Vec<&'a JointSummaryRecord> = ui_records
+        .iter()
+        .filter(|r| !seen.contains(r.key.as_str()))
+        .collect();
+    rest.sort_by(|a, b| b.joint_score_5p.total_cmp(&a.joint_score_5p));
+    for r in rest {
+        if out.len() >= max_records {
+            break;
+        }
+        if seen.insert(r.key.as_str()) {
+            out.push(r);
+        }
     }
     out
 }

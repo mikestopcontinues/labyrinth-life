@@ -5,7 +5,7 @@ mod scan;
 use crate::cache::{LabdCache, read_json_value_blocking};
 use crate::config::{FileStatEntry, LabdConfig, read_json_with_stat, safe_resolve};
 use crate::solo::{
-    SOLO_RULES_REPORT_FILENAME, get_solo_fingerprint, load_solo_rules_report,
+    SOLO_RULES_REPORT_FILENAME, get_solo_fingerprint_with_auto_sync, load_solo_rules_report,
     load_solo_rules_report_cached,
 };
 pub use scan::MP_SQLITE_FILENAME;
@@ -35,6 +35,7 @@ struct ManifestPreloaded {
     manifest_doc: Option<Arc<Value>>,
     page_specs: Vec<(String, Arc<Value>)>,
     solo_report: Option<Value>,
+    auto_sync_fp: Option<String>,
 }
 
 fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreloaded) -> Value {
@@ -51,6 +52,7 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
         manifest_doc,
         page_specs,
         solo_report,
+        auto_sync_fp,
     } = pre;
 
     let root_by_name: BTreeMap<&str, &FileStatEntry> =
@@ -386,7 +388,7 @@ fn assemble_manifest(cfg: &LabdConfig, has_cqr_model: bool, pre: ManifestPreload
             "rules": join_or_empty(&rules_parts),
             "progress": join_or_empty(&progress_parts),
             "ablations": join_or_empty(&ablations_parts),
-            "solo": get_solo_fingerprint(cfg),
+            "solo": get_solo_fingerprint_with_auto_sync(cfg, auto_sync_fp.as_deref()),
             "roles": join_or_empty(&roles_parts),
             "roleRate": join_or_empty(&role_rate_parts),
             "icons": join_or_empty(&icons_parts),
@@ -405,6 +407,16 @@ pub async fn load_manifest_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
     has_cqr_model: bool,
+) -> Value {
+    load_manifest_cached_with_auto_sync(cfg, cache, has_cqr_model, None).await
+}
+
+/// Builds `ResolvedManifest` including coarse auto-sync health and `lastSyncedAt` in `screens.solo`.
+pub async fn load_manifest_cached_with_auto_sync(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    has_cqr_model: bool,
+    auto_sync_fp: Option<String>,
 ) -> Value {
     let cfg_scan = cfg.clone();
     let dirs = tokio::task::spawn_blocking(move || scan_manifest_dirs(&cfg_scan))
@@ -442,6 +454,7 @@ pub async fn load_manifest_cached(
                 manifest_doc,
                 page_specs,
                 solo_report,
+                auto_sync_fp,
             },
         )
     })
@@ -476,6 +489,7 @@ pub fn load_manifest(cfg: &LabdConfig, has_cqr_model: bool) -> Value {
             manifest_doc,
             page_specs,
             solo_report,
+            auto_sync_fp: None,
         },
     )
 }

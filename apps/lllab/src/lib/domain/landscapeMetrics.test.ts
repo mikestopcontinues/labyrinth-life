@@ -370,5 +370,25 @@ describe('landscapeMetrics domain helpers', () => {
 
     expect(maxTestedGames([])).toBe(0);
     expect(maxTestedGames([rec, outRec])).toBe(120);
+
+    // Empty sanctuary_mode / luck arrays in sweep align with rules defaults (self-or-perim / draw3-keep3).
+    const emptyDefenseSweep = {
+      ...DEFAULT_SWEEP_CONFIG,
+      axes: {
+        ...DEFAULT_SWEEP_CONFIG.axes,
+        board: ['open'] as ('open' | 'pm18')[],
+        sanctuary_slot: ['know-how'] as ('none' | 'know-how' | 'luck' | 'philosophy')[],
+        sanctuary_mode: [],
+        luck: [],
+      },
+    };
+    const defRec = makeRec({ key: 'def-sanc', board: 'open', avgN: 24 });
+    defRec.axes.sanctuary_slot = 'know-how';
+    defRec.axes.sanctuary_mode = 'self-or-perim';
+    defRec.axes.luck = 'draw3-keep3';
+    defRec.axes.philosophy_mode = 'discard-blind-top';
+    expect(matchesActiveSweepConfig(defRec, emptyDefenseSweep)).toBe(true);
+    defRec.axes.sanctuary_mode = 'card-only';
+    expect(matchesActiveSweepConfig(defRec, emptyDefenseSweep)).toBe(false);
   });
 });

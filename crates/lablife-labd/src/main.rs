@@ -86,6 +86,20 @@ async fn kill_process_group_graceful(child: &mut Child, pid: Option<u32>, grace:
     let _ = child.wait().await;
 }
 
+async fn shutdown_auto_sync(
+    shutdown: &ShutdownGuard,
+    auto_sync_handle: Option<tokio::task::JoinHandle<()>>,
+    solo_sync_lock: &Arc<tokio::sync::Mutex<()>>,
+) {
+    shutdown.trigger();
+    if let Some(handle) = auto_sync_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
+    // Wait up to 5s for any in-flight supervised sync process group to finish cleanup
+    // (mirroring `jobs.shutdown()` waiting on `exec_lock`).
+    let _ = tokio::time::timeout(Duration::from_secs(5), solo_sync_lock.lock()).await;
+}
+
 async fn run_serve(
     host: String,
     port: u16,
@@ -100,6 +114,7 @@ async fn run_serve(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let jobs = Arc::clone(&state.jobs);
+    let solo_sync_lock = Arc::clone(&state.solo_sync_lock);
     let shutdown = ShutdownGuard::install().context("install shutdown guard")?;
     let auto_sync_handle = state.auto_solo_sync.is_enabled().then(|| {
         tracing::info!(
@@ -108,7 +123,7 @@ async fn run_serve(
         );
         spawn_auto_solo_sync(
             state.cfg.clone(),
-            Arc::clone(&state.solo_sync_lock),
+            Arc::clone(&solo_sync_lock),
             Arc::clone(&state.auto_solo_sync),
             shutdown.clone(),
             AutoSyncConfig::default(),
@@ -122,10 +137,7 @@ async fn run_serve(
     let serve_res = axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown(shutdown.clone()))
         .await;
-    shutdown.trigger();
-    if let Some(handle) = auto_sync_handle {
-        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-    }
+    shutdown_auto_sync(&shutdown, auto_sync_handle, &solo_sync_lock).await;
     jobs.shutdown().await;
     serve_res?;
     Ok(())
@@ -138,6 +150,7 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let jobs = Arc::clone(&state.jobs);
+    let solo_sync_lock = Arc::clone(&state.solo_sync_lock);
     let shutdown = ShutdownGuard::install().context("install shutdown guard")?;
     let auto_sync_handle = state.auto_solo_sync.is_enabled().then(|| {
         tracing::info!(
@@ -146,7 +159,7 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
         );
         spawn_auto_solo_sync(
             state.cfg.clone(),
-            Arc::clone(&state.solo_sync_lock),
+            Arc::clone(&solo_sync_lock),
             Arc::clone(&state.auto_solo_sync),
             shutdown.clone(),
             AutoSyncConfig::default(),
@@ -194,10 +207,7 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
             None
         }
     };
-    shutdown.trigger();
-    if let Some(handle) = auto_sync_handle {
-        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-    }
+    shutdown_auto_sync(&shutdown, auto_sync_handle, &solo_sync_lock).await;
     jobs.shutdown().await;
     if let Some(res) = serve_res {
         res?;

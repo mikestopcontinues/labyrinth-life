@@ -1,6 +1,6 @@
-//! CPU-heavy blocking assembly for `/api/rules` snapshots (5,000-row SQLite JSON column
-//! parsing, CQR v3 enrichment, Pareto frontier computation, UI stratification, and JSON
-//! serialization) executed on Tokio's blocking thread pool so async workers never stall.
+//! CPU-heavy blocking assembly for `/api/rules` snapshots (up to 12,000-row SQLite JSON column
+//! parsing + active-sweep backfill, CQR v3 enrichment, dual Pareto frontier computation, UI
+//! stratification, and JSON serialization) executed on Tokio's blocking thread pool.
 
 use super::keys::{
     compute_pareto_frontier_keys_typed, format_rules_snapshot_version, matches_active_sweep_config,
@@ -41,11 +41,13 @@ pub(crate) fn count_unique_keys_capped(
     seen.len()
 }
 
-/// Parses summary rows, enriches with CQR v3 when needed, computes overall and per-board
-/// Pareto frontiers, and identifies `default_key` (intended for `tokio::task::spawn_blocking`).
+/// Parses summary rows (chaining `active_rows` ahead of `measured_rows` so active-sweep rows
+/// ranked below the global cap in 50k+ row DBs are never dropped), enriches with CQR v3,
+/// computes global and active Pareto frontiers, and identifies `default_key`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_and_rank_rules_rows(
     pareto_rows: &[SqliteConfigSummaryRow],
+    active_rows: &[SqliteConfigSummaryRow],
     measured_rows: &[SqliteConfigSummaryRow],
     surr_rows: &[SqliteConfigSummaryRow],
     cqr_model: Option<&BggCqrModelV3>,
@@ -55,13 +57,14 @@ pub(crate) fn parse_and_rank_rules_rows(
     max_ui_summary_records: usize,
     max_client_summary_records: usize,
 ) -> ParsedRulesPool {
-    let est_cap =
-        (pareto_rows.len() + measured_rows.len() + surr_rows.len()).min(max_ui_summary_records);
+    let est_cap = (pareto_rows.len() + active_rows.len() + measured_rows.len() + surr_rows.len())
+        .min(max_ui_summary_records);
     let mut seen = HashSet::with_capacity(est_cap);
     let mut records = Vec::with_capacity(est_cap);
 
     for row in pareto_rows
         .iter()
+        .chain(active_rows.iter())
         .chain(measured_rows.iter())
         .chain(surr_rows.iter())
     {
@@ -181,7 +184,8 @@ pub(crate) fn finalize_rules_snapshot(
 
     let snapshot_version = format_rules_snapshot_version(snap_key);
     let initial_details_val = Value::Object(details_map);
-    let overview_candidates = select_overview_candidates(&ui_records, default_key.as_deref(), 240);
+    let overview_candidates =
+        select_overview_candidates(&ui_records, default_key.as_deref(), &pool.pinned, 240);
     let overview_ruleset = json!({
         "ready": true,
         "epoch": "mp",

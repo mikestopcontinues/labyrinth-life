@@ -247,12 +247,15 @@ export function matchesActiveSweepConfig(
   if (!axes.hazard_move.includes(r.hazard_move)) return false;
   if (!axes.sanctuary_slot.includes(r.sanctuary_slot)) return false;
   if (r.sanctuary_slot !== 'none') {
-    if (r.sanctuary_mode === 'none' || !axes.sanctuary_mode.includes(r.sanctuary_mode)) {
-      return false;
-    }
+    const allowedModes: readonly string[] =
+      axes.sanctuary_mode.length > 0 ? axes.sanctuary_mode : ['self-or-perim'];
+    const sm = r.sanctuary_mode || 'self-or-perim';
+    if (sm === 'none' || !allowedModes.includes(sm)) return false;
   }
   if (r.sanctuary_slot !== 'luck') {
-    if (r.luck === 'sanctuary' || !axes.luck.includes(r.luck)) return false;
+    const allowedLucks: readonly string[] = axes.luck.length > 0 ? axes.luck : ['draw3-keep3'];
+    const lk = r.luck || 'draw3-keep3';
+    if (lk === 'sanctuary' || !allowedLucks.includes(lk)) return false;
   }
   if (r.sanctuary_slot !== 'philosophy') {
     const phil = r.philosophy_mode || 'discard-blind-top';

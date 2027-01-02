@@ -1,21 +1,22 @@
 //! Automatic background Cosmo -> Mac Solo sync with zero-waste SSH change detection,
-//! lock serialization against manual syncs, exponential offline backoff, and `ShutdownGuard`
-//! cancellation safety.
+//! persisted pre-sync probe state, lock serialization against manual syncs, WAL pull throttling,
+//! exponential offline backoff, and `ShutdownGuard` cancellation safety.
 
 #[path = "auto_sync_probe.rs"]
 mod probe;
 
 pub use probe::{
-    LocalSoloState, RemoteSoloProbe, SkipReason, SyncDecision, SyncReason,
-    build_cosmo_probe_ssh_command, build_remote_probe_cmd, compute_backoff, decide_solo_sync,
-    parse_remote_probe, read_local_solo_state,
+    AUTO_SYNC_STATE_FILENAME, LocalSoloState, PersistedSyncState, RemoteSoloProbe, SkipReason,
+    SyncDecision, SyncReason, auto_sync_state_path, build_cosmo_probe_ssh_command,
+    build_remote_probe_cmd, clear_persisted_sync_probe, compute_backoff, decide_solo_sync,
+    load_persisted_sync_state, parse_remote_probe, read_local_solo_state, run_cosmo_probe,
+    save_persisted_sync_state,
 };
 
-use super::sweep::sync_solo_from_cosmo;
+use super::sweep::sync_solo_from_cosmo_stem;
 use crate::config::LabdConfig;
 use jiff::Timestamp;
 use lablife_store::io::ShutdownGuard;
-use probe::run_cosmo_probe;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -28,6 +29,7 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 pub const DEFAULT_INITIAL_DELAY: Duration = Duration::from_secs(5);
 pub const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(300);
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_WAL_PULL_COOLDOWN_SECS: i64 = 300;
 
 const SHUTDOWN_SLICE: Duration = Duration::from_millis(200);
 
@@ -43,8 +45,7 @@ pub fn is_auto_solo_sync_enabled_value(raw: Option<&str>) -> bool {
     )
 }
 
-/// Auto-sync runs only when a Cosmo host is configured (default data dir or explicit
-/// `LABLIFE_SOLO_COSMO_HOST`) and `LABLIFE_AUTO_SOLO_SYNC` is not set to disable it.
+/// Auto-sync runs only when a Cosmo host is configured and `LABLIFE_AUTO_SOLO_SYNC` is not off.
 #[must_use]
 pub fn should_enable_auto_solo_sync(cfg: &LabdConfig) -> bool {
     if cfg.solo_cosmo_host.is_none() {
@@ -102,11 +103,12 @@ impl AutoSoloSyncStatus {
     }
 }
 
-/// Shared runtime status and last-seen remote probe state for background + manual solo syncs.
+/// Shared runtime status and persisted pre-sync probe state for background + manual solo syncs.
 pub struct AutoSoloSyncTracker {
     enabled: bool,
     status: StdMutex<AutoSoloSyncStatus>,
     last_synced_probe: StdMutex<Option<RemoteSoloProbe>>,
+    last_wal_pull_epoch_secs: StdMutex<Option<i64>>,
     consecutive_failures: StdMutex<u32>,
 }
 
@@ -117,8 +119,43 @@ impl AutoSoloSyncTracker {
             enabled,
             status: StdMutex::new(AutoSoloSyncStatus::initial(enabled, poll_interval_secs)),
             last_synced_probe: StdMutex::new(None),
+            last_wal_pull_epoch_secs: StdMutex::new(None),
             consecutive_failures: StdMutex::new(0),
         }
+    }
+
+    /// Initializes tracker from `<data_dir>/.solo-auto-sync-state.json` when present.
+    #[must_use]
+    pub fn open_from_dir(data_dir: &Path, enabled: bool, poll_interval_secs: u64) -> Self {
+        let tracker = Self::new(enabled, poll_interval_secs);
+        if let Some(persisted) = load_persisted_sync_state(data_dir) {
+            if let Some(probe) = persisted.last_synced_probe {
+                if let Some(iter) = probe.iteration {
+                    tracker
+                        .status
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .last_remote_iteration = Some(iter);
+                }
+                *tracker
+                    .last_synced_probe
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probe);
+            }
+            if let Some(ts) = persisted.last_synced_at {
+                tracker
+                    .status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last_synced_at = Some(ts);
+            }
+            *tracker
+                .last_wal_pull_epoch_secs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                persisted.last_wal_pull_epoch_secs;
+        }
+        tracker
     }
 
     #[must_use]
@@ -134,12 +171,41 @@ impl AutoSoloSyncTracker {
             .clone()
     }
 
+    /// Coarse fingerprint string for `liveSync` (`screens.solo`): includes coarse health and
+    /// `lastSyncedAt` (never `lastCheckedAt`) so UI recovers cleanly without 60s cache churn.
+    #[must_use]
+    pub fn fingerprint_part(&self) -> String {
+        let st = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let coarse = match st.state {
+            AutoSyncState::Disabled => "disabled",
+            AutoSyncState::Syncing => "syncing",
+            AutoSyncState::Offline | AutoSyncState::Error => "offline",
+            AutoSyncState::Idle
+            | AutoSyncState::Checking
+            | AutoSyncState::UpToDate
+            | AutoSyncState::Synced => "online",
+        };
+        let synced = st.last_synced_at.as_deref().unwrap_or("none");
+        format!("auto-sync:{coarse}:{synced}")
+    }
+
     #[must_use]
     pub fn last_synced_probe(&self) -> Option<RemoteSoloProbe> {
         self.last_synced_probe
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    #[must_use]
+    pub fn last_wal_pull_epoch_secs(&self) -> Option<i64> {
+        *self
+            .last_wal_pull_epoch_secs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn set_state(&self, state: AutoSyncState) {
@@ -149,7 +215,7 @@ impl AutoSoloSyncTracker {
             .state = state;
     }
 
-    fn record_up_to_date(&self, checked_at: String, probe: RemoteSoloProbe) {
+    fn record_up_to_date(&self, checked_at: String, probe: RemoteSoloProbe, keep_prev_probe: bool) {
         let mut st = self
             .status
             .lock()
@@ -161,57 +227,85 @@ impl AutoSoloSyncTracker {
         }
         st.last_error = None;
         drop(st);
-        *self
-            .last_synced_probe
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probe);
+        if !keep_prev_probe {
+            *self
+                .last_synced_probe
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probe);
+        }
         *self
             .consecutive_failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
     }
 
-    fn record_auto_sync_success(&self, synced_at: String, probe: RemoteSoloProbe) {
+    fn record_sync_success(
+        &self,
+        data_dir: &Path,
+        synced_at: String,
+        pre_sync_probe: Option<RemoteSoloProbe>,
+        is_wal_only: bool,
+        now_epoch_secs: i64,
+    ) {
+        let next_wal_ts = if is_wal_only {
+            Some(now_epoch_secs)
+        } else {
+            self.last_wal_pull_epoch_secs()
+        };
         let mut st = self
             .status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.state = AutoSyncState::Synced;
         st.last_checked_at = Some(synced_at.clone());
-        st.last_synced_at = Some(synced_at);
-        if probe.iteration.is_some() {
-            st.last_remote_iteration = probe.iteration;
+        st.last_synced_at = Some(synced_at.clone());
+        if let Some(iter) = pre_sync_probe.as_ref().and_then(|p| p.iteration) {
+            st.last_remote_iteration = Some(iter);
         }
         st.last_error = None;
         drop(st);
-        *self
-            .last_synced_probe
+        self.last_synced_probe
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probe);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&pre_sync_probe);
+        *self
+            .last_wal_pull_epoch_secs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next_wal_ts;
         *self
             .consecutive_failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+
+        if pre_sync_probe.is_some() {
+            let persisted = PersistedSyncState {
+                last_synced_probe: pre_sync_probe,
+                last_synced_at: Some(synced_at),
+                last_wal_pull_epoch_secs: next_wal_ts,
+            };
+            if let Err(err) = save_persisted_sync_state(data_dir, &persisted) {
+                tracing::warn!(error = %err, "failed persisting solo auto-sync probe sidecar");
+            }
+        } else {
+            clear_persisted_sync_probe(data_dir);
+        }
     }
 
-    /// Updates `last_synced_at` when a manual `POST /api/solo/sync-cosmo` completes cleanly.
-    pub fn record_manual_sync_success(&self, synced_at: String) {
-        let mut st = self
-            .status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.state = AutoSyncState::Synced;
-        st.last_synced_at = Some(synced_at);
-        st.last_error = None;
-        drop(st);
-        *self
-            .last_synced_probe
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .consecutive_failures
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+    /// Updates state and persists the **pre-sync** probe after manual `POST /api/solo/sync-cosmo`
+    /// succeeds (or clears the sidecar if the pre-sync probe failed so the next tick re-verifies).
+    pub fn record_manual_sync_success(
+        &self,
+        data_dir: &Path,
+        synced_at: String,
+        pre_sync_probe: Option<RemoteSoloProbe>,
+    ) {
+        self.record_sync_success(
+            data_dir,
+            synced_at,
+            pre_sync_probe,
+            false,
+            Timestamp::now().as_second(),
+        );
     }
 
     fn record_failure(&self, state: AutoSyncState, checked_at: String, error: String) -> u32 {
@@ -238,6 +332,7 @@ pub struct AutoSyncConfig {
     pub initial_delay: Duration,
     pub max_backoff: Duration,
     pub probe_timeout: Duration,
+    pub wal_pull_cooldown_secs: i64,
 }
 
 impl Default for AutoSyncConfig {
@@ -247,6 +342,7 @@ impl Default for AutoSyncConfig {
             initial_delay: DEFAULT_INITIAL_DELAY,
             max_backoff: DEFAULT_MAX_BACKOFF,
             probe_timeout: DEFAULT_PROBE_TIMEOUT,
+            wal_pull_cooldown_secs: DEFAULT_WAL_PULL_COOLDOWN_SECS,
         }
     }
 }
@@ -261,25 +357,28 @@ pub enum TickOutcome {
 }
 
 /// Runs one serialized auto-sync check+pull cycle using injected `probe_fn` and `sync_fn`
-/// so tests exercise change detection, lock contention, and backoff deterministically.
+/// so tests exercise change detection, WAL throttling, lock contention, and backoff cleanly.
 pub async fn run_auto_sync_tick<P, PFut, S, SFut>(
     data_dir: &Path,
     sync_lock: &Arc<tokio::sync::Mutex<()>>,
     tracker: &AutoSoloSyncTracker,
+    wal_cooldown_secs: i64,
     probe_fn: P,
     sync_fn: S,
 ) -> TickOutcome
 where
     P: FnOnce() -> PFut,
     PFut: std::future::Future<Output = Result<RemoteSoloProbe, String>>,
-    S: FnOnce(OwnedMutexGuard<()>) -> SFut,
+    S: FnOnce(String, OwnedMutexGuard<()>) -> SFut,
     SFut: std::future::Future<Output = Result<String, String>>,
 {
     let Ok(guard) = Arc::clone(sync_lock).try_lock_owned() else {
         tracing::debug!("auto solo sync skipped: manual sync already in flight");
         return TickOutcome::SkippedBusy;
     };
-    let checked_at = Timestamp::now().to_string();
+    let now = Timestamp::now();
+    let checked_at = now.to_string();
+    let now_epoch = now.as_second();
     tracker.set_state(AutoSyncState::Checking);
     let remote = match probe_fn().await {
         Ok(p) => p,
@@ -296,35 +395,56 @@ where
         }
     };
 
-    let Some(stem) = remote.stem.as_deref() else {
-        tracker.record_up_to_date(checked_at, remote);
+    let Some(stem) = remote.stem.clone() else {
+        tracker.record_up_to_date(checked_at, remote, false);
         return TickOutcome::UpToDate;
     };
 
-    let local = read_local_solo_state(data_dir, stem);
+    let local = read_local_solo_state(data_dir, &stem);
     let last_synced = tracker.last_synced_probe();
-    match decide_solo_sync(&remote, &local, last_synced.as_ref()) {
+    let last_wal_pull = tracker.last_wal_pull_epoch_secs();
+    match decide_solo_sync(
+        &remote,
+        &local,
+        last_synced.as_ref(),
+        last_wal_pull,
+        now_epoch,
+        wal_cooldown_secs,
+    ) {
         SyncDecision::Skip(reason) => {
-            tracing::debug!(?reason, stem, iteration = ?remote.iteration, "auto solo sync skipped");
-            tracker.record_up_to_date(checked_at, remote);
+            tracing::debug!(?reason, stem = %stem, iteration = ?remote.iteration, "auto solo sync skipped");
+            let keep_prev = matches!(
+                reason,
+                SkipReason::WalPullThrottled
+                    | SkipReason::LocalNewer
+                    | SkipReason::LocalHasUncheckpointedWal
+            );
+            tracker.record_up_to_date(checked_at, remote, keep_prev);
             TickOutcome::UpToDate
         }
         SyncDecision::Sync(reason) => {
-            tracing::info!(?reason, stem, iteration = ?remote.iteration, "auto solo sync starting");
+            tracing::info!(?reason, stem = %stem, iteration = ?remote.iteration, "auto solo sync starting");
+            let is_wal_only = reason == SyncReason::RemoteDbOrWalChanged;
             tracker.set_state(AutoSyncState::Syncing);
-            match sync_fn(guard).await {
+            match sync_fn(stem.clone(), guard).await {
                 Ok(synced_at) => {
-                    tracing::info!(stem, iteration = ?remote.iteration, "auto solo sync complete");
-                    tracker.record_auto_sync_success(synced_at, remote);
+                    tracing::info!(stem = %stem, iteration = ?remote.iteration, "auto solo sync complete");
+                    tracker.record_sync_success(
+                        data_dir,
+                        synced_at,
+                        Some(remote),
+                        is_wal_only,
+                        now_epoch,
+                    );
                     TickOutcome::Synced
                 }
                 Err(err) => {
                     let fails =
                         tracker.record_failure(AutoSyncState::Error, checked_at, err.clone());
                     if fails == 1 {
-                        tracing::warn!(error = %err, stem, "auto solo sync transfer failed; backing off");
+                        tracing::warn!(error = %err, stem = %stem, "auto solo sync transfer failed; backing off");
                     } else {
-                        tracing::debug!(error = %err, fails, stem, "auto solo sync transfer retry failed");
+                        tracing::debug!(error = %err, fails, stem = %stem, "auto solo sync transfer retry failed");
                     }
                     TickOutcome::SyncError {
                         consecutive_failures: fails,
@@ -375,9 +495,10 @@ pub fn spawn_auto_solo_sync(
                     &cfg.data_dir,
                     &sync_lock,
                     &tracker,
+                    sync_cfg.wal_pull_cooldown_secs,
                     || run_cosmo_probe(&probe_host, probe_timeout),
-                    |guard| async move {
-                        let res = sync_solo_from_cosmo(&tick_cfg, guard)
+                    |stem, guard| async move {
+                        let res = sync_solo_from_cosmo_stem(&tick_cfg, guard, Some(&stem))
                             .await
                             .map_err(|e| e.to_string())?;
                         let synced_at = res

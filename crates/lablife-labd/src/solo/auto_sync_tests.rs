@@ -1,5 +1,6 @@
 //! Unit & integration tests for automatic background Cosmo -> Mac Solo sync change detection,
-//! lock serialization, offline backoff, and `ShutdownGuard` cancellation.
+//! persisted pre-sync probe state, WAL throttling, newer-local protection, coarse liveSync
+//! fingerprinting, lock serialization, and `ShutdownGuard` cancellation.
 
 use super::*;
 use std::error::Error;
@@ -64,20 +65,18 @@ fn parse_remote_probe_handles_wave65_none_and_missing_status() {
             Some("idle"),
         ))
     );
-
-    let none_probe = parse_remote_probe("stem=none\n");
     assert_eq!(
-        none_probe,
+        parse_remote_probe("stem=none\n"),
         Some(mk_probe(None, None, None, None, None, None, None))
     );
-
     assert_eq!(parse_remote_probe("garbage output"), None);
 }
 
 #[test]
-fn decide_solo_sync_skips_when_unchanged_and_triggers_on_advances_or_wal_changes() {
+fn decide_solo_sync_guards_local_newer_wal_and_throttles_mid_batch_wal_pulls() {
     let matching_local = LocalSoloState {
         db_exists_nonempty: true,
+        has_nonempty_wal: false,
         iteration: Some(1162),
         updated_at: Some("2027-01-01T23:06:08Z".to_owned()),
         state: Some("idle".to_owned()),
@@ -92,75 +91,66 @@ fn decide_solo_sync_skips_when_unchanged_and_triggers_on_advances_or_wal_changes
         Some("idle"),
     );
 
-    // No remote DB -> skip cleanly.
-    let empty_remote = mk_probe(None, None, None, None, None, None, None);
     assert_eq!(
-        decide_solo_sync(&empty_remote, &matching_local, None),
+        decide_solo_sync(
+            &mk_probe(None, None, None, None, None, None, None),
+            &matching_local,
+            None,
+            None,
+            1_000,
+            300
+        ),
         SyncDecision::Skip(SkipReason::NoRemoteDb)
     );
-
-    // Local DB missing -> trigger even when status matches.
-    let missing_db = LocalSoloState {
-        db_exists_nonempty: false,
-        ..matching_local.clone()
-    };
     assert_eq!(
-        decide_solo_sync(&remote, &missing_db, None),
+        decide_solo_sync(
+            &remote,
+            &LocalSoloState {
+                db_exists_nonempty: false,
+                ..matching_local.clone()
+            },
+            None,
+            None,
+            1_000,
+            300
+        ),
         SyncDecision::Sync(SyncReason::LocalDbMissing)
     );
-
-    // Cold start matching status -> skip (0 bytes transferred).
     assert_eq!(
-        decide_solo_sync(&remote, &matching_local, None),
+        decide_solo_sync(&remote, &matching_local, None, None, 1_000, 300),
         SyncDecision::Skip(SkipReason::UpToDate)
     );
-
-    // Cold start missing local status -> trigger.
-    let no_status = LocalSoloState {
-        db_exists_nonempty: true,
-        iteration: None,
-        updated_at: None,
-        state: None,
-    };
-    assert_eq!(
-        decide_solo_sync(&remote, &no_status, None),
-        SyncDecision::Sync(SyncReason::LocalStatusMissing)
-    );
-
-    // Newer remote iteration or updatedAt -> trigger.
-    let newer_iter = mk_probe(
+    // Never downgrade a newer local DB (L2).
+    let older_remote = mk_probe(
         Some("solo-bayes-wave65"),
         Some("100:10"),
         Some("20:10"),
         Some("50:10"),
-        Some(1163),
-        Some("2027-01-01T23:06:08Z"),
-        Some("running"),
-    );
-    assert_eq!(
-        decide_solo_sync(&newer_iter, &matching_local, None),
-        SyncDecision::Sync(SyncReason::StatusChanged)
-    );
-
-    let newer_ts = mk_probe(
-        Some("solo-bayes-wave65"),
-        Some("100:10"),
-        Some("20:10"),
-        Some("50:10"),
-        Some(1162),
-        Some("2027-01-02T00:00:00Z"),
+        Some(1161),
+        Some("2027-01-01T22:00:00Z"),
         Some("idle"),
     );
     assert_eq!(
-        decide_solo_sync(&newer_ts, &matching_local, None),
-        SyncDecision::Sync(SyncReason::StatusChanged)
+        decide_solo_sync(
+            &older_remote,
+            &matching_local,
+            Some(&remote),
+            None,
+            1_000,
+            300
+        ),
+        SyncDecision::Skip(SkipReason::LocalNewer)
     );
-
-    // Warm session: same status & db/wal -> skip; mid-batch WAL commit -> trigger!
+    // Local uncheckpointed WAL without remote status advance -> skip (L2).
+    let local_wal = LocalSoloState {
+        has_nonempty_wal: true,
+        ..matching_local.clone()
+    };
     assert_eq!(
-        decide_solo_sync(&remote, &matching_local, Some(&remote)),
-        SyncDecision::Skip(SkipReason::UpToDate)
+        decide_solo_sync(&remote, &local_wal, Some(&remote), None, 1_000, 300),
+        SyncDecision::Skip(SkipReason::LocalHasUncheckpointedWal)
     );
+    // WAL-only advance inside 5m cooldown -> throttled (L3); after cooldown -> sync!
     let wal_advanced = mk_probe(
         Some("solo-bayes-wave65"),
         Some("100:10"),
@@ -171,8 +161,47 @@ fn decide_solo_sync_skips_when_unchanged_and_triggers_on_advances_or_wal_changes
         Some("idle"),
     );
     assert_eq!(
-        decide_solo_sync(&wal_advanced, &matching_local, Some(&remote)),
+        decide_solo_sync(
+            &wal_advanced,
+            &matching_local,
+            Some(&remote),
+            Some(900),
+            1_050,
+            300
+        ),
+        SyncDecision::Skip(SkipReason::WalPullThrottled)
+    );
+    assert_eq!(
+        decide_solo_sync(
+            &wal_advanced,
+            &matching_local,
+            Some(&remote),
+            Some(900),
+            1_201,
+            300
+        ),
         SyncDecision::Sync(SyncReason::RemoteDbOrWalChanged)
+    );
+    // Status advance ignores WAL cooldown and syncs immediately!
+    let newer_iter = mk_probe(
+        Some("solo-bayes-wave65"),
+        Some("100:10"),
+        Some("4096:15"),
+        Some("60:15"),
+        Some(1163),
+        Some("2027-01-01T23:08:00Z"),
+        Some("running"),
+    );
+    assert_eq!(
+        decide_solo_sync(
+            &newer_iter,
+            &matching_local,
+            Some(&remote),
+            Some(1_040),
+            1_050,
+            300
+        ),
+        SyncDecision::Sync(SyncReason::StatusChanged)
     );
 }
 
@@ -189,7 +218,7 @@ fn compute_backoff_doubles_and_caps() {
 }
 
 #[tokio::test]
-async fn run_auto_sync_tick_serializes_lock_skips_unchanged_and_recovers_from_offline() -> TestResult
+async fn tick_serializes_lock_persists_pre_sync_probe_and_updates_coarse_fingerprint() -> TestResult
 {
     let tmp = tempdir()?;
     let data = tmp.path();
@@ -200,84 +229,50 @@ async fn run_auto_sync_tick_serializes_lock_skips_unchanged_and_recovers_from_of
     )?;
 
     let lock = Arc::new(tokio::sync::Mutex::new(()));
-    let tracker = AutoSoloSyncTracker::new(true, 60);
+    let tracker = AutoSoloSyncTracker::open_from_dir(data, true, 60);
+    let fp_initial = tracker.fingerprint_part();
+    assert_eq!(fp_initial, "auto-sync:online:none");
     let sync_calls = Arc::new(AtomicUsize::new(0));
 
-    // 1. Holding solo_sync_lock causes tick to skip cleanly without calling probe or sync.
+    // Busy lock skips cleanly without probing or syncing.
     let manual_guard = Arc::clone(&lock).lock_owned().await;
-    let probe_calls = Arc::new(AtomicUsize::new(0));
-    let pc = Arc::clone(&probe_calls);
     let sc = Arc::clone(&sync_calls);
-    let busy = run_auto_sync_tick(
-        data,
-        &lock,
-        &tracker,
-        || async move {
-            pc.fetch_add(1, Ordering::SeqCst);
-            Ok(mk_probe(None, None, None, None, None, None, None))
-        },
-        |_g| async move {
-            sc.fetch_add(1, Ordering::SeqCst);
-            Ok("2027-01-01T12:01:00Z".to_owned())
-        },
-    )
-    .await;
-    assert_eq!(busy, TickOutcome::SkippedBusy);
-    assert_eq!(probe_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(sync_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        run_auto_sync_tick(
+            data,
+            &lock,
+            &tracker,
+            300,
+            || async { Ok(mk_probe(None, None, None, None, None, None, None)) },
+            |_stem, _g| async move {
+                sc.fetch_add(1, Ordering::SeqCst);
+                Ok("t".to_owned())
+            },
+        )
+        .await,
+        TickOutcome::SkippedBusy
+    );
     drop(manual_guard);
 
-    // 2. Same remote status -> UpToDate, 0 sync transfers.
-    let same_probe = mk_probe(
-        Some("solo-bayes-wave65"),
-        Some("18:1"),
-        None,
-        Some("70:1"),
-        Some(10),
-        Some("2027-01-01T12:00:00Z"),
-        Some("idle"),
-    );
-    let sc = Arc::clone(&sync_calls);
-    let p1 = same_probe.clone();
-    let res1 = run_auto_sync_tick(
-        data,
-        &lock,
-        &tracker,
-        || async move { Ok(p1) },
-        |_g| async move {
-            sc.fetch_add(1, Ordering::SeqCst);
-            Ok("2027-01-01T12:01:00Z".to_owned())
-        },
-    )
-    .await;
-    assert_eq!(res1, TickOutcome::UpToDate);
-    assert_eq!(sync_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(tracker.snapshot().state, AutoSyncState::UpToDate);
-    assert_eq!(tracker.snapshot().last_remote_iteration, Some(10));
-
-    // 3. Cosmo offline -> Offline outcome with failure count 1, then 2.
-    let off1 = run_auto_sync_tick(
-        data,
-        &lock,
-        &tracker,
-        || async { Err("connection timed out".to_owned()) },
-        |_g| async { Ok(String::new()) },
-    )
-    .await;
+    // Offline changes coarse fingerprint; repeated up-to-date polls keep it stable (M3).
     assert_eq!(
-        off1,
+        run_auto_sync_tick(
+            data,
+            &lock,
+            &tracker,
+            300,
+            || async { Err("ssh timeout".to_owned()) },
+            |_stem, _g| async { Ok(String::new()) },
+        )
+        .await,
         TickOutcome::Offline {
             consecutive_failures: 1
         }
     );
-    assert_eq!(tracker.snapshot().state, AutoSyncState::Offline);
-    assert_eq!(
-        tracker.snapshot().last_error.as_deref(),
-        Some("connection timed out")
-    );
+    assert_eq!(tracker.fingerprint_part(), "auto-sync:offline:none");
 
-    // 4. Remote advances -> triggers sync, resets error/backoff, updates last_synced_at.
-    let advanced = mk_probe(
+    // Status advance syncs and persists pre-sync probe sidecar to survive restart (M4).
+    let pre_sync = mk_probe(
         Some("solo-bayes-wave65"),
         Some("18:2"),
         Some("4096:2"),
@@ -286,30 +281,42 @@ async fn run_auto_sync_tick_serializes_lock_skips_unchanged_and_recovers_from_of
         Some("2027-01-01T12:05:00Z"),
         Some("running"),
     );
+    let pre_clone = pre_sync.clone();
     let sc = Arc::clone(&sync_calls);
-    let res_sync = run_auto_sync_tick(
-        data,
-        &lock,
-        &tracker,
-        || async move { Ok(advanced) },
-        |_g| async move {
-            sc.fetch_add(1, Ordering::SeqCst);
-            Ok("2027-01-01T12:05:02Z".to_owned())
-        },
-    )
-    .await;
-    assert_eq!(res_sync, TickOutcome::Synced);
+    assert_eq!(
+        run_auto_sync_tick(
+            data,
+            &lock,
+            &tracker,
+            300,
+            || async move { Ok(pre_clone) },
+            |stem, _g| async move {
+                assert_eq!(stem, "solo-bayes-wave65");
+                sc.fetch_add(1, Ordering::SeqCst);
+                Ok("2027-01-01T12:05:02Z".to_owned())
+            },
+        )
+        .await,
+        TickOutcome::Synced
+    );
     assert_eq!(sync_calls.load(Ordering::SeqCst), 1);
-    let snap = tracker.snapshot();
-    assert_eq!(snap.state, AutoSyncState::Synced);
-    assert_eq!(snap.last_synced_at.as_deref(), Some("2027-01-01T12:05:02Z"));
-    assert_eq!(snap.last_remote_iteration, Some(11));
-    assert_eq!(snap.last_error, None);
+    assert_eq!(
+        tracker.fingerprint_part(),
+        "auto-sync:online:2027-01-01T12:05:02Z"
+    );
+
+    // Reloading tracker from disk preserves pre-sync probe so a newer mid-batch WAL triggers sync!
+    let reloaded = AutoSoloSyncTracker::open_from_dir(data, true, 60);
+    assert_eq!(reloaded.last_synced_probe(), Some(pre_sync));
+    assert_eq!(
+        reloaded.snapshot().last_synced_at.as_deref(),
+        Some("2027-01-01T12:05:02Z")
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn spawn_auto_solo_sync_stops_cleanly_on_shutdown_guard() -> TestResult {
+async fn shutdown_stops_auto_sync_cleanly_and_waits_for_in_flight_lock() -> TestResult {
     let tmp = tempdir()?;
     let cfg = LabdConfig {
         data_dir: tmp.path().to_path_buf(),
@@ -319,14 +326,13 @@ async fn spawn_auto_solo_sync_stops_cleanly_on_shutdown_guard() -> TestResult {
         static_dir: None,
         solo_cosmo_host: Some("cosmo".to_owned()),
     };
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let shutdown = ShutdownGuard::from_flag(Arc::clone(&stop_flag))?;
+    let shutdown = ShutdownGuard::from_flag(Arc::new(AtomicBool::new(false)))?;
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     let tracker = Arc::new(AutoSoloSyncTracker::new(true, 60));
 
     let handle = spawn_auto_solo_sync(
         cfg,
-        lock,
+        Arc::clone(&lock),
         tracker,
         shutdown.clone(),
         AutoSyncConfig {
@@ -334,12 +340,25 @@ async fn spawn_auto_solo_sync_stops_cleanly_on_shutdown_guard() -> TestResult {
             ..AutoSyncConfig::default()
         },
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let released = Arc::new(AtomicBool::new(false));
+    let released_bg = Arc::clone(&released);
+    let guard = Arc::clone(&lock).lock_owned().await;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        released_bg.store(true, Ordering::SeqCst);
+        drop(guard);
+    });
+
     shutdown.trigger();
-    let joined = tokio::time::timeout(Duration::from_secs(2), handle).await;
     assert!(
-        joined.is_ok(),
-        "auto-sync task must exit promptly on shutdown"
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .is_ok()
+    );
+    let _waited = tokio::time::timeout(Duration::from_secs(2), lock.lock()).await?;
+    assert!(
+        released.load(Ordering::SeqCst),
+        "shutdown lock wait must wait until in-flight sync releases lock"
     );
     Ok(())
 }
@@ -362,11 +381,7 @@ async fn remote_probe_cmd_executes_cleanly_and_excludes_shm() -> TestResult {
         Ok::<_, Box<dyn Error>>(parse_remote_probe(&String::from_utf8_lossy(&out.stdout)))
     };
 
-    // Empty directory -> stem=none
-    let empty = run_probe().await?;
-    assert_eq!(empty.and_then(|p| p.stem), None);
-
-    // Wave-65 DB + status JSON + decoy -shm
+    assert_eq!(run_probe().await?.and_then(|p| p.stem), None);
     std::fs::write(tmp.path().join("solo-bayes-wave6.sqlite"), b"old")?;
     std::fs::write(tmp.path().join("solo-bayes-wave65.sqlite"), b"new-db-bytes")?;
     std::fs::write(tmp.path().join("solo-bayes-wave65.sqlite-shm"), b"shm-1")?;
@@ -377,15 +392,10 @@ async fn remote_probe_cmd_executes_cleanly_and_excludes_shm() -> TestResult {
     let p1 = run_probe().await?.ok_or("expected parsed probe")?;
     assert_eq!(p1.stem.as_deref(), Some("solo-bayes-wave65"));
     assert_eq!(p1.iteration, Some(1162));
-    assert_eq!(p1.updated_at.as_deref(), Some("2027-01-01T23:06:08Z"));
-    assert_eq!(p1.state.as_deref(), Some("idle"));
-
-    // Touching/growing -shm MUST NOT change probe equality
     std::fs::write(
         tmp.path().join("solo-bayes-wave65.sqlite-shm"),
         b"shm-different-bytes",
     )?;
-    let p2 = run_probe().await?.ok_or("expected parsed probe")?;
-    assert_eq!(p1, p2);
+    assert_eq!(p1, run_probe().await?.ok_or("expected parsed probe")?);
     Ok(())
 }

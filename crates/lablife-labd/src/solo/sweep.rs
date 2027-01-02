@@ -392,6 +392,16 @@ pub async fn sync_solo_from_cosmo(
     cfg: &LabdConfig,
     guard: OwnedMutexGuard<()>,
 ) -> LabdResult<Value> {
+    sync_solo_from_cosmo_stem(cfg, guard, None).await
+}
+
+/// Supervised Cosmo sync passing an explicit validated `SOLO_BAYES_DB_STEM` when known and
+/// verifying the synced SQLite file exists and is non-empty on disk afterwards.
+pub async fn sync_solo_from_cosmo_stem(
+    cfg: &LabdConfig,
+    guard: OwnedMutexGuard<()>,
+    db_stem: Option<&str>,
+) -> LabdResult<Value> {
     let Some(host) = cfg.solo_cosmo_host.as_deref() else {
         return Err(LabdError::BadRequest(
             "Cosmo sync is disabled in this environment (isolated data dir or LABLIFE_SOLO_COSMO_HOST=off)."
@@ -400,6 +410,18 @@ pub async fn sync_solo_from_cosmo(
     };
     let safe_host = validate_cosmo_host(host)
         .ok_or_else(|| LabdError::BadRequest(format!("invalid Cosmo host `{host}`")))?;
+    let safe_stem = match db_stem {
+        Some(stem) => {
+            if matches!(stem, "solo-bayes-wave65" | "solo-bayes-wave6") {
+                Some(stem)
+            } else {
+                return Err(LabdError::BadRequest(format!(
+                    "unsupported solo DB stem `{stem}`"
+                )));
+            }
+        }
+        None => None,
+    };
     let script_path = cfg.repo_root.join("scripts/sync-solo-wave6.sh");
     if !script_path.is_file() {
         return Err(LabdError::NotFound(format!(
@@ -412,6 +434,9 @@ pub async fn sync_solo_from_cosmo(
         .current_dir(&cfg.repo_root)
         .env("COSMO_HOST", safe_host)
         .env("LLLAB_SOLO_DATA_DIR", &cfg.data_dir);
+    if let Some(stem) = safe_stem {
+        cmd.env("SOLO_BAYES_DB_STEM", stem);
+    }
 
     let (status, out_buf, err_buf) = run_script_supervised(cmd, COSMO_SYNC_TIMEOUT, guard).await?;
     let stderr_txt = String::from_utf8_lossy(&err_buf).trim().to_owned();
@@ -425,6 +450,16 @@ pub async fn sync_solo_from_cosmo(
         return Err(LabdError::Internal(anyhow::anyhow!(
             "Cosmo sync exited with {status}: {combined}"
         )));
+    }
+    if let Some(stem) = safe_stem {
+        let synced_path = cfg.data_dir.join(format!("{stem}.sqlite"));
+        let ok = std::fs::metadata(&synced_path).is_ok_and(|m| m.is_file() && m.len() > 0);
+        if !ok {
+            return Err(LabdError::Internal(anyhow::anyhow!(
+                "Cosmo sync exited 0 but expected DB `{}` is missing or empty",
+                synced_path.display()
+            )));
+        }
     }
     Ok(json!({
         "ok": true,

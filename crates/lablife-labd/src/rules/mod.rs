@@ -16,7 +16,7 @@ use crate::cache::{
 };
 use crate::config::{LabdConfig, safe_resolve};
 use crate::error::{LabdError, LabdResult};
-use crate::manifest::MP_SQLITE_FILENAME;
+use crate::rules::keys::select_top_active_keys_per_board;
 use build::{
     ParsedRulesPool, count_unique_keys_capped, finalize_rules_snapshot, parse_and_rank_rules_rows,
 };
@@ -43,8 +43,11 @@ pub use tuner::{
     load_tuner_neighborhood_cached,
 };
 
+use crate::manifest::MP_SQLITE_FILENAME;
+
 const MAX_UI_SUMMARY_RECORDS: usize = 12_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
+const MAX_ACTIVE_PER_BOARD_BACKFILL: usize = 250;
 
 /// Reads only the SQLite `meta` table (`model`, `generatedAt`) via `PoolCache`.
 pub async fn load_rules_meta_header_cached(
@@ -97,6 +100,7 @@ pub fn should_trust_persisted_cqr<S: std::hash::BuildHasher>(
 enum RulesTxStage {
     Raw {
         pareto_rows: Vec<SqliteConfigSummaryRow>,
+        active_rows: Vec<SqliteConfigSummaryRow>,
         measured_rows: Vec<SqliteConfigSummaryRow>,
         surr_rows: Vec<SqliteConfigSummaryRow>,
     },
@@ -116,9 +120,10 @@ struct RulesTxPayload {
 }
 
 /// Fetches or serves a cached `RulesSnapshot` keyed by `(db_path, wal_stamp, publish_seq, cqr_fp)`.
-/// Cold rebuilds coalesce under `LabdCache::lock_rules_rebuild` and run all 5,000-row JSON
-/// parsing, CQR v3 enrichment, Pareto frontier computation, default-detail synthesis, and JSON
-/// serialization on `tokio::task::spawn_blocking` so concurrent HTTP endpoints never stall.
+/// Cold rebuilds coalesce under `LabdCache::lock_rules_rebuild` and run all up-to-12,000-row JSON
+/// parsing (plus targeted active-sweep backfill for 50k+ row DBs), CQR v3 enrichment, dual
+/// Pareto frontier computation, default-detail synthesis, and JSON serialization on
+/// `tokio::task::spawn_blocking` so concurrent HTTP endpoints never stall.
 pub async fn load_rules_snapshot_arc_cached(
     cfg: &LabdConfig,
     cache: &LabdCache,
@@ -174,7 +179,22 @@ pub async fn load_rules_snapshot_arc_cached(
                 let tx_publish_seq = meta.get("publishSeq").cloned().unwrap_or_default();
                 let trust_cqr = should_trust_persisted_cqr(&meta, cqr_attempt.as_deref());
 
+                let active_sweep_for_tx = meta
+                    .get("activeSweepConfigJson")
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok());
                 let pareto_rows = SweepSqliteReader::read_pareto_summary_configs(&mut tx).await?;
+                let active_rows = if active_sweep_for_tx.is_some() {
+                    let axis_rows = SweepSqliteReader::read_measured_axis_scores(&mut tx).await?;
+                    let top_active_keys = select_top_active_keys_per_board(
+                        &axis_rows,
+                        active_sweep_for_tx.as_ref(),
+                        MAX_ACTIVE_PER_BOARD_BACKFILL,
+                    );
+                    SweepSqliteReader::read_summary_configs_by_keys(&mut tx, &top_active_keys)
+                        .await?
+                } else {
+                    Vec::new()
+                };
                 let measured_rows = SweepSqliteReader::read_measured_summary_configs(
                     &mut tx,
                     MAX_UI_SUMMARY_RECORDS,
@@ -203,6 +223,7 @@ pub async fn load_rules_snapshot_arc_cached(
                     (
                         RulesTxStage::Raw {
                             pareto_rows,
+                            active_rows,
                             measured_rows,
                             surr_rows,
                         },
@@ -210,12 +231,11 @@ pub async fn load_rules_snapshot_arc_cached(
                     )
                 } else {
                     let cqr_for_parse = cqr_attempt.clone();
-                    let active_sweep_for_parse = meta
-                        .get("activeSweepConfigJson")
-                        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                    let active_sweep_for_parse = active_sweep_for_tx;
                     let pool = tokio::task::spawn_blocking(move || {
                         parse_and_rank_rules_rows(
                             &pareto_rows,
+                            &active_rows,
                             &measured_rows,
                             &surr_rows,
                             cqr_for_parse.as_deref(),
@@ -332,10 +352,12 @@ pub async fn load_rules_snapshot_arc_cached(
         let pool = match stage {
             RulesTxStage::Raw {
                 pareto_rows,
+                active_rows,
                 measured_rows,
                 surr_rows,
             } => parse_and_rank_rules_rows(
                 &pareto_rows,
+                &active_rows,
                 &measured_rows,
                 &surr_rows,
                 cqr_model.as_deref(),

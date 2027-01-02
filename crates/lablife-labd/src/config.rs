@@ -62,8 +62,24 @@ pub fn validate_cosmo_host(raw: &str) -> Option<String> {
     ok.then(|| trimmed.to_owned())
 }
 
-fn resolve_solo_cosmo_host(data_dir: &Path) -> Option<String> {
-    if let Ok(raw) = std::env::var("LABLIFE_SOLO_COSMO_HOST") {
+/// Non-env-overridable default data directory (`$HOME/.local/share/lablife`).
+#[must_use]
+pub fn home_default_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(home).join(".local/share/lablife")
+}
+
+/// Pure resolver ensuring implicit `"cosmo"` SSH auto-activation ONLY triggers when running
+/// against the real home data dir with no explicit `--data-dir`, `LABLIFE_DATA_DIR`, or
+/// `LLLAB_DATA_DIR` override (so hermetic E2E fixtures never accidentally hit Cosmo).
+#[must_use]
+pub fn resolve_default_cosmo_host(
+    data_dir: &Path,
+    data_dir_override: Option<&Path>,
+    env_data_dir: Option<&str>,
+    env_cosmo_host: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = env_cosmo_host {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
@@ -79,7 +95,29 @@ fn resolve_solo_cosmo_host(data_dir: &Path) -> Option<String> {
             return None;
         }
     }
-    (data_dir == resolve_default_data_dir()).then(|| "cosmo".to_owned())
+    let has_env_override = env_data_dir.is_some_and(|s| !s.trim().is_empty());
+    if data_dir_override.is_some() || has_env_override {
+        return None;
+    }
+    (data_dir == home_default_data_dir()).then(|| "cosmo".to_owned())
+}
+
+fn resolve_solo_cosmo_host(data_dir: &Path, data_dir_override: Option<&Path>) -> Option<String> {
+    let env_data_dir = std::env::var("LABLIFE_DATA_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("LLLAB_DATA_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+    let env_cosmo_host = std::env::var("LABLIFE_SOLO_COSMO_HOST").ok();
+    resolve_default_cosmo_host(
+        data_dir,
+        data_dir_override,
+        env_data_dir.as_deref(),
+        env_cosmo_host.as_deref(),
+    )
 }
 
 impl LabdConfig {
@@ -89,6 +127,7 @@ impl LabdConfig {
         repo_root: PathBuf,
         static_dir: Option<PathBuf>,
     ) -> Self {
+        let has_override = data_dir_override.is_some();
         let data_dir = data_dir_override.unwrap_or_else(resolve_default_data_dir);
         let audience_dir = std::env::var("LLLAB_AUDIENCE_DATA_DIR")
             .ok()
@@ -98,7 +137,7 @@ impl LabdConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| data_dir.clone(), PathBuf::from);
-        let solo_cosmo_host = resolve_solo_cosmo_host(&data_dir);
+        let solo_cosmo_host = resolve_solo_cosmo_host(&data_dir, has_override.then_some(&data_dir));
         Self {
             data_dir,
             audience_dir,
@@ -350,5 +389,46 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", (bytes as f64) / 1024.0)
     } else {
         format!("{:.2} MB", (bytes as f64) / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_cosmo_host_disabled_whenever_data_dir_or_env_is_overridden() {
+        let home_dir = home_default_data_dir();
+        let fixture = Path::new("/tmp/e2e-fixture");
+
+        // Real home dir with zero overrides -> implicit "cosmo".
+        assert_eq!(
+            resolve_default_cosmo_host(&home_dir, None, None, None).as_deref(),
+            Some("cosmo")
+        );
+        // Hermetic E2E matching LABLIFE_DATA_DIR == --data-dir -> disabled!
+        assert_eq!(
+            resolve_default_cosmo_host(fixture, Some(fixture), Some("/tmp/e2e-fixture"), None),
+            None
+        );
+        // Even if env override equals home path, explicit override disables implicit default.
+        let home_str = home_dir.to_string_lossy();
+        assert_eq!(
+            resolve_default_cosmo_host(&home_dir, None, Some(home_str.as_ref()), None),
+            None
+        );
+        assert_eq!(
+            resolve_default_cosmo_host(&home_dir, Some(&home_dir), None, None),
+            None
+        );
+        // Explicit LABLIFE_SOLO_COSMO_HOST overrides cleanly.
+        assert_eq!(
+            resolve_default_cosmo_host(fixture, Some(fixture), None, Some("cosmo-alt")).as_deref(),
+            Some("cosmo-alt")
+        );
+        assert_eq!(
+            resolve_default_cosmo_host(&home_dir, None, None, Some("off")),
+            None
+        );
     }
 }

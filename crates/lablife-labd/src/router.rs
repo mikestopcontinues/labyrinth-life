@@ -16,18 +16,19 @@ use crate::cache::LabdCache;
 use crate::config::{FileLockMap, LabdConfig};
 use crate::error::{LabdError, LabdResult};
 use crate::jobs::RoleJobManager;
-use crate::manifest::{load_dynamic_page_cached, load_manifest_cached};
+use crate::manifest::{load_dynamic_page_cached, load_manifest_cached_with_auto_sync};
 use crate::rules::{
     TargetOverridesRequest, evaluate_target_overrides_cached, load_config_details_bytes_arc_cached,
     load_rules_meta_header_cached, load_rules_snapshot_arc_cached,
     load_tuner_neighborhood_bytes_arc_cached,
 };
 use crate::solo::auto_sync::{
-    AutoSoloSyncTracker, DEFAULT_POLL_INTERVAL, should_enable_auto_solo_sync,
+    AutoSoloSyncTracker, DEFAULT_POLL_INTERVAL, DEFAULT_PROBE_TIMEOUT, run_cosmo_probe,
+    should_enable_auto_solo_sync,
 };
 use crate::solo::sweep::{
     load_solo_sweep_config_response_with_auto_sync, save_solo_sweep_config_locked,
-    sync_solo_from_cosmo,
+    sync_solo_from_cosmo_stem,
 };
 use crate::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
 use crate::solo::{
@@ -58,15 +59,17 @@ impl LabdState {
     pub async fn init(cfg: LabdConfig) -> LabdResult<Arc<Self>> {
         let jobs = RoleJobManager::open(cfg.clone()).await?;
         let auto_sync_enabled = should_enable_auto_solo_sync(&cfg);
+        let auto_solo_sync = Arc::new(AutoSoloSyncTracker::open_from_dir(
+            &cfg.data_dir,
+            auto_sync_enabled,
+            DEFAULT_POLL_INTERVAL.as_secs(),
+        ));
         Ok(Arc::new(Self {
             cfg,
             jobs,
             file_locks: FileLockMap::new(),
             solo_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-            auto_solo_sync: Arc::new(AutoSoloSyncTracker::new(
-                auto_sync_enabled,
-                DEFAULT_POLL_INTERVAL.as_secs(),
-            )),
+            auto_solo_sync,
             cache: Arc::new(LabdCache::new()),
         }))
     }
@@ -129,7 +132,11 @@ async fn health() -> Json<Value> {
 
 async fn get_manifest(State(st): State<Arc<LabdState>>) -> Json<Value> {
     let cqr = st.cache.load_cqr_model_cached(&st.cfg).await;
-    Json(load_manifest_cached(&st.cfg, &st.cache, cqr.is_some()).await)
+    let auto_sync_fp = st.auto_solo_sync.fingerprint_part();
+    Json(
+        load_manifest_cached_with_auto_sync(&st.cfg, &st.cache, cqr.is_some(), Some(auto_sync_fp))
+            .await,
+    )
 }
 
 async fn get_overview(
@@ -442,10 +449,20 @@ async fn post_solo_sweep_config(
 
 async fn post_solo_sync_cosmo(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
     let guard = Arc::clone(&st.solo_sync_lock).lock_owned().await;
-    let res = sync_solo_from_cosmo(&st.cfg, guard).await?;
+    // Capture the pre-sync remote probe before streaming the backup so a newer mid-batch WAL
+    // written during the pull is never misclassified as already synced.
+    let pre_sync_probe = match st.cfg.solo_cosmo_host.as_deref() {
+        Some(host) => run_cosmo_probe(host, DEFAULT_PROBE_TIMEOUT).await.ok(),
+        None => None,
+    };
+    let stem = pre_sync_probe.as_ref().and_then(|p| p.stem.as_deref());
+    let res = sync_solo_from_cosmo_stem(&st.cfg, guard, stem).await?;
     if let Some(synced_at) = res.get("syncedAt").and_then(Value::as_str) {
-        st.auto_solo_sync
-            .record_manual_sync_success(synced_at.to_owned());
+        st.auto_solo_sync.record_manual_sync_success(
+            &st.cfg.data_dir,
+            synced_at.to_owned(),
+            pre_sync_probe,
+        );
     }
     Ok(Json(res))
 }

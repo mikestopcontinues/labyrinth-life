@@ -174,3 +174,134 @@ fn stratification_preserves_both_historical_and_active_leaders_within_cap() {
         "expected historical quota, got {hist_count}"
     );
 }
+
+#[test]
+fn active_backfill_retains_rows_below_global_cap_and_overview_ranks_globally() {
+    use crate::rules::build::parse_and_rank_rules_rows;
+    use lablife_store::mp::{MpAxisScoreRow, SqliteConfigSummaryRow};
+
+    let sweep = json!({
+        "axes": {
+            "board": ["pm18"],
+            "hazard_move": ["stop"],
+            "sanctuary_slot": ["know-how"],
+            "sanctuary_mode": [],
+            "luck": [],
+            "command": ["hijack3"]
+        }
+    });
+
+    let mk_axis_row =
+        |board: &str, cmd: &str, smode: &str, luck: &str, score: f64| MpAxisScoreRow {
+            board: board.to_owned(),
+            hazard_move: "stop".to_owned(),
+            fresh_hex: "off".to_owned(),
+            goal_swap: "draw2-pick1".to_owned(),
+            sanctuary_slot: "know-how".to_owned(),
+            sanctuary_mode: smode.to_owned(),
+            luck: luck.to_owned(),
+            philosophy_mode: "discard-blind-top".to_owned(),
+            command: cmd.to_owned(),
+            stealth_mode: "white-only".to_owned(),
+            charm_mode: "flip-only".to_owned(),
+            chapters_mode: "off".to_owned(),
+            side_hustle_mode: "off".to_owned(),
+            greed_reinvention: "on".to_owned(),
+            avg_n: 36,
+            joint_score_5p: score,
+        };
+
+    // Empty `sanctuary_mode`/`luck` in sweep align with `AxisId::rules_default()` (L4).
+    let active_axis = mk_axis_row("pm18", "hijack3", "self-or-perim", "draw3-keep3", 70.0);
+    let non_default_axis = mk_axis_row("pm18", "hijack3", "card-only", "draw3-keep3", 99.0);
+    let picked =
+        select_top_active_keys_per_board(&[active_axis, non_default_axis], Some(&sweep), 5);
+    assert_eq!(picked.len(), 1);
+    let active_key = picked[0].clone();
+
+    let to_summary = |key: &str, board: &str, cmd: &str, score: f64| -> SqliteConfigSummaryRow {
+        SqliteConfigSummaryRow {
+            key: key.to_owned(),
+            id: key.to_owned(),
+            label: key.to_owned(),
+            coherent: true,
+            ok_all: true,
+            joint_pareto_std: false,
+            joint_score: score,
+            joint_score_5p: score,
+            tags_json: "[]".to_owned(),
+            axes_json: serde_json::to_string(&json!({
+                "board": board, "hazard_move": "stop", "fresh_hex": "off",
+                "goal_swap": "draw2-pick1", "sanctuary_slot": "know-how",
+                "sanctuary_mode": "self-or-perim", "luck": "draw3-keep3",
+                "philosophy_mode": "discard-blind-top", "command": cmd,
+                "stealth_mode": "white-only", "charm_mode": "flip-only",
+                "chapters_mode": "off", "side_hustle_mode": "off", "greed_reinvention": "on",
+                "rules_weight": 2
+            }))
+            .unwrap_or_default(),
+            ai_json: serde_json::to_string(&json!({"eb5": score, "avgN": 36.0}))
+                .unwrap_or_default(),
+            audience_summary_json: serde_json::to_string(&json!({"cqrBgg": 7.5 + score * 0.001}))
+                .unwrap_or_default(),
+            bayes_json: Some(r#"{"source":"measured"}"#.to_owned()),
+        }
+    };
+
+    // 10 higher-scoring historical rows exceed `max_ui_summary_records = 6`, yet `active_rows`
+    // chained ahead ensures the low-scoring active row survives and is pinned (H2).
+    let measured_rows: Vec<SqliteConfigSummaryRow> = (0..10)
+        .map(|i| to_summary(&format!("hist-{i}"), "open", "canon5", 90.0 + (i as f64)))
+        .collect();
+    let active_rows = vec![to_summary(&active_key, "pm18", "hijack3", 70.0)];
+
+    let pool = parse_and_rank_rules_rows(
+        &[],
+        &active_rows,
+        &measured_rows,
+        &[],
+        None,
+        false,
+        None,
+        Some(&sweep),
+        6,
+        6,
+    );
+    assert!(pool.records.iter().any(|r| r.key == active_key));
+    assert!(pool.pinned.contains(&active_key));
+
+    // Overview candidate slice ranks globally (priority, pinned, then global joint_score_5p) (M2).
+    let mut ui = vec![
+        mk_rec(
+            "low-active",
+            "pm18",
+            "hijack3",
+            "know-how",
+            "draw3-keep3",
+            (70.0, 7.4, 70.0),
+        ),
+        mk_rec(
+            "mid-hist",
+            "open",
+            "canon5",
+            "know-how",
+            "draw3-keep3",
+            (88.0, 7.6, 88.0),
+        ),
+        mk_rec(
+            "top-hist",
+            "open",
+            "canon5",
+            "know-how",
+            "draw3-keep3",
+            (95.0, 7.8, 95.0),
+        ),
+    ];
+    ui[1].joint_pareto_std = true;
+    let empty_pinned = HashSet::new();
+    let ov = select_overview_candidates(&ui, Some("top-hist"), &empty_pinned, 2);
+    assert_eq!(
+        ov.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+        vec!["top-hist", "mid-hist"]
+    );
+}

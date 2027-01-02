@@ -244,6 +244,11 @@ pub async fn load_solo_rules_report_cached(cfg: &LabdConfig, cache: &LabdCache) 
 
 #[must_use]
 pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
+    get_solo_fingerprint_with_auto_sync(cfg, None)
+}
+
+#[must_use]
+pub fn get_solo_fingerprint_with_auto_sync(cfg: &LabdConfig, auto_sync_fp: Option<&str>) -> String {
     let mut parts = Vec::new();
     let found = resolve_solo_dbs_with_stamps(cfg);
     for (key, _, _, path, _) in &found {
@@ -288,6 +293,9 @@ pub fn get_solo_fingerprint(cfg: &LabdConfig) -> String {
             "sweep-cfg:{:x}:{}:{}.{}",
             stamp.inode.ino, stamp.len, stamp.mtime_sec, stamp.mtime_nsec
         ));
+    }
+    if let Some(fp) = auto_sync_fp.filter(|s| !s.is_empty()) {
+        parts.push(fp.to_owned());
     }
     if parts.is_empty() {
         "empty".to_owned()

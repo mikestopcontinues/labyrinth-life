@@ -1,19 +1,22 @@
-//! Lightweight SSH change-detection probe, local sidecar comparison, and pure sync decision
-//! logic for automatic Cosmo -> Mac Solo sync (excludes `.sqlite-shm` intentionally because
-//! read-only SQLite opens bump `-shm` mtime without data changes).
+//! Lightweight SSH change-detection probe, local sidecar comparison, persisted probe state,
+//! and pure sync decision logic for automatic Cosmo -> Mac Solo sync (excludes `.sqlite-shm`).
 
-use crate::config::validate_cosmo_host;
+use crate::config::{validate_cosmo_host, write_json_atomic};
 use crate::error::LabdResult;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+pub const AUTO_SYNC_STATE_FILENAME: &str = ".solo-auto-sync-state.json";
+
 /// Snapshot returned by the lightweight remote SSH probe (excludes `.sqlite-shm`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteSoloProbe {
     pub stem: Option<String>,
     pub db_stat: Option<String>,
@@ -24,9 +27,42 @@ pub struct RemoteSoloProbe {
     pub state: Option<String>,
 }
 
+/// Persisted sidecar recording the **pre-sync** remote probe after a successful pull so
+/// daemon restarts and manual syncs never misclassify a newer mid-batch WAL as already synced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedSyncState {
+    pub last_synced_probe: Option<RemoteSoloProbe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_wal_pull_epoch_secs: Option<i64>,
+}
+
+#[must_use]
+pub fn auto_sync_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(AUTO_SYNC_STATE_FILENAME)
+}
+
+#[must_use]
+pub fn load_persisted_sync_state(data_dir: &Path) -> Option<PersistedSyncState> {
+    let txt = std::fs::read_to_string(auto_sync_state_path(data_dir)).ok()?;
+    serde_json::from_str(&txt).ok()
+}
+
+pub fn save_persisted_sync_state(data_dir: &Path, state: &PersistedSyncState) -> LabdResult<()> {
+    write_json_atomic(&auto_sync_state_path(data_dir), state)
+}
+
+pub fn clear_persisted_sync_probe(data_dir: &Path) {
+    let path = auto_sync_state_path(data_dir);
+    let _ = std::fs::remove_file(path);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalSoloState {
     pub db_exists_nonempty: bool,
+    pub has_nonempty_wal: bool,
     pub iteration: Option<u64>,
     pub updated_at: Option<String>,
     pub state: Option<String>,
@@ -36,6 +72,9 @@ pub struct LocalSoloState {
 pub enum SkipReason {
     NoRemoteDb,
     UpToDate,
+    LocalNewer,
+    LocalHasUncheckpointedWal,
+    WalPullThrottled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,11 +149,13 @@ pub fn parse_remote_probe(stdout: &str) -> Option<RemoteSoloProbe> {
     })
 }
 
-/// Reads local `<stem>.sqlite` presence and `<stem>-status.json` metadata cleanly.
+/// Reads local `<stem>.sqlite`, non-empty WAL presence, and `<stem>-status.json` metadata cleanly.
 #[must_use]
 pub fn read_local_solo_state(data_dir: &Path, stem: &str) -> LocalSoloState {
     let db_path = data_dir.join(format!("{stem}.sqlite"));
+    let wal_path = data_dir.join(format!("{stem}.sqlite-wal"));
     let db_exists_nonempty = std::fs::metadata(&db_path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let has_nonempty_wal = std::fs::metadata(&wal_path).is_ok_and(|m| m.is_file() && m.len() > 0);
     let status_path = data_dir.join(format!("{stem}-status.json"));
     let parsed: Option<Value> = std::fs::read_to_string(&status_path)
         .ok()
@@ -137,19 +178,23 @@ pub fn read_local_solo_state(data_dir: &Path, stem: &str) -> LocalSoloState {
         .map(ToOwned::to_owned);
     LocalSoloState {
         db_exists_nonempty,
+        has_nonempty_wal,
         iteration,
         updated_at,
         state,
     }
 }
 
-/// Pure zero-waste sync decision comparing the remote probe against local state and the last
-/// synced/verified remote probe from this daemon session.
+/// Pure zero-waste sync decision protecting newer local DBs, throttling WAL-only mid-batch
+/// pulls (`wal_cooldown_secs`), and syncing immediately on status JSON advances.
 #[must_use]
 pub fn decide_solo_sync(
     remote: &RemoteSoloProbe,
     local: &LocalSoloState,
     last_synced: Option<&RemoteSoloProbe>,
+    last_wal_pull_epoch_secs: Option<i64>,
+    now_epoch_secs: i64,
+    wal_cooldown_secs: i64,
 ) -> SyncDecision {
     if remote.stem.is_none() {
         return SyncDecision::Skip(SkipReason::NoRemoteDb);
@@ -157,18 +202,38 @@ pub fn decide_solo_sync(
     if !local.db_exists_nonempty {
         return SyncDecision::Sync(SyncReason::LocalDbMissing);
     }
+    if let (Some(r), Some(l)) = (remote.iteration, local.iteration)
+        && r < l
+    {
+        return SyncDecision::Skip(SkipReason::LocalNewer);
+    }
+    let status_advanced_vs_local = match (remote.iteration, local.iteration) {
+        (Some(r), Some(l)) => {
+            r > l || remote.updated_at != local.updated_at || remote.state != local.state
+        }
+        (Some(_), None) => true,
+        (None, _) => remote.updated_at != local.updated_at && remote.updated_at.is_some(),
+    };
+    if local.has_nonempty_wal && !status_advanced_vs_local {
+        return SyncDecision::Skip(SkipReason::LocalHasUncheckpointedWal);
+    }
     if let Some(prev) = last_synced
         && prev.stem == remote.stem
     {
-        if prev.db_stat != remote.db_stat || prev.wal_stat != remote.wal_stat {
-            return SyncDecision::Sync(SyncReason::RemoteDbOrWalChanged);
-        }
         if prev.status_stat != remote.status_stat
             || prev.iteration != remote.iteration
             || prev.updated_at != remote.updated_at
             || prev.state != remote.state
         {
             return SyncDecision::Sync(SyncReason::StatusChanged);
+        }
+        if prev.db_stat != remote.db_stat || prev.wal_stat != remote.wal_stat {
+            if let Some(last_ts) = last_wal_pull_epoch_secs
+                && now_epoch_secs.saturating_sub(last_ts) < wal_cooldown_secs
+            {
+                return SyncDecision::Skip(SkipReason::WalPullThrottled);
+            }
+            return SyncDecision::Sync(SyncReason::RemoteDbOrWalChanged);
         }
         return SyncDecision::Skip(SkipReason::UpToDate);
     }
@@ -179,12 +244,7 @@ pub fn decide_solo_sync(
         if !local_has_status {
             return SyncDecision::Sync(SyncReason::LocalStatusMissing);
         }
-        let iter_newer = match (remote.iteration, local.iteration) {
-            (Some(r), Some(l)) => r > l,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        if iter_newer || remote.updated_at != local.updated_at || remote.state != local.state {
+        if status_advanced_vs_local {
             return SyncDecision::Sync(SyncReason::StatusChanged);
         }
         return SyncDecision::Skip(SkipReason::UpToDate);
@@ -225,10 +285,7 @@ pub fn build_cosmo_probe_ssh_command(host: &str) -> LabdResult<Command> {
     Ok(cmd)
 }
 
-pub(super) async fn run_cosmo_probe(
-    host: &str,
-    timeout: Duration,
-) -> Result<RemoteSoloProbe, String> {
+pub async fn run_cosmo_probe(host: &str, timeout: Duration) -> Result<RemoteSoloProbe, String> {
     let mut cmd = build_cosmo_probe_ssh_command(host).map_err(|e| e.to_string())?;
     let mut child = cmd
         .spawn()

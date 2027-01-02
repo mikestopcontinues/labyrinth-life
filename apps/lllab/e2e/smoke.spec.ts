@@ -428,6 +428,13 @@ test('All top-level sidebar categories (Rules, Roles, Style, Reports) render cle
 
   await visitHop('/rules/solo/progress');
   await expect(page.getByRole('heading', { level: 1, name: 'Solo Progress' })).toBeVisible();
+  const sweepCfgRes = await page.request.get('/api/solo/sweep-config');
+  expect(sweepCfgRes.status()).toBe(200);
+  const sweepCfgJson: unknown = await sweepCfgRes.json();
+  expect(sweepCfgJson).toMatchObject({
+    cosmoHost: null,
+    autoSync: { enabled: false },
+  });
   await expect(page.locator('main details')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: 'All Tested Configs' })).toHaveCount(0);
   await expect(
