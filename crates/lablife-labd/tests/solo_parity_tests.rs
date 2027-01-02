@@ -375,8 +375,8 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
     let fp0 = get_solo_fingerprint(&cfg);
     let initial = load_solo_sweep_config_response(&cfg, &cache, Some("bayes-wave6")).await?;
     assert_eq!(initial["configExists"], false);
-    assert_eq!(initial["totalCoherentCells"], 42_480);
-    assert_eq!(initial["activeGridSize"], 42_480);
+    assert_eq!(initial["totalCoherentCells"], 43_200);
+    assert_eq!(initial["activeGridSize"], 43_200);
     assert!(initial["cosmoHost"].is_null());
 
     // Disable 3 modes, keep only patron-tour with forbidden-pair wipeout -> must reject cleanly.
@@ -404,7 +404,7 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
     assert!(
         saved["activeGridSize"]
             .as_u64()
-            .is_some_and(|n| n > 0 && n < 42_480)
+            .is_some_and(|n| n > 0 && n < 43_200)
     );
 
     let fp1 = get_solo_fingerprint(&cfg);
@@ -436,6 +436,41 @@ async fn solo_sweep_config_validates_saves_atomically_and_updates_livesync() -> 
         .await?;
     assert_eq!(get_resp["configExists"], true);
     assert_eq!(get_resp["config"]["enabledModes"], json!(["shadow-hunt"]));
+    assert!(get_resp["config"].get("maxCellGames").is_none());
+
+    // Valid maxCellGames round-trips cleanly (1536 and 0 = uncapped); invalid (50) returns 400.
+    let mut capped_cfg = get_resp["config"].clone();
+    capped_cfg["maxCellGames"] = json!(1536);
+    let capped_saved: Value = client
+        .post(format!("http://{addr}/api/solo/sweep-config"))
+        .json(&capped_cfg)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(capped_saved["ok"], true);
+    assert_eq!(capped_saved["config"]["maxCellGames"], 1536);
+
+    let mut uncapped_cfg = capped_saved["config"].clone();
+    uncapped_cfg["maxCellGames"] = json!(0);
+    let uncapped_saved: Value = client
+        .post(format!("http://{addr}/api/solo/sweep-config"))
+        .json(&uncapped_cfg)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(uncapped_saved["ok"], true);
+    assert_eq!(uncapped_saved["config"]["maxCellGames"], 0);
+
+    let mut invalid_cap_cfg = uncapped_saved["config"].clone();
+    invalid_cap_cfg["maxCellGames"] = json!(50);
+    let invalid_cap_resp = client
+        .post(format!("http://{addr}/api/solo/sweep-config"))
+        .json(&invalid_cap_cfg)
+        .send()
+        .await?;
+    assert_eq!(invalid_cap_resp.status(), reqwest::StatusCode::BAD_REQUEST);
     let bad_resp = client
         .post(format!("http://{addr}/api/solo/sweep-config"))
         .json(&json!({

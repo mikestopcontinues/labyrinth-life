@@ -458,6 +458,9 @@ const SoloBayesModeStatusSchema = v.object({
   appealDeltaSd: v.number(),
   inversionRate: v.optional(v.number()),
   meanHighMinusClb32: v.optional(v.number()),
+  deepened: v.optional(v.number()),
+  meanHighGames: v.optional(v.number()),
+  maxHighGames: v.optional(v.number()),
   activeCells: v.optional(v.number()),
   enabled: v.optional(v.boolean()),
 });
@@ -482,6 +485,8 @@ export const SoloBayesStatusSchema = v.object({
   iteration: v.number(),
   totalCoherentCells: v.number(),
   activeGridSize: v.optional(v.number()),
+  maxCellGames: v.optional(v.number()),
+  deepenedCells: v.optional(v.number()),
   configUpdatedAt: v.nullish(v.string()),
   enabledModes: v.optional(v.array(v.string())),
   warning: v.nullish(v.string()),

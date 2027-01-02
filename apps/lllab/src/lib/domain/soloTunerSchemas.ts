@@ -159,6 +159,7 @@ const SoloSweepConfigSchema = v.object({
   enabledModes: v.array(v.string()),
   modes: v.record(v.string(), v.record(v.string(), v.array(v.string()))),
   sampler: SoloSweepSamplerConfigSchema,
+  maxCellGames: v.optional(v.number()),
 });
 export type SoloSweepConfig = v.InferOutput<typeof SoloSweepConfigSchema>;
 
@@ -329,6 +330,13 @@ export function computeSoloSweepStats(
   ) {
     errors.push('Minimum per-mode screen count must be an integer between 0 and 8.');
   }
+  if (
+    config.maxCellGames !== undefined &&
+    (!Number.isInteger(config.maxCellGames) ||
+      (config.maxCellGames !== 0 && (config.maxCellGames < 96 || config.maxCellGames > 65_536)))
+  ) {
+    errors.push('Max games per cell must be Uncapped (0) or an integer between 96 and 65,536.');
+  }
 
   return {
     totalActiveCells,
@@ -348,6 +356,7 @@ function sortedEq(a: readonly string[], b: readonly string[]): boolean {
 
 export function soloSweepConfigDraftEqual(a: SoloSweepConfig, b: SoloSweepConfig): boolean {
   if (!sortedEq(a.enabledModes, b.enabledModes)) return false;
+  if (a.maxCellGames !== b.maxCellGames) return false;
   if (
     a.sampler.screenBudget !== b.sampler.screenBudget ||
     a.sampler.promoteBudget !== b.sampler.promoteBudget ||

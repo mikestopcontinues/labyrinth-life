@@ -3,6 +3,7 @@
 //! pull sync (`POST /api/solo/sync-cosmo`).
 
 use super::auto_sync::AutoSoloSyncStatus;
+use super::option_perf::compute_solo_option_performance_scoped;
 use super::sweep_proc::run_script_supervised;
 use super::tuner::try_canonical_wave6_multi_mode_space;
 use super::tuner_fit::load_surrogate_session;
@@ -198,7 +199,17 @@ pub async fn load_solo_sweep_config_response_with_auto_sync(
         match chosen {
             Some(&(k, _, _, ref db_path, _)) => {
                 match load_surrogate_session(cache, k, db_path).await {
-                    Ok(session) => session.option_performance.clone(),
+                    Ok(session) => session
+                        .surrogate
+                        .as_ref()
+                        .map_or_else(BTreeMap::new, |surr| {
+                            compute_solo_option_performance_scoped(
+                                space,
+                                surr,
+                                &session.measured_by_cell,
+                                Some(&mask),
+                            )
+                        }),
                     Err(err) => {
                         tracing::warn!(
                             dataset = k,

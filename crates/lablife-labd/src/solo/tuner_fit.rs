@@ -15,7 +15,7 @@ use lablife_audience::solo_space::{canonical_solo_wave6_space, solo_config_json_
 use lablife_lab::surrogate::{
     EvalFidelity, FactorAxisSpec, ModeSliceSpec, MultiModeCellId, MultiModeFactorSpace,
     MultiModeObservation, MultiModeSpaceSpec, MultiModeSurrogate, MultiModeSurrogateConfig,
-    SoloFactorSpaceSpec, fit_multi_mode_surrogate,
+    SoloFactorSpaceSpec, estimate_solo_obs_se, fit_multi_mode_surrogate,
 };
 use lablife_store::solo::{SoloDatasetConfigRow, SoloDatasetEvalRow, SoloSqliteReader};
 use serde::Serialize;
@@ -99,7 +99,7 @@ pub struct SoloSurrogateSession {
     pub option_performance: BTreeMap<String, BTreeMap<String, OptionFamilyPerfWire>>,
 }
 
-/// Builds and caches the canonical Wave-6.5 `MultiModeFactorSpace` (`42,480` coherent cells).
+/// Builds and caches the canonical Wave-6.5 `MultiModeFactorSpace` (`43,200` coherent cells).
 pub fn try_canonical_wave6_multi_mode_space() -> LabdResult<&'static MultiModeFactorSpace> {
     static SPACE: OnceLock<Result<MultiModeFactorSpace, String>> = OnceLock::new();
     let res = SPACE.get_or_init(|| {
@@ -169,11 +169,6 @@ pub fn encode_mode_levels(
     })
 }
 
-fn binomial_var(p: f64, n: u32) -> f64 {
-    let pc = p.clamp(0.0, 1.0);
-    (pc * (1.0 - pc) + 0.01) / n.max(1) as f64
-}
-
 #[must_use]
 pub fn estimate_obs_se(
     is_high: bool,
@@ -183,22 +178,12 @@ pub fn estimate_obs_se(
     pri_games: u32,
     orc: Option<(f64, u32)>,
 ) -> (f64, f64) {
-    let clb_var = binomial_var(clb_wr, clb_games);
-    if is_high {
-        let pri_var = binomial_var(pri_wr, pri_games);
-        let orc_var = orc.map_or(pri_var, |(owr, og)| binomial_var(owr, og.max(1)));
-        let comb_se = (0.35 * clb_var + 0.45 * pri_var + 0.20 * orc_var).sqrt();
-        (
-            (50.0 * comb_se + 0.4).clamp(0.8, 12.0),
-            (0.60 * comb_se + 0.015).clamp(0.02, 0.30),
-        )
+    let fidelity = if is_high {
+        EvalFidelity::High
     } else {
-        let clb_se = clb_var.sqrt();
-        (
-            (55.0 * clb_se + 0.6).clamp(1.5, 18.0),
-            (0.75 * clb_se + 0.025).clamp(0.03, 0.45),
-        )
-    }
+        EvalFidelity::Screen
+    };
+    estimate_solo_obs_se(fidelity, clb_wr, clb_games, pri_wr, pri_games, orc)
 }
 
 fn tradeoff_utility(score: f64, bgg: f64) -> f64 {

@@ -291,6 +291,44 @@ describe('soloPareto domain helpers', () => {
       value: '7.64',
       note: 'The Grand Tour',
     });
+
+    const cappedIdle = summarizeBayesStatus({
+      runId: 'bayes-cap',
+      state: 'idle',
+      engineMode: 'neural',
+      host: 'cosmo',
+      iteration: 9,
+      totalCoherentCells: 43_200,
+      activeGridSize: 24,
+      maxCellGames: 1536,
+      deepenedCells: 8,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [],
+      paretoHypervolume: 9.0,
+      paretoFrontier: [],
+      portfolio: null,
+    });
+    expect(cappedIdle[0]?.note).toBe('Idle — 24/24 active cells at 1,536g cap · neural');
+
+    const uncappedIdle = summarizeBayesStatus({
+      runId: 'bayes-uncap',
+      state: 'idle',
+      engineMode: 'neural',
+      host: 'cosmo',
+      iteration: 10,
+      totalCoherentCells: 43_200,
+      activeGridSize: 24,
+      maxCellGames: 0,
+      deepenedCells: 12,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [],
+      paretoHypervolume: 9.5,
+      paretoFrontier: [],
+      portfolio: null,
+    });
+    expect(uncappedIdle[0]?.note).toBe('Idle — 12 cells deepened (uncapped) · neural');
   });
 
   it('parses bayes-wave65, bayes-wave6, and legacy bayes status schemas and formats deckMode labels', () => {

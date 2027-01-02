@@ -459,4 +459,64 @@ describe('SoloProgressPage Wave-6 parity and continuous sweep toggles', () => {
     await flushAsync();
     expect(host3.querySelector('[data-testid="solo-auto-sync-status"]')).toBeNull();
   });
+
+  it('shows exact idle cap reason and persists maxCellGames selector updates', async () => {
+    const cappedPayload = makeSweepPayload();
+    cappedPayload.status = {
+      runId: 'w6-cap',
+      state: 'idle',
+      engineMode: 'neural',
+      deckMode: 'per-seed',
+      host: 'cosmo',
+      iteration: 14,
+      totalCoherentCells: 4,
+      activeGridSize: 4,
+      maxCellGames: 1536,
+      deepenedCells: 2,
+      configUpdatedAt: null,
+      enabledModes: ['patron-tour', 'shadow-hunt'],
+      warning: null,
+      baseMpBgg: 7.4,
+      soloVoterShare: 0.22,
+      modes: [],
+      paretoHypervolume: 10.0,
+      paretoFrontier: [],
+      portfolio: null,
+    };
+    mockFetchSoloSweepConfig.mockResolvedValue(cappedPayload);
+    mockFetchSoloData.mockResolvedValue(
+      makePayload('bayes-wave6', 'bx/w6-1', cappedPayload.status),
+    );
+    mockSaveSoloSweepConfig.mockImplementation((cfg: { maxCellGames?: number }) =>
+      Promise.resolve({
+        ok: true,
+        config: { ...cappedPayload.config, maxCellGames: cfg.maxCellGames },
+        activeGridSize: 4,
+        totalCoherentCells: 4,
+        modeActiveCells: { 'patron-tour': 3, 'shadow-hunt': 1 },
+        cosmoSynced: true,
+        cosmoError: null,
+      }),
+    );
+
+    const host = mountPage();
+    await flushAsync();
+    expect(host.textContent).toContain('Idle · 1,536g Cap');
+    expect(host.textContent).toContain('2 deepened');
+    expect(host.textContent).toContain('cap 1,536g');
+
+    const capSelect = host.querySelector<HTMLSelectElement>('#solo-sweep-max-cell-games')!;
+    capSelect.value = '0';
+    capSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    const saveBtn = [...host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Save & Apply to Cosmo'),
+    )!;
+    expect(saveBtn.disabled).toBe(false);
+    saveBtn.click();
+    await flushAsync();
+    expect(mockSaveSoloSweepConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ maxCellGames: 0 }),
+    );
+  });
 });

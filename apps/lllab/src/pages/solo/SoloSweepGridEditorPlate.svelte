@@ -7,12 +7,13 @@
     SoloWave6ModeMeta,
     SoloWave6SpaceMeta,
   } from '~/lib/domain/soloTunerSchemas';
-  import { Badge, Button, Plate } from '~/ui';
+  import { Badge, Button, Plate, Select } from '~/ui';
   import styles from '../ProgressPage.module.css';
   import OptionPerfChip from '../progress/OptionPerfChip.svelte';
 
   const SCREEN_BUDGET_PRESETS = [6, 12, 18, 24] as const;
   const PROMOTE_BUDGET_PRESETS = [2, 4, 6, 8] as const;
+  const MAX_CELL_GAMES_PRESETS = [0, 768, 1536, 3072, 6144] as const;
 
   interface Props {
     readonly draft: SoloSweepConfig;
@@ -23,6 +24,7 @@
     readonly onToggleMode: (modeId: string) => void;
     readonly onToggleAxisOption: (modeId: string, axisName: string, value: string) => void;
     readonly onUpdateSampler: (patch: Partial<SoloSweepConfig['sampler']>) => void;
+    readonly onUpdateMaxCellGames?: (value: number | undefined) => void;
   }
 
   let {
@@ -34,7 +36,16 @@
     onToggleMode,
     onToggleAxisOption,
     onUpdateSampler,
+    onUpdateMaxCellGames,
   }: Props = $props();
+
+  const maxCellPresetValues = $derived.by(() => {
+    const cur = draft.maxCellGames;
+    if (cur === undefined || MAX_CELL_GAMES_PRESETS.some((p) => p === cur)) {
+      return MAX_CELL_GAMES_PRESETS;
+    }
+    return [...MAX_CELL_GAMES_PRESETS, cur].toSorted((a, b) => a - b);
+  });
 
   const hasOptionPerf = $derived(
     Object.values(optionPerformance).some((axes) => Object.keys(axes).length > 0),
@@ -219,5 +230,38 @@
         {/each}
       </div>
     </Plate>
+
+    {#if onUpdateMaxCellGames}
+      <Plate class={styles.axisCard}>
+        <div class={styles.samplerRowHead}>
+          <h3>Max Games / Cell</h3>
+          <span class="mono">
+            {draft.maxCellGames === undefined
+              ? 'Runner default'
+              : draft.maxCellGames === 0
+                ? 'Uncapped'
+                : `${draft.maxCellGames.toLocaleString()}g cap`}
+          </span>
+        </div>
+        <Select
+          id="solo-sweep-max-cell-games"
+          name="maxCellGames"
+          aria-label="Maximum games per cell"
+          {disabled}
+          value={draft.maxCellGames === undefined ? '' : String(draft.maxCellGames)}
+          onchange={(e) => {
+            const raw = e.currentTarget.value;
+            onUpdateMaxCellGames(raw === '' ? undefined : Number(raw));
+          }}
+        >
+          <option value="">Runner default</option>
+          {#each maxCellPresetValues as cap (cap)}
+            <option value={String(cap)}>
+              {cap === 0 ? 'Uncapped (keep doubling)' : `${cap.toLocaleString()} games/cell`}
+            </option>
+          {/each}
+        </Select>
+      </Plate>
+    {/if}
   </div>
 </section>
