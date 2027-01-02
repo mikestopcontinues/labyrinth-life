@@ -186,6 +186,7 @@ pub(super) fn try_from_axis_assignment(
         "blind-top" => GoalSwapMode::BlindTop,
         "draw2-pick1" => GoalSwapMode::Draw2Pick1,
         "draw1-pick-hand" => GoalSwapMode::Draw1PickHand,
+        "keep-goal-hand" => GoalSwapMode::KeepGoalHand,
         other => return Err(unknown(AxisId::GoalSwap, other)),
     };
     let command = match norm_axis(assignment, AxisId::Command)? {

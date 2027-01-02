@@ -132,6 +132,56 @@ fn wire_round_trip_preserves_v13_sanctuary_charm_and_pick_goal_state() {
 }
 
 #[test]
+fn wire_round_trip_preserves_void_keep_goal_hand() {
+    use lablife_wasm::wire::{
+        WireActiveMoveContext, WireAfterMove, WireGamePhase, WireGoalPickResume,
+    };
+
+    let mut rs = RulesetSpec::canonical();
+    rs.goal_swap = GoalSwapMode::KeepGoalHand;
+    let mut ws = sample_wire_state(rs, 0);
+    let old_goal = ws.players[0].goal_card_id.unwrap_or(1);
+    ws.phase = WireGamePhase::PickGoalFromHand {
+        player_id: 0,
+        disallow_card_id: Some(old_goal),
+        resume: WireGoalPickResume::VoidMove {
+            mv: WireActiveMoveContext {
+                target_player_id: 0,
+                controller_player_id: 0,
+                steps_remaining: 2,
+                after_move: WireAfterMove::EndTurn,
+                after_move_card_id: None,
+                after_move_is_greed: false,
+                after_move_greed_depth: 0,
+            },
+        },
+    };
+
+    let json = serde_json::to_string(&ws).expect("serialize");
+    assert!(json.contains("\"goalSwap\":\"keep-goal-hand\""));
+    let parsed: WireGameState = serde_json::from_str(&json).expect("deserialize");
+    let core = wire_state_to_core(&parsed).expect("to_core");
+    assert_eq!(core.ruleset.goal_swap, GoalSwapMode::KeepGoalHand);
+    assert_eq!(core.ruleset.spec_hash(), rs.spec_hash());
+    assert!(matches!(
+        core.phase,
+        GamePhase::PickGoalFromHand {
+            player_id: 0,
+            disallow_card_id: Some(id),
+            ..
+        } if id == old_goal
+    ));
+
+    let action = WireGameAction::ChooseVoidGoal { swap_goal: true };
+    let aj = serde_json::to_string(&action).expect("ser choose void");
+    let back: WireGameAction = serde_json::from_str(&aj).expect("de choose void");
+    assert_eq!(
+        back.to_core().expect("to_core"),
+        GameAction::ChooseVoidGoal { swap_goal: true }
+    );
+}
+
+#[test]
 fn wire_round_trip_preserves_game_over_reason_kind() {
     for reason in [
         GameOverReason::TargetReached,

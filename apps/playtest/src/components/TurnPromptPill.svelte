@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { RulesetSpec } from '@lablife/contract';
   import type { CoordKey, GameAction, GameState, PlayerState, StepOutcome } from '@lablife/engine';
   import { SeatDot } from '@lablife/ui';
   import type { PlayInteractionMode } from '../controllers/playSessionHelpers';
@@ -11,6 +12,34 @@
   import ui from './ui.module.css';
 
   const pluralSteps = (n: number): string => `${String(n)} ${n === 1 ? 'step' : 'steps'}`;
+
+  const voidGoalPromptCopy = (
+    mode: RulesetSpec['goalSwap'],
+  ): { readonly prompt: string; readonly swapLabel: string } => {
+    switch (mode) {
+      case 'blind-top':
+        return {
+          prompt: 'keep your Goal or draw the top card blindly?',
+          swapLabel: 'Swap Goal',
+        };
+      case 'draw2-pick1':
+        return {
+          prompt: 'keep your Goal or draw 2 cards and pick 1?',
+          swapLabel: 'Swap Goal',
+        };
+      case 'draw1-pick-hand':
+        return {
+          prompt: 'keep your Goal or draw 1 into hand and pick?',
+          swapLabel: 'Swap Goal',
+        };
+      case 'keep-goal-hand':
+        return {
+          prompt: 'keep your Goal or move it to hand and pick another?',
+          swapLabel: 'Swap via Hand',
+        };
+    }
+    return mode satisfies never;
+  };
 
   interface Props {
     readonly state: GameState;
@@ -124,6 +153,7 @@
     isLiveHuman && phase.kind === 'select-swapped-goal' && selectSwappedGoalItems.length > 0,
   );
   const showCharmSwapDialog = $derived(isLiveHuman && phase.kind === 'charm-swap');
+  const voidSwapCopy = $derived(voidGoalPromptCopy(gameState.ruleset.goalSwap));
 </script>
 
 {#if showSelectSwappedGoalDialog}
@@ -309,7 +339,7 @@
           {/if}
         {:else if phase.kind === 'choose-void-goal'}
           <div class={styles.btnRow}>
-            <span><strong>Void</strong> — keep your Goal or swap for a new one?</span>
+            <span><strong>Void</strong> — {voidSwapCopy.prompt}</span>
             <button
               type="button"
               class={styles.pillPrimaryBtn}
@@ -322,7 +352,7 @@
               class={styles.pillBtn}
               onclick={() => onDispatch({ type: 'choose-void-goal', swapGoal: true })}
             >
-              Swap Goal
+              {voidSwapCopy.swapLabel}
             </button>
           </div>
         {:else if phase.kind === 'trim-hand'}

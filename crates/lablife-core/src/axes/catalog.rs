@@ -197,6 +197,13 @@ pub fn canonical_axis_catalog() -> AxisCatalog {
                     "Draw 1 card into hand, then set any hand card as your new Goal.",
                     false,
                 ),
+                opt(
+                    "keep-goal-hand",
+                    "Keep Goal in Hand",
+                    "Swap hand",
+                    "Take your old Goal into hand and choose a different hand card.",
+                    false,
+                ),
             ],
         ),
         axis_spec(

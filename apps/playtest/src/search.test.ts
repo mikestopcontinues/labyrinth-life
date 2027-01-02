@@ -377,4 +377,28 @@ describe('playtest URL search schemas & helpers', () => {
     const emojis129 = '🦊'.repeat(129);
     expect(v.parse(playSearchSchema, { seed: emojis129 }).seed).toBeUndefined();
   });
+
+  test('round-trips gs=keep-goal-hand cleanly across URL schema, serializer, and resolver', () => {
+    const players = buildPlayersForOpponentMode(2, 'standard');
+    const keepGoalRuleset = createRuleset({ goalSwap: 'keep-goal-hand' });
+    const parsed = v.parse(playSearchSchema, { seed: 'void-kgh', gs: 'keep-goal-hand' });
+    expect(parsed.gs).toBe('keep-goal-hand');
+
+    const resolved = resolveRulesetFromSearch(parsed);
+    expect(resolved.ruleset.goalSwap).toBe('keep-goal-hand');
+    expect(resolved.invalidTokens).toEqual([]);
+
+    const serialized = serializePlaySearch({
+      seed: 'void-kgh',
+      ruleset: keepGoalRuleset,
+      basePresetId: RULESET_PRESETS[0].id,
+      players,
+      targetPoints: 20,
+    });
+    expect(serialized.gs).toBe('keep-goal-hand');
+
+    const roundtripped = resolveRulesetFromSearch(v.parse(playSearchSchema, serialized));
+    expect(roundtripped.ruleset).toEqual(keepGoalRuleset);
+    expect(roundtripped.invalidTokens).toEqual([]);
+  });
 });

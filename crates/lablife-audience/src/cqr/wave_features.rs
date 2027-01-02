@@ -10,7 +10,7 @@ fn invalid_axis(axis: &'static str, value: &str) -> AudienceError {
 
 /// Calibrated CQR v3 Wave adjustments under the 14-axis `v13` ruleset (`proj-v8-rules-v13`).
 /// New `v13` option axes (`stealth_mode`, `charm_mode`, `philosophy_mode`, `sanctuary_mode`
-/// scopes, `goal_swap=draw1-pick-hand`, `sanctuary_slot=philosophy`) stay strictly neutral on
+/// scopes, `goal_swap=draw1-pick-hand|keep-goal-hand`, `sanctuary_slot=philosophy`) stay strictly neutral on
 /// fixed telemetry so empirical AI play drives separation.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct WaveCqrDeltas {
@@ -138,9 +138,9 @@ impl AxisProjections {
             "once-per-turn" => (0.018, 0.022, 0.1),
             other => return Err(invalid_axis("fresh_hex", other)),
         };
-        // void_rule=optional-swap is baked in; draw1-pick-hand stays neutral vs blind-top.
+        // void_rule=optional-swap is baked in; draw1-pick-hand and keep-goal-hand stay neutral vs blind-top.
         let (swap_agency, swap_chaos, swap_teach) = match axes.goal_swap.as_str() {
-            "" | "blind-top" | "draw1-pick-hand" => (0.0, 0.0, 0.12),
+            "" | "blind-top" | "draw1-pick-hand" | "keep-goal-hand" => (0.0, 0.0, 0.12),
             "draw2-pick1" => (0.032, -0.022, 0.22),
             other => return Err(invalid_axis("goal_swap", other)),
         };

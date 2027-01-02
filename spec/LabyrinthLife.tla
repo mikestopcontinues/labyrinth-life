@@ -11,6 +11,7 @@
   Baked v13 invariants:
   - Reshuffle-discard only (no Sudden Death, Armageddon, or Open Market).
   - Unchosen Draw-2-Pick-1 candidates (Void, Chapters, Philosophy) go to discard.
+  - Void Goal Swap supports BlindTop, Draw2Pick1, Draw1PickHand, and KeepGoalHand.
   - Philosophy supports DiscardBlindTop, DiscardDraw2Pick1, DiscardDraw1Hand, and KeepGoalHand.
   - Charm supports FlipOnly, FlipAndPeek, and PeekAndSwap (`charm-swap` phase).
 *)
@@ -246,6 +247,15 @@ ChooseVoidGoal ==
         /\ activePlayer' = activePlayer
         /\ phase' = "pick-goal-from-hand"
         /\ UNCHANGED <<boardCount, totalCards>>
+     \/ \* KeepGoalHand: move old goal into hand, enter pick-goal-from-hand (needs >= 1 other card)
+        /\ \E p \in Players :
+             /\ goalPresent[p]
+             /\ handCounts[p] >= 1
+             /\ handCounts' = [handCounts EXCEPT ![p] = @ + 1]
+             /\ goalPresent' = [goalPresent EXCEPT ![p] = FALSE]
+        /\ activePlayer' = activePlayer
+        /\ phase' = "pick-goal-from-hand"
+        /\ UNCHANGED <<deckCount, boardCount, discardCount, totalCards>>
 
 \* --- SELECT SWAPPED GOAL (all unchosen Draw-2-Pick-1 cards -> discard) ---
 
@@ -285,7 +295,7 @@ SelectSwappedGoal ==
         /\ phase' \in {"move", "play-card", "choose-turn-order", "game-over"}
         /\ UNCHANGED <<activePlayer, deckCount, boardCount, discardCount, handCounts, goalPresent, totalCards>>
 
-\* --- PICK GOAL FROM HAND (Void Draw1PickHand, Phil DiscardDraw1Hand, Phil KeepGoalHand) ---
+\* --- PICK GOAL FROM HAND (Void Draw1PickHand / KeepGoalHand, Phil DiscardDraw1Hand / KeepGoalHand) ---
 
 PickGoalFromHand ==
   /\ phase = "pick-goal-from-hand"

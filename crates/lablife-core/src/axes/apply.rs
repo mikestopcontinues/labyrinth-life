@@ -101,6 +101,7 @@ pub fn apply_axis_value(
                 "blind-top" => GoalSwapMode::BlindTop,
                 "draw2-pick1" => GoalSwapMode::Draw2Pick1,
                 "draw1-pick-hand" => GoalSwapMode::Draw1PickHand,
+                "keep-goal-hand" => GoalSwapMode::KeepGoalHand,
                 _ => return Err(unknown_value(axis, value)),
             };
         }

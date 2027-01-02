@@ -145,6 +145,11 @@ pub fn canonical_ruleset_field_catalog() -> RulesetFieldCatalog {
                     "Draw 1, Pick from Hand",
                     "Draw 1 card into hand, then choose any card in hand as your new Goal.",
                 ),
+                opt(
+                    "keep-goal-hand",
+                    "Keep Goal in Hand",
+                    "Take your current Goal into your hand and pick a different card from your hand as your new Goal.",
+                ),
             ],
         ),
         RulesetFieldSpec {

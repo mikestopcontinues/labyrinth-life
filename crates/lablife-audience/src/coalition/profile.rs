@@ -76,9 +76,9 @@ pub fn compute_deduction_and_teach_diagnostics(
         FreshHexMode::Off => 0.0,
         FreshHexMode::OncePerTurn => 0.12,
     };
-    // draw1-pick-hand stays neutral vs blind-top on fixed telemetry.
+    // draw1-pick-hand and keep-goal-hand stay neutral vs blind-top on fixed telemetry.
     let goal_swap_teach_tax = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
         GoalSwapMode::Draw2Pick1 => 0.15,
     };
     let estimated_teach_minutes = round4(
@@ -261,7 +261,7 @@ pub fn translate_telemetry_to_design_profile(
         FreshHexMode::OncePerTurn => 0.02,
     };
     let goal_swap_agency_bonus = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
         GoalSwapMode::Draw2Pick1 => 0.03,
     };
 
@@ -324,7 +324,7 @@ pub fn translate_telemetry_to_design_profile(
         }
     };
     let goal_swap_chaos_delta = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand => 0.0,
+        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
         GoalSwapMode::Draw2Pick1 => -0.015,
     };
 

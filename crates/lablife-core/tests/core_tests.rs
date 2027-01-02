@@ -253,6 +253,25 @@ fn ruleset_spec_v4_constants_defaults_and_defense_slot_roundtrip_bijectively() {
         RulesetSpec::try_from_axis_assignment(&custom_assign).expect("custom roundtrip"),
         custom
     );
+    let mut keep_goal_spec = canon;
+    apply_axis_value(&mut keep_goal_spec, AxisId::GoalSwap, "keep-goal-hand")
+        .expect("apply goal-swap=keep-goal-hand");
+    assert_eq!(keep_goal_spec.goal_swap, GoalSwapMode::KeepGoalHand);
+    assert_eq!(GoalSwapMode::KeepGoalHand.as_axis_str(), "keep-goal-hand");
+    let keep_goal_assign = keep_goal_spec.to_axis_assignment();
+    assert_eq!(
+        keep_goal_assign.get(AxisId::GoalSwap),
+        Some("keep-goal-hand")
+    );
+    assert_eq!(
+        RulesetSpec::try_from_axis_assignment(&keep_goal_assign).expect("keep-goal-hand roundtrip"),
+        keep_goal_spec
+    );
+    let keep_goal_json = serde_json::to_string(&keep_goal_spec).expect("serialize keep-goal-hand");
+    assert!(keep_goal_json.contains(r#""goalSwap":"keep-goal-hand""#));
+    let keep_goal_parsed: RulesetSpec =
+        serde_json::from_str(&keep_goal_json).expect("deserialize keep-goal-hand");
+    assert_eq!(keep_goal_parsed, keep_goal_spec);
     assert_eq!(ChaptersMode::ThreeAct3366.thresholds(18), ([6, 12], 2));
     assert_eq!(ChaptersMode::Midlife50.thresholds(18), ([9, 0], 1));
     assert_eq!(ChaptersMode::LateTwist66.thresholds(18), ([12, 0], 1));

@@ -343,6 +343,34 @@ fn mp_axis_space_adapter_preserves_factor_space_and_v13_full_coherent_count() {
         "open|stop|off|blind-top|none|none|draw3-keep3|discard-blind-top|canon5|white-only|flip-only|off|off|off|4|18"
     );
     let _ = fnv1a_64(first_sck.as_bytes());
+
+    // Verify `goal_swap = "keep-goal-hand"` round-trips through `CartesianSpace` with `-gkh` slug.
+    let mut kgh_cfg = mp_full_v13_sweep_config();
+    kgh_cfg.axes.goal_swap.push("keep-goal-hand".to_owned());
+    let kgh_space = CartesianSpace::from_sweep_config(kgh_cfg).expect("kgh space");
+    let mut kgh_axes = first.axes.clone();
+    kgh_axes.goal_swap = "keep-goal-hand".to_owned();
+    let kgh_key = lablife_lab::surrogate::full_key(&kgh_axes, "opt");
+    let parsed = kgh_space
+        .parse_active_key(&kgh_key)
+        .expect("parse keep-goal-hand key");
+    assert_eq!(parsed.axes.goal_swap, "keep-goal-hand");
+    assert!(
+        parsed.id.contains("-gkh-"),
+        "expected `-gkh-` slug in `{}`",
+        parsed.id
+    );
+    assert_eq!(
+        kgh_space.parse_active_key(&parsed.key).expect("reparse").id,
+        parsed.id
+    );
+    assert_eq!(
+        kgh_space
+            .parse_active_key(&parsed.key)
+            .expect("reparse")
+            .key,
+        parsed.key
+    );
 }
 
 #[test]

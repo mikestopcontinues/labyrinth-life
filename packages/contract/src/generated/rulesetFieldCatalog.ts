@@ -110,6 +110,11 @@ export const RULESET_FIELD_CATALOG: RulesetFieldCatalog = {
             "value": "draw1-pick-hand",
             "label": "Draw 1, Pick from Hand",
             "description": "Draw 1 card into hand, then choose any card in hand as your new Goal."
+          },
+          {
+            "value": "keep-goal-hand",
+            "label": "Keep Goal in Hand",
+            "description": "Take your current Goal into your hand and pick a different card from your hand as your new Goal."
           }
         ]
       }
@@ -455,6 +460,11 @@ export const RULESET_FIELD_BY_KEY: Readonly<Record<keyof RulesetSpec, RulesetFie
           "value": "draw1-pick-hand",
           "label": "Draw 1, Pick from Hand",
           "description": "Draw 1 card into hand, then choose any card in hand as your new Goal."
+        },
+        {
+          "value": "keep-goal-hand",
+          "label": "Keep Goal in Hand",
+          "description": "Take your current Goal into your hand and pick a different card from your hand as your new Goal."
         }
       ]
     }
@@ -581,7 +591,8 @@ export const RULESET_ENUM_VALUES = {
   "goalSwap": [
     "blind-top",
     "draw2-pick1",
-    "draw1-pick-hand"
+    "draw1-pick-hand",
+    "keep-goal-hand"
   ],
   "hazardMove": [
     "stop",

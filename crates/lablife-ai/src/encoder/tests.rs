@@ -292,4 +292,79 @@ mod imperfect_info_and_hash_tests {
             }
         }
     }
+
+    #[test]
+    fn goal_swap_keep_goal_hand_proxies_v13_encoding_and_runs_mcts() {
+        use crate::encoder::RULE_DIM;
+        use crate::fast_net::FastNet;
+        use crate::heuristic::should_swap_void_goal;
+        use crate::mcts::{MctsConfig, SearchStrategy, run_mcts_with_session};
+        use lablife_rules::engine::validate_invariants;
+        use lablife_rules::types::{ActiveMoveContext, AfterMove, GameAction};
+
+        assert_eq!(MP_ENCODER_HASH, 0x419b_39eb_ac5b_8c57);
+        let rs_d1h = RulesetSpec {
+            goal_swap: GoalSwapMode::Draw1PickHand,
+            ..RulesetSpec::canonical()
+        };
+        let rs_kgh = RulesetSpec {
+            goal_swap: GoalSwapMode::KeepGoalHand,
+            ..RulesetSpec::canonical()
+        };
+        let mut s_d1h = create_game("kgh-proxy", 2, 14, rs_d1h, None).expect("d1h game");
+        let mut s_kgh = create_game("kgh-proxy", 2, 14, rs_kgh, None).expect("kgh game");
+        while matches!(
+            s_d1h.phase,
+            GamePhase::SetupGoal { .. }
+                | GamePhase::SetupPlace { .. }
+                | GamePhase::SetupExplorer { .. }
+        ) {
+            let a = get_legal_actions(&s_d1h, 4)[0];
+            apply_action_mut(&mut s_d1h, a).expect("d1h setup");
+            apply_action_mut(&mut s_kgh, a).expect("kgh setup");
+        }
+        let f_d1h = encode_state(&s_d1h);
+        let f_kgh = encode_state(&s_kgh);
+        assert_eq!(f_kgh[13], 0.0);
+        assert_eq!(f_kgh[14], 0.0);
+        assert_eq!(f_kgh[15], 1.0);
+        assert!(f_kgh[54..64].iter().all(|&v| v == 0.0));
+        assert_eq!(&f_kgh[..RULE_DIM], &f_d1h[..RULE_DIM]);
+
+        let mv = ActiveMoveContext {
+            target_player_id: 0,
+            controller_player_id: 0,
+            steps_remaining: 3,
+            after_move: AfterMove::EndTurn,
+        };
+        s_kgh.phase = GamePhase::ChooseVoidGoal { player_id: 0, mv };
+        let acts = vec![
+            GameAction::ChooseVoidGoal { swap_goal: false },
+            GameAction::ChooseVoidGoal { swap_goal: true },
+        ];
+        let (_, af) = encode_state_and_actions(&s_kgh, &acts);
+        assert_eq!(af[1][94], 1.0);
+        assert!((0.0..=1.0).contains(&af[1][95]) && af[1][95].is_finite());
+        let _ = should_swap_void_goal(&s_kgh, 0);
+
+        let net = FastNet::deterministic_random(7);
+        let cfg = MctsConfig {
+            strategy: SearchStrategy::Gumbel {
+                simulations: 12,
+                determinizations: 1,
+                top_k: 2,
+                c_puct: 1.4,
+                fpu_reduction: 0.24,
+                gumbel_noise: false,
+                fast_argmax_clinch: true,
+                temperature: 0.0,
+            },
+            record_features: false,
+        };
+        let mut rng = 12345u32;
+        let res = run_mcts_with_session(&s_kgh, &net, &cfg, &mut rng, None);
+        assert!(acts.contains(&res.chosen_action));
+        apply_action_mut(&mut s_kgh, res.chosen_action).expect("apply best void action");
+        assert_eq!(validate_invariants(&s_kgh), Vec::<String>::new());
+    }
 }

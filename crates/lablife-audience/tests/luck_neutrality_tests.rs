@@ -262,27 +262,46 @@ fn sanctuary_luck_philosophy_and_new_v13_options_stay_honestly_neutral() {
         );
     }
 
-    // 4. goal_swap=draw1-pick-hand stays neutral vs blind-top on both CQR and Coalition.
+    // 4. goal_swap=draw1-pick-hand and keep-goal-hand stay neutral vs blind-top on both CQR and Coalition.
     let mut bt_axes = d3_axes.clone();
     bt_axes.goal_swap = "blind-top".to_owned();
-    let mut d1_axes = d3_axes;
-    d1_axes.goal_swap = "draw1-pick-hand".to_owned();
-    assert_eq!(
-        evaluate_cqr_mean_bgg(&model, &d1_axes, &ai, &aud)
-            .expect("d1")
-            .to_bits(),
-        evaluate_cqr_mean_bgg(&model, &bt_axes, &ai, &aud)
-            .expect("bt")
-            .to_bits()
-    );
+    let bt_mean = evaluate_cqr_mean_bgg(&model, &bt_axes, &ai, &aud).expect("bt");
     let bt_rs = try_build_ruleset_from_axes(&bt_axes).expect("bt rs");
-    let d1_rs = try_build_ruleset_from_axes(&d1_axes).expect("d1 rs");
     let bt_diag = compute_deduction_and_teach_diagnostics(&bt_rs, &slices);
-    let d1_diag = compute_deduction_and_teach_diagnostics(&d1_rs, &slices);
-    assert_eq!(
-        bt_diag.estimated_teach_minutes.to_bits(),
-        d1_diag.estimated_teach_minutes.to_bits()
-    );
+    let bt_poll = predict_bgg_player_count_poll(&bt_rs, &slices);
+    let bt_prof =
+        translate_telemetry_to_design_profile("bt", "bt", &bt_rs, &slices, &bt_diag, &bt_poll);
+    for gs in ["draw1-pick-hand", "keep-goal-hand"] {
+        let mut gs_axes = d3_axes.clone();
+        gs_axes.goal_swap = gs.to_owned();
+        assert_eq!(
+            evaluate_cqr_mean_bgg(&model, &gs_axes, &ai, &aud)
+                .expect(gs)
+                .to_bits(),
+            bt_mean.to_bits(),
+            "goal_swap={gs} drifted on CQR"
+        );
+        let gs_rs = try_build_ruleset_from_axes(&gs_axes).expect("gs rs");
+        let gs_diag = compute_deduction_and_teach_diagnostics(&gs_rs, &slices);
+        let gs_poll = predict_bgg_player_count_poll(&gs_rs, &slices);
+        let gs_prof =
+            translate_telemetry_to_design_profile(gs, gs, &gs_rs, &slices, &gs_diag, &gs_poll);
+        assert_eq!(
+            gs_diag.estimated_teach_minutes.to_bits(),
+            bt_diag.estimated_teach_minutes.to_bits(),
+            "goal_swap={gs} drifted on teach_minutes"
+        );
+        assert_eq!(
+            gs_prof.agency_control.to_bits(),
+            bt_prof.agency_control.to_bits(),
+            "goal_swap={gs} drifted on agency_control"
+        );
+        assert_eq!(
+            gs_prof.arbitrary_chaos_risk.to_bits(),
+            bt_prof.arbitrary_chaos_risk.to_bits(),
+            "goal_swap={gs} drifted on arbitrary_chaos_risk"
+        );
+    }
 }
 
 #[test]

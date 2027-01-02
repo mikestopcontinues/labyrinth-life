@@ -72,6 +72,7 @@ fn format_extra_slug(n: &NormalizedAxes<'_>) -> String {
     match n.goal_swap {
         "draw2-pick1" => s.push_str("-gd2"),
         "draw1-pick-hand" => s.push_str("-gd1"),
+        "keep-goal-hand" => s.push_str("-gkh"),
         _ => {}
     }
     match n.stealth_mode {

@@ -597,7 +597,7 @@ fn encode_actions_with_ctx_inner(
                 a[94] = if swap_goal { 1.0 } else { 0.0 };
                 let swap_target_frac = match rs.goal_swap {
                     GoalSwapMode::Draw2Pick1 => (1.0 - my_goal_match_frac * 0.85).clamp(0.0, 1.0),
-                    GoalSwapMode::Draw1PickHand => {
+                    GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => {
                         (1.0 - my_goal_match_frac * 0.75).clamp(0.0, 1.0)
                     }
                     GoalSwapMode::BlindTop => 1.0 - my_goal_match_frac,

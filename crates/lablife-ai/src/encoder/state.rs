@@ -48,7 +48,7 @@ pub(super) fn encode_state_with_ctx(state: &GameState, ctx: &EncodedContext) -> 
     match rs.goal_swap {
         GoalSwapMode::BlindTop => f[13] = 1.0,
         GoalSwapMode::Draw2Pick1 => f[14] = 1.0,
-        GoalSwapMode::Draw1PickHand => f[15] = 1.0,
+        GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => f[15] = 1.0,
     }
     match rs.defense {
         DefenseSlot::None { .. } => f[16] = 1.0,

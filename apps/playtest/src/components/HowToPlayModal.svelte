@@ -19,6 +19,8 @@
         return 'draw 2 cards, keep 1 as your new Goal, and discard the other';
       case 'draw1-pick-hand':
         return 'draw 1 card into hand and promote any hand card as your new Goal';
+      case 'keep-goal-hand':
+        return 'take your current Goal into your hand and pick a different hand card as your new Goal';
     }
     return mode satisfies never;
   };

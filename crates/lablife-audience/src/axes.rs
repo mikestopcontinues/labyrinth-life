@@ -208,6 +208,7 @@ impl RulesetAxes {
             Some("blind-top") => Ok(GoalSwapMode::BlindTop),
             Some("draw2-pick1") => Ok(GoalSwapMode::Draw2Pick1),
             Some("draw1-pick-hand") => Ok(GoalSwapMode::Draw1PickHand),
+            Some("keep-goal-hand") => Ok(GoalSwapMode::KeepGoalHand),
             _ => Err(invalid_axis("goal_swap", &self.goal_swap)),
         }
     }

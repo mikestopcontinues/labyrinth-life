@@ -192,6 +192,12 @@ describe('@lablife/contract generated single-source-of-truth', () => {
     expect(RULESET_FIELD_CATALOG.fields).toHaveLength(11);
     expect(Object.keys(CANONICAL_RULESET_SPEC)).toHaveLength(11);
     expect(RULESET_ENUM_VALUES.command).toEqual(['canon5', 'canon3', 'hijack3']);
+    expect(RULESET_ENUM_VALUES.goalSwap).toEqual([
+      'blind-top',
+      'draw2-pick1',
+      'draw1-pick-hand',
+      'keep-goal-hand',
+    ]);
     expect(RULESET_ENUM_VALUES.board).toEqual(['open', 'pm18']);
 
     // Prototype-key safety

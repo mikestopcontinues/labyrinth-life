@@ -1,5 +1,6 @@
 use super::placement::{has_any_placement_for_hand, is_maze_sealed_deadlock};
 use super::powers::{enter_greed_play, finish_after_power, finish_after_power_no_draw};
+use super::public_viewer_mask;
 use super::scoring::{
     check_victory_at_turn_start, end_in_draw, finish_hazard_step, record_completed_turn_telemetry,
     start_move_for_active,
@@ -89,6 +90,20 @@ pub(super) fn perform_void_goal_swap(state: &mut GameState, mv: ActiveMoveContex
                 state.phase = GamePhase::PickGoalFromHand {
                     player_id: mv.target_player_id,
                     disallow_card_id: None,
+                    resume: GoalPickResume::VoidMove { mv },
+                };
+                return;
+            }
+        }
+        GoalSwapMode::KeepGoalHand => {
+            if !state.players[m_idx].hand.is_empty()
+                && let Some(old) = state.players[m_idx].goal_card_id.take()
+            {
+                let public_mask = public_viewer_mask(state.players.len());
+                state.players[m_idx].push_hand_card(old, public_mask);
+                state.phase = GamePhase::PickGoalFromHand {
+                    player_id: mv.target_player_id,
+                    disallow_card_id: Some(old),
                     resume: GoalPickResume::VoidMove { mv },
                 };
                 return;

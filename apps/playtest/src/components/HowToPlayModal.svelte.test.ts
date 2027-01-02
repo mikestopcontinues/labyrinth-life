@@ -83,4 +83,26 @@ describe('HowToPlayModal', () => {
     registry.track(inst2, host2);
     expect(document.body.textContent).toContain('promote any hand card as your new Goal');
   });
+
+  it('renders keep-goal-hand Void swap copy without claiming a draw or discard', () => {
+    const keepGoal = createRuleset({ goalSwap: 'keep-goal-hand' });
+    const host = registry.mountHost();
+    const inst = mount(HowToPlayModal, {
+      target: host,
+      props: { ruleset: keepGoal, targetPoints: 20, onClose: vi.fn() },
+    });
+    flushSync();
+    registry.track(inst, host);
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    const step3Text =
+      [...(dialog?.querySelectorAll('section') ?? [])].find((sec) =>
+        sec.textContent?.includes('Movement, scoring & hazards'),
+      )?.textContent ?? '';
+    expect(step3Text).toContain(
+      'take your current Goal into your hand and pick a different hand card as your new Goal',
+    );
+    expect(step3Text.toLowerCase()).not.toContain('draw');
+    expect(step3Text.toLowerCase()).not.toContain('discard');
+  });
 });

@@ -74,7 +74,7 @@ export type HazardMoveMode = "stop" | "ricochet";
 
 export type FreshHexMode = "off" | "once-per-turn";
 
-export type GoalSwapMode = "blind-top" | "draw2-pick1" | "draw1-pick-hand";
+export type GoalSwapMode = "blind-top" | "draw2-pick1" | "draw1-pick-hand" | "keep-goal-hand";
 
 export type SanctuaryScope = "self-or-perim" | "self-and-perim" | "card-only" | "self-or-card" | "self-and-card";
 

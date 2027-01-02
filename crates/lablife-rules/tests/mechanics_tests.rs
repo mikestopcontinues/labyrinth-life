@@ -350,6 +350,101 @@ fn void_draw1_pick_hand_swaps_via_hand() {
 }
 
 #[test]
+fn void_keep_goal_hand_works_without_piles_and_skips_when_hand_empty() {
+    use lablife_core::Portal;
+    use lablife_rules::graph::{StepOutcome, step_explorer};
+    use lablife_rules::types::{ActiveMoveContext, AfterMove, ExplorerState, Facing, TilePos};
+
+    let rs = RulesetSpec {
+        goal_swap: GoalSwapMode::KeepGoalHand,
+        ..RulesetSpec::canonical()
+    };
+    let mut s = advance_past_setup(create_game("void-kgh", 2, 12, rs, None).expect("game"));
+    let rad = s.effective_playmat_spec();
+    let mut ex_void = None;
+    'search: for &coord in s.board.keys() {
+        for world_edge in lablife_rules::hex::ALL_EDGES {
+            for portal in [Portal::Outer, Portal::Ccw, Portal::Cw] {
+                for facing in [Facing::Out, Facing::In] {
+                    let pos = TilePos {
+                        coord,
+                        world_edge,
+                        portal,
+                    };
+                    let ex = ExplorerState { pos, facing };
+                    if matches!(
+                        step_explorer(&s.board, &s.cards, ex, rad),
+                        StepOutcome::Void
+                    ) {
+                        ex_void = Some(ex);
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+    let ex_void = ex_void.expect("void pose");
+    s.active_player_index = 0;
+    s.players[0].explorer = Some(ex_void);
+    let saved_draw = std::mem::take(&mut s.draw_pile);
+    let saved_disc = std::mem::take(&mut s.discard_pile);
+    let old_goal = s.players[0].goal_card_id.expect("old goal");
+    let mv = ActiveMoveContext {
+        target_player_id: 0,
+        controller_player_id: 0,
+        steps_remaining: 3,
+        after_move: AfterMove::EndTurn,
+    };
+    s.phase = GamePhase::Move(mv);
+    apply_action_mut(&mut s, GameAction::StepMove { branch: None }).expect("step void");
+    assert!(matches!(s.phase, GamePhase::ChooseVoidGoal { .. }));
+    apply_action_mut(&mut s, GameAction::ChooseVoidGoal { swap_goal: true }).expect("swap");
+    assert!(matches!(
+        s.phase,
+        GamePhase::PickGoalFromHand { disallow_card_id: Some(d), .. } if d == old_goal
+    ));
+    let pos = s.players[0]
+        .hand
+        .iter()
+        .position(|&c| c == old_goal)
+        .expect("old in hand");
+    assert_eq!(s.players[0].known_mask_at(pos), 0b11);
+    assert!(apply_action(&s, GameAction::PickGoalFromHand { card_id: old_goal }).is_err());
+    let alt = s.players[0].hand[0];
+    apply_action_mut(&mut s, GameAction::PickGoalFromHand { card_id: alt }).expect("pick alt");
+    assert_eq!(s.players[0].goal_card_id, Some(alt));
+    assert!(s.players[0].hand.contains(&old_goal));
+    s.draw_pile = saved_draw;
+    s.discard_pile = saved_disc;
+    assert_eq!(validate_invariants(&s), Vec::<String>::new());
+
+    let drained = s.players[0].clear_hand();
+    s.discard_pile.extend(drained);
+    s.players[0].explorer = Some(ex_void);
+    s.active_player_index = 0;
+    s.phase = GamePhase::Move(mv);
+    let keeps_before = s.telemetry.void_goal_keeps;
+    apply_action_mut(&mut s, GameAction::StepMove { branch: None }).expect("step void empty");
+    assert!(!matches!(s.phase, GamePhase::ChooseVoidGoal { .. }));
+    assert_eq!(s.telemetry.void_goal_keeps, keeps_before + 1);
+    assert_eq!(validate_invariants(&s), Vec::<String>::new());
+
+    let names = vec!["Alice".into(), "Bob".into()];
+    let mut sess =
+        GameSession::new("v-kgh", names.clone(), 12, rs, None, HashMap::new()).expect("s");
+    for step in 0..16usize {
+        if sess.is_game_over() {
+            break;
+        }
+        let acts = sess.legal_actions(16);
+        sess.apply(acts[step % acts.len()]).expect("apply");
+    }
+    let rebuilt = GameSession::replay_from(&sess.to_replay(), Some(names), None).expect("replay");
+    assert_eq!(rebuilt.state().phase, sess.state().phase);
+    assert_eq!(rebuilt.events(), sess.events());
+}
+
+#[test]
 fn charm_flip_and_peek_and_peek_and_swap_track_visibility_accurately() {
     // 1. FlipAndPeek flips opponent explorer AND sets caster bit on all opponent hand cards.
     let rs_fp = RulesetSpec {

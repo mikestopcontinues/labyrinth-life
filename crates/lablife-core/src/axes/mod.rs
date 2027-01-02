@@ -210,6 +210,7 @@ impl AxisId {
                 "blind-top" => Some("blind-top"),
                 "draw2-pick1" => Some("draw2-pick1"),
                 "draw1-pick-hand" => Some("draw1-pick-hand"),
+                "keep-goal-hand" => Some("keep-goal-hand"),
                 _ => None,
             },
             Self::SanctuarySlot => match raw {

@@ -139,6 +139,7 @@ pub enum GoalSwapMode {
     Draw2Pick1,
     #[serde(rename = "draw1-pick-hand")]
     Draw1PickHand,
+    KeepGoalHand,
 }
 
 impl GoalSwapMode {
@@ -148,6 +149,7 @@ impl GoalSwapMode {
             Self::BlindTop => "blind-top",
             Self::Draw2Pick1 => "draw2-pick1",
             Self::Draw1PickHand => "draw1-pick-hand",
+            Self::KeepGoalHand => "keep-goal-hand",
         }
     }
 }

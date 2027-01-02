@@ -283,4 +283,58 @@ describe('everystate formal TLA+ verification', () => {
     expect(conf.status).toBe('conforms');
     expect(conf.matched).toBe(observations.length);
   });
+
+  test('LabyrinthLife v13: Void GoalSwap keep-goal-hand conserves cards and conforms across ChooseVoidGoal -> PickGoalFromHand', async () => {
+    const spec = await loadSpec('LabyrinthLife');
+    const players: PlayerConfig[] = [
+      { name: 'P1', control: 'medium', color: PLAYER_COLORS[0]! },
+      { name: 'P2', control: 'medium', color: PLAYER_COLORS[1]! },
+    ];
+    let sawVoidSwapToHand = false;
+
+    for (let seedIdx = 0; seedIdx < 16 && !sawVoidSwapToHand; seedIdx++) {
+      let state: GameState = createGame({
+        seed: `v13-void-keep-goal-hand-${String(seedIdx)}`,
+        players,
+        targetPoints: 18,
+        ruleset: {
+          board: 'pm18',
+          goalSwap: 'keep-goal-hand',
+          defense: {
+            slot: 'know-how',
+            sanctuary: 'self-or-perim',
+            luck: 'draw3-keep3',
+            philosophy: 'discard-blind-top',
+          },
+        },
+      });
+      const rng = createAiRng(`v13-void-kgh-rng-${String(seedIdx)}`);
+      const observations: SpecObservation[] = [toSpecObservation(state)];
+      for (let i = 0; i < 600 && state.phase.kind !== 'game-over'; i++) {
+        const prevPhase = state.phase.kind;
+        const actor = getActingPlayerIndex(state);
+        const control = state.players[actor]?.control ?? 'medium';
+        const action =
+          prevPhase === 'choose-void-goal'
+            ? ({ type: 'choose-void-goal', swapGoal: true } as const)
+            : chooseAiAction(state, control === 'human' ? 'medium' : control, rng);
+        const next = applyAction(state, action);
+        expect(next.ok).toBe(true);
+        if (!next.ok) break;
+        const nextPhaseKind: GameState['phase']['kind'] = next.value.phase.kind;
+        state = next.value;
+        if (prevPhase === 'choose-void-goal' && nextPhaseKind === 'pick-goal-from-hand') {
+          sawVoidSwapToHand = true;
+        }
+        const obs = toSpecObservation(state, mapActionToSpec(action, state));
+        expect(obs.state.totalCards).toBe(120);
+        observations.push(obs);
+      }
+      const conf = conform({ ...spec, trace: formatTraceJsonl(observations) });
+      expect(conf.status).toBe('conforms');
+      expect(conf.matched).toBe(observations.length);
+    }
+
+    expect(sawVoidSwapToHand).toBe(true);
+  });
 });

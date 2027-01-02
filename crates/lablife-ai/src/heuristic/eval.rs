@@ -64,6 +64,7 @@ pub(crate) fn should_swap_void_goal(state: &GameState, player_id: PlayerId) -> b
     match state.ruleset.goal_swap {
         GoalSwapMode::Draw2Pick1 => current_matches + 0.35 < 0.312 * (state.board.len() as f32),
         GoalSwapMode::Draw1PickHand => current_matches + 0.30 < 0.340 * (state.board.len() as f32),
+        GoalSwapMode::KeepGoalHand => current_matches + 0.35 < 0.285 * (state.board.len() as f32),
         GoalSwapMode::BlindTop => current_matches + 0.5 < 0.2353 * (state.board.len() as f32),
     }
 }

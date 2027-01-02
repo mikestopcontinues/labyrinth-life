@@ -1070,3 +1070,24 @@ fn model_if_none_match_304_skips_loading_full_model_bytes() {
     assert_eq!(res_200.body, b"HEAVY-MODEL-BYTES");
     assert_eq!(store.get_bytes_calls.get(), 1);
 }
+
+#[test]
+fn parse_room_ruleset_and_validator_accept_void_keep_goal_hand() {
+    let mut raw = sample_v4_wire_ruleset("open", "hijack3");
+    raw["goalSwap"] = json!("keep-goal-hand");
+    let parsed = parse_room_ruleset(Some(raw)).expect("parse keep-goal-hand ruleset");
+    assert_eq!(parsed.goal_swap, GoalSwapMode::KeepGoalHand);
+
+    let room = RoomMeta::new_with_rules("kgh-room-1", "kgh-seed", 2, 20, parsed).expect("room");
+    assert_eq!(room.ruleset.goal_swap, GoalSwapMode::KeepGoalHand);
+
+    let validator = RoomGameValidator::new(
+        room.seed.as_str(),
+        room.max_players,
+        room.target_points,
+        &room.ruleset,
+        &[],
+    )
+    .expect("validator with keep-goal-hand");
+    assert_eq!(validator.action_seq(), 0);
+}

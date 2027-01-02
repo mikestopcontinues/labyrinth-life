@@ -163,6 +163,15 @@ export const AXIS_CATALOG: AxisCatalog = {
           "sweepCore": false,
           "inSweep": true,
           "aliases": []
+        },
+        {
+          "value": "keep-goal-hand",
+          "label": "Keep Goal in Hand",
+          "hint": "Swap hand",
+          "description": "Take your old Goal into hand and choose a different hand card.",
+          "sweepCore": false,
+          "inSweep": true,
+          "aliases": []
         }
       ]
     },
@@ -712,7 +721,8 @@ export const AXIS_OPTION_VALUES = {
   "goal_swap": [
     "blind-top",
     "draw2-pick1",
-    "draw1-pick-hand"
+    "draw1-pick-hand",
+    "keep-goal-hand"
   ],
   "greed_reinvention": [
     "off",
@@ -791,7 +801,8 @@ export const SWEEP_AXIS_OPTION_VALUES = {
   "goal_swap": [
     "blind-top",
     "draw2-pick1",
-    "draw1-pick-hand"
+    "draw1-pick-hand",
+    "keep-goal-hand"
   ],
   "greed_reinvention": [
     "off",
@@ -873,7 +884,8 @@ export const AXIS_OPTION_ALIASES: Readonly<Record<AxisId, Readonly<Record<string
   "goal-swap": {
     "blind-top": "blind-top",
     "draw1-pick-hand": "draw1-pick-hand",
-    "draw2-pick1": "draw2-pick1"
+    "draw2-pick1": "draw2-pick1",
+    "keep-goal-hand": "keep-goal-hand"
   },
   "greed-reinvention": {
     "false": "off",

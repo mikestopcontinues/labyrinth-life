@@ -13,9 +13,9 @@ use super::{move_scorer_id, place_card_in_board, shares_power_with_goal, update_
 use crate::graph::{StepOutcome, is_valid_tile_pos, step_explorer};
 use crate::types::{
     ActiveMoveContext, AfterMove, CardId, DEAD_END_PENALTY, EdgeIdx, EngineError, ExplorerState,
-    GameAction, GameOverReason, GamePhase, GameState, GoalPickResume, GoalSwapResume, HexCoord,
-    PendingPowerContext, PlayerId, Power, PowerSourceKey, SideHustleMode, TurnOrderChoice,
-    TurnResume, VOID_PENALTY,
+    GameAction, GameOverReason, GamePhase, GameState, GoalPickResume, GoalSwapMode, GoalSwapResume,
+    HexCoord, PendingPowerContext, PlayerId, Power, PowerSourceKey, SideHustleMode,
+    TurnOrderChoice, TurnResume, VOID_PENALTY,
 };
 
 fn place_hand_card(
@@ -222,15 +222,32 @@ pub(super) fn apply_move_phase(
                 finish_hazard_step(state, mv);
                 return Ok(());
             }
-            reshuffle_discard_if_needed(state);
-            if !state.draw_pile.is_empty() || !state.discard_pile.is_empty() {
-                state.phase = GamePhase::ChooseVoidGoal {
-                    player_id: mv.target_player_id,
-                    mv,
-                };
-            } else {
-                state.telemetry.void_goal_keeps += 1;
-                finish_hazard_step(state, mv);
+            match state.ruleset.goal_swap {
+                GoalSwapMode::KeepGoalHand => {
+                    if !state.players[m_idx].hand.is_empty()
+                        && state.players[m_idx].goal_card_id.is_some()
+                    {
+                        state.phase = GamePhase::ChooseVoidGoal {
+                            player_id: mv.target_player_id,
+                            mv,
+                        };
+                    } else {
+                        state.telemetry.void_goal_keeps += 1;
+                        finish_hazard_step(state, mv);
+                    }
+                }
+                GoalSwapMode::BlindTop | GoalSwapMode::Draw2Pick1 | GoalSwapMode::Draw1PickHand => {
+                    reshuffle_discard_if_needed(state);
+                    if !state.draw_pile.is_empty() || !state.discard_pile.is_empty() {
+                        state.phase = GamePhase::ChooseVoidGoal {
+                            player_id: mv.target_player_id,
+                            mv,
+                        };
+                    } else {
+                        state.telemetry.void_goal_keeps += 1;
+                        finish_hazard_step(state, mv);
+                    }
+                }
             }
             Ok(())
         }

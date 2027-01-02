@@ -255,6 +255,7 @@ fn arb_ruleset() -> impl Strategy<Value = RulesetSpec> {
             Just(GoalSwapMode::BlindTop),
             Just(GoalSwapMode::Draw2Pick1),
             Just(GoalSwapMode::Draw1PickHand),
+            Just(GoalSwapMode::KeepGoalHand),
         ],
         arb_defense_slot(),
     );
