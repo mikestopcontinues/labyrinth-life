@@ -1,6 +1,6 @@
 //! Population-marginal (G-computation) posterior distributions across levels of each axis
-//! within a [`MultiModeFactorSpace`] mode slice, backed by [`MultiModeSurrogate`]'s fused
-//! High-target marginal surface (`score_marginal`).
+//! within a [`MultiModeFactorSpace`] mode slice, backed by [`MultiModeSurrogate`]'s mode-local
+//! fused High-target marginal surface (`mode_score_marginals`).
 
 use super::multi_mode_bayes::MultiModeSurrogate;
 use super::multi_mode_extrap::{CompanionImbalanceTracker, estimate_mode_two_way_interaction_var};
@@ -62,8 +62,8 @@ impl MultiModeSurrogate {
     }
 
     /// Computes population-marginal (G-computation) High-fidelity score posteriors for every
-    /// axis of `mode_idx` over the fused High-target marginal surface (`score_marginal`),
-    /// optionally scoped to an active sweep mask.
+    /// axis of `mode_idx` over that mode's local fused High-target marginal surface,
+    /// optionally scoped to an active sweep mask (zero cross-mode shared-axis pooling).
     ///
     /// When `active_mask` is `Some(mask)` and `mask.is_mode_enabled(mode_idx)`:
     /// - For every companion axis `b != ax_idx`, averaged companion cells are restricted to
@@ -176,21 +176,36 @@ impl MultiModeSurrogate {
         tested_levels: Option<&[Vec<bool>]>,
         imbalance: Option<&CompanionImbalanceTracker>,
     ) -> LabResult<Vec<MarginalAxisPosterior>> {
-        let score_fit = self.score_marginal_fit();
-        if space.dim() != score_fit.dim {
-            return Err(LabError::DimensionMismatch {
-                metric: "multi_mode_surrogate".to_owned(),
-                players: 0,
-                model_dim: score_fit.dim,
-                expected_dim: space.dim(),
-            });
-        }
         let adapter = space.mode_adapter(mode_idx).ok_or_else(|| {
             LabError::InvalidFactorSpace(format!("unknown mode index {mode_idx}"))
         })?;
         let sp = adapter.space();
-        let dim = score_fit.dim;
+        let basis = adapter.basis();
         let axis_count = sp.axis_count();
+        let Some(score_fit) = self.mode_score_marginal_fit(mode_idx) else {
+            return Ok((0..axis_count)
+                .filter_map(|ax_idx| {
+                    let ax = sp.axis(ax_idx)?;
+                    let k = ax.levels.len();
+                    Some(MarginalAxisPosterior {
+                        axis_name: ax.name.clone(),
+                        level_values: ax.levels.clone(),
+                        level_means: vec![f64::NAN; k],
+                        cov_matrix: vec![0.0f64; k * k],
+                        coherent_counts: vec![0usize; k],
+                    })
+                })
+                .collect());
+        };
+        if basis.dim() != score_fit.dim {
+            return Err(LabError::DimensionMismatch {
+                metric: "multi_mode_marginal".to_owned(),
+                players: 0,
+                model_dim: score_fit.dim,
+                expected_dim: basis.dim(),
+            });
+        }
+        let dim = score_fit.dim;
 
         let make_sums = || -> Vec<Vec<Vec<f64>>> {
             (0..axis_count)
@@ -228,7 +243,7 @@ impl MultiModeSurrogate {
             let Some(coords) = sp.decode_index(cell.local_cell_idx) else {
                 continue;
             };
-            let row = space.encode_cell(cell)?;
+            let row = basis.encode_coords(&coords)?;
 
             let (untested_cnt, sole_untested_ax) = match tested_levels {
                 Some(tl) => companion_out_of_scope(&coords, tl, &axis_has_tested),
@@ -271,10 +286,12 @@ impl MultiModeSurrogate {
             self.mode_score_delta(mode_idx).0
         };
         let beta = &score_fit.beta;
-        let cov_beta = self.calibrated_score_marginal_cov(space)?;
+        let cov_beta = self
+            .calibrated_mode_score_marginal_cov(space, mode_idx)?
+            .unwrap_or_else(|| score_fit.cov_beta.clone());
         let sig_int = if imbalance.is_some() {
             Some(estimate_mode_two_way_interaction_var(
-                self, space, mode_idx, sp,
+                self, mode_idx, sp, basis, score_fit,
             )?)
         } else {
             None

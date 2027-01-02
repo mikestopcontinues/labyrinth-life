@@ -6,9 +6,9 @@
 //! diagonal extrapolation variance is `sum_{b != a} sigma_int(m, a, b)^2 * ||p_bar_b - p_hat_b||^2`.
 //! It equals `0.0` identically on balanced designs and preserves symmetry and positive semidefiniteness.
 
-use super::factor_space::FactorSpace;
+use super::factor_space::{FactorFeatureBasis, FactorSpace};
 use super::multi_mode_bayes::MultiModeSurrogate;
-use super::multi_mode_space::MultiModeFactorSpace;
+use super::types::RidgeFit;
 use crate::error::LabResult;
 
 /// Empirical per-mode and per-pair two-way interaction variance estimates from marginal-fit residuals.
@@ -39,15 +39,15 @@ impl TwoWayInteractionVar {
 }
 
 /// Estimates empirical two-way interaction variance net of within-group noise via one-way
-/// random-effects ANOVA on marginal-fit residuals `r_i = y_i - x_i^T beta` within `mode_idx`.
+/// random-effects ANOVA on mode-local marginal-fit residuals `r_i = y_i - x_i^T beta`.
 pub(super) fn estimate_mode_two_way_interaction_var(
     surrogate: &MultiModeSurrogate,
-    space: &MultiModeFactorSpace,
     mode_idx: usize,
     sp: &FactorSpace,
+    basis: &FactorFeatureBasis,
+    marginal_fit: &RidgeFit,
 ) -> LabResult<TwoWayInteractionVar> {
     let ax_cnt = sp.axis_count();
-    let marginal_fit = surrogate.score_marginal_fit();
     let cap_sq = (surrogate.score_prior_sd_val() * surrogate.score_prior_sd_val()) / 6.0;
     if ax_cnt < 2 || !cap_sq.is_finite() || cap_sq <= 0.0 {
         return Ok(TwoWayInteractionVar::zero(ax_cnt));
@@ -61,7 +61,7 @@ pub(super) fn estimate_mode_two_way_interaction_var(
         let Some(coords) = sp.decode_index(cell.local_cell_idx) else {
             continue;
         };
-        let row = space.encode_cell(cell)?;
+        let row = basis.encode_coords(&coords)?;
         let mut pred = 0.0f64;
         for (&col, &val) in row.idx.iter().zip(row.val.iter()) {
             let c = usize::from(col);
@@ -139,8 +139,16 @@ pub(super) fn estimate_mode_two_way_interaction_var(
             let ms_int = ssb / df_int;
             let ms_w = ssw / df_w;
             let n0 = (n_tot as f64 - sum_n2 / (n_tot as f64)) / df_b;
+            // Exact inverse-chi2 predictive-mean inflation for estimating an unknown variance
+            // from `df_int` interaction degrees of freedom (capped at 2.0 for tiny df <= 2;
+            // approaches 1.0 as `df_int` grows, and equals 0.0 identically on balanced designs).
+            let df_scale = if df_int > 2.0 {
+                (df_int / (df_int - 2.0)).min(2.0)
+            } else {
+                2.0
+            };
             let est = if n0 > 1e-6 && ms_int.is_finite() && ms_w.is_finite() {
-                ((ms_int - ms_w) / n0).clamp(0.0, cap_sq)
+                (((ms_int - ms_w) / n0).max(0.0) * df_scale).clamp(0.0, cap_sq)
             } else {
                 0.0
             };

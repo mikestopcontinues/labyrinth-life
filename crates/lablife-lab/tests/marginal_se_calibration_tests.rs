@@ -529,7 +529,7 @@ fn unobserved_interaction_column_retains_bayesian_prior_variance_and_small_n_fal
     );
     assert!((surr.score_base_fit().cov_beta[inter_col * d + inter_col] - 400.0 / 6.0).abs() < 1e-6);
 
-    // 2. Tiny sample (`n = 8 < 12`) must fall back identically to `score_base.cov_beta`.
+    // 2. Tiny sample (`n = 8 < 12`) must fall back identically to `mode_score_marginal_fit(0).cov_beta`.
     let small_cells: Vec<MultiModeCellId> =
         space.enumerate_mode_cells(0).into_iter().take(8).collect();
     let small_obs: Vec<MultiModeObservation> = small_cells
@@ -548,10 +548,56 @@ fn unobserved_interaction_column_retains_bayesian_prior_variance_and_small_n_fal
     let small_post = &small_surr
         .predict_marginal_axes_for_mode(&space, 0)
         .unwrap_or_else(|e| unreachable!("{e}"))[0];
-    let expected_small = raw_contrast_se_ij(&space, &small_surr, 0, "t3", "t0", Some(&small_cells));
+    let adapter = space
+        .mode_adapter(0)
+        .unwrap_or_else(|| unreachable!("mode 0"));
+    let basis = adapter.basis();
+    let sp = adapter.space();
+    let mode_fit = small_surr
+        .mode_score_marginal_fit(0)
+        .unwrap_or_else(|| unreachable!("mode 0 marginal fit"));
+    let local_dim = basis.dim();
+    let local_avg = |target_lvl: &str| -> Vec<f64> {
+        let mut acc = vec![0.0f64; local_dim];
+        let mut cnt = 0usize;
+        for &cell in &small_cells {
+            let lvls = space
+                .cell_axis_levels(cell)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            if lvls.get("target").map(String::as_str) == Some(target_lvl) {
+                let coords = sp
+                    .decode_index(cell.local_cell_idx)
+                    .unwrap_or_else(|| unreachable!("coords"));
+                let row = basis
+                    .encode_coords(&coords)
+                    .unwrap_or_else(|e| unreachable!("{e}"));
+                for (&c, &v) in row.idx.iter().zip(row.val.iter()) {
+                    acc[usize::from(c)] += v;
+                }
+                cnt += 1;
+            }
+        }
+        let inv = 1.0 / (cnt.max(1) as f64);
+        for v in &mut acc {
+            *v *= inv;
+        }
+        acc
+    };
+    let diff: Vec<f64> = local_avg("t3")
+        .into_iter()
+        .zip(local_avg("t0"))
+        .map(|(a, b)| a - b)
+        .collect();
+    let mut expected_var = 0.0f64;
+    for r in 0..local_dim {
+        for c in 0..local_dim {
+            expected_var += diff[r] * mode_fit.cov_beta[r * local_dim + c] * diff[c];
+        }
+    }
+    let expected_small = expected_var.max(0.0).sqrt();
     let got_small = contrast_se_ij(small_post, 3, 0);
     assert!(
         (got_small - expected_small).abs() < 1e-11,
-        "small-sample fallback must match score_base.cov_beta (got={got_small}, expected={expected_small})"
+        "small-sample fallback must match mode_score_marginal_fit(0).cov_beta (got={got_small}, expected={expected_small})"
     );
 }

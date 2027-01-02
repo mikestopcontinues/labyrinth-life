@@ -7,12 +7,12 @@
 
 use super::multi_mode_delta::{
     AggregatedCell, CellObsAgg, DeltaPosterior, FusedScoreMarginalInput,
-    build_fused_score_marginal, fit_hierarchical_delta,
+    build_fused_score_marginal, calibrated_mode_marginal_cov, fit_hierarchical_delta,
 };
 use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
 use super::ridge::{
     CholeskyStats, RidgeOptions, fit_weighted_ridge_sparse_with_options, pack_csr_matrix,
-    predict_ridge_sparse, regularized_hc2_cov_sparse,
+    predict_ridge_sparse,
 };
 use super::types::{RidgeFit, SparseRow};
 use crate::error::{LabError, LabResult};
@@ -99,7 +99,7 @@ pub struct MultiModeResidualOptions {
 #[derive(Debug, Clone)]
 pub struct MultiModeSurrogate {
     score_base: RidgeFit,
-    score_marginal: RidgeFit,
+    mode_score_marginals: Vec<Option<RidgeFit>>,
     appeal_base: RidgeFit,
     score_delta: DeltaPosterior,
     appeal_delta: DeltaPosterior,
@@ -340,7 +340,6 @@ pub fn fit_multi_mode_surrogate_with_options(
     let fused = build_fused_score_marginal(
         FusedScoreMarginalInput {
             space,
-            score_base: &score_base,
             score_delta: &score_delta,
             screen_agg: &screen_agg,
             high_agg: &high_agg,
@@ -353,7 +352,7 @@ pub fn fit_multi_mode_surrogate_with_options(
 
     Ok(MultiModeSurrogate {
         score_base,
-        score_marginal: fused.fit,
+        mode_score_marginals: fused.mode_fits,
         appeal_base,
         score_delta,
         appeal_delta,
@@ -510,8 +509,11 @@ impl MultiModeSurrogate {
         self.uses_high_as_base
     }
 
-    pub(super) const fn score_marginal_fit(&self) -> &RidgeFit {
-        &self.score_marginal
+    /// Returns the mode-local fused High-target marginal ridge fit for `mode_idx`, or `None`
+    /// when that mode has zero fused observations.
+    #[must_use]
+    pub fn mode_score_marginal_fit(&self, mode_idx: usize) -> Option<&RidgeFit> {
+        self.mode_score_marginals.get(mode_idx)?.as_ref()
     }
 
     pub(super) const fn marginal_score_obs(&self) -> &HashMap<MultiModeCellId, (f64, f64)> {
@@ -526,42 +528,25 @@ impl MultiModeSurrogate {
         self.score_prior_sd
     }
 
-    /// Computes Bayesian-regularized HC2 sandwich covariance for `score_marginal` so marginal
-    /// contrast SEs reflect empirical High-scale residual dispersion without perturbing `score_base`.
-    pub(super) fn calibrated_score_marginal_cov(
+    /// Computes Bayesian-regularized HC2 sandwich covariance for `mode_idx`'s mode-local fused
+    /// marginal fit so contrast SEs reflect that mode's empirical residual dispersion without
+    /// cross-mode pooling or perturbing `score_base`.
+    pub(super) fn calibrated_mode_score_marginal_cov(
         &self,
         space: &MultiModeFactorSpace,
-    ) -> LabResult<Vec<f64>> {
-        if space.dim() != self.score_marginal.dim {
-            return Err(LabError::DimensionMismatch {
-                metric: "multi_mode_surrogate".to_owned(),
-                players: 0,
-                model_dim: self.score_marginal.dim,
-                expected_dim: space.dim(),
-            });
-        }
-        let mut cells: Vec<MultiModeCellId> = self.fused_score_obs.keys().copied().collect();
-        cells.sort();
-        let mut rows: Vec<SparseRow> = Vec::with_capacity(cells.len());
-        let mut ys = Vec::with_capacity(cells.len());
-        let mut ses = Vec::with_capacity(cells.len());
-        for cell in cells {
-            if let Some(&(y, se)) = self.fused_score_obs.get(&cell) {
-                rows.push(space.encode_cell(cell)?);
-                ys.push(y);
-                ses.push(se);
-            }
-        }
-        let refs: Vec<&SparseRow> = rows.iter().collect();
-        let csr = pack_csr_matrix(&refs, space.dim());
-        Ok(regularized_hc2_cov_sparse(
-            &csr,
-            &ys,
-            &ses,
-            &self.score_marginal,
+        mode_idx: usize,
+    ) -> LabResult<Option<Vec<f64>>> {
+        let Some(mode_fit) = self.mode_score_marginal_fit(mode_idx) else {
+            return Ok(None);
+        };
+        calibrated_mode_marginal_cov(
+            space,
+            mode_idx,
+            mode_fit,
+            &self.fused_score_obs,
             self.score_prior_sd,
-            space.main_end(),
-        ))
+        )
+        .map(Some)
     }
 
     /// Predicts discrepancy-corrected High-fidelity `(score, appeal)` posteriors at `cell`.

@@ -6,9 +6,10 @@ use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
 use super::ridge::{
     CholeskyStats, RidgeOptions, cholesky_invert_with_stats,
     fit_weighted_ridge_sparse_with_options, pack_csr_matrix, quad_form_sparse,
+    regularized_hc2_cov_sparse,
 };
 use super::types::{RidgeFit, SparseRow};
-use crate::error::LabResult;
+use crate::error::{LabError, LabResult};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy)]
@@ -140,10 +141,12 @@ pub(super) fn fit_hierarchical_delta(
     }
 }
 
+const MARGINAL_RESIDUAL_INIT_SD: f64 = 2.0;
+const MARGINAL_RESIDUAL_MIN_SD: f64 = 0.25;
+
 #[derive(Clone, Copy)]
 pub(super) struct FusedScoreMarginalInput<'a> {
     pub(super) space: &'a MultiModeFactorSpace,
-    pub(super) score_base: &'a RidgeFit,
     pub(super) score_delta: &'a DeltaPosterior,
     pub(super) screen_agg: &'a HashMap<MultiModeCellId, CellObsAgg>,
     pub(super) high_agg: &'a HashMap<MultiModeCellId, CellObsAgg>,
@@ -153,25 +156,23 @@ pub(super) struct FusedScoreMarginalInput<'a> {
 }
 
 pub(super) struct FusedScoreMarginal {
-    pub(super) fit: RidgeFit,
+    pub(super) mode_fits: Vec<Option<RidgeFit>>,
     pub(super) obs: HashMap<MultiModeCellId, (f64, f64)>,
 }
 
-/// Builds the fused High-target score marginal surface (`score_marginal`, `fused_score_obs`)
-/// leaving the Stage A `score_base` / `score_delta` acquisition models completely untouched.
+/// Builds per-mode fused High-target score marginal surfaces (`mode_fits`, `obs`), leaving the
+/// Stage A `score_base` / `score_delta` acquisition models completely untouched.
 ///
-/// - High-only (`uses_high_as_base`): reuses `score_base` and `high_agg` directly.
-/// - Screen-only (`high_agg.is_empty()`): reuses `score_base` and `screen_agg` directly.
-/// - Mixed-fidelity: takes `(high_mean, high_se)` for every cell in `high_agg` and shifts
-///   Screen-only cells to High scale via `(screen_mean + delta_m, hypot(screen_se, delta_sd_m,
-///   score_delta_noise_floor))`.
+/// Each mode's marginal fit uses ONLY that mode's own fused observations encoded over its local
+/// `FactorFeatureBasis` (zero cross-mode shared-axis pooling) and decoupled empirical-Bayes LOO
+/// residual variance bounds (`residual_init_sd = 2.0`, `residual_min_sd = 0.25` unless overridden)
+/// while keeping the coefficient L2 prior (`cfg.score_prior_sd`) unchanged.
 pub(super) fn build_fused_score_marginal(
     input: FusedScoreMarginalInput<'_>,
     ridge_stats: &mut CholeskyStats,
 ) -> LabResult<FusedScoreMarginal> {
     let FusedScoreMarginalInput {
         space,
-        score_base,
         score_delta,
         screen_agg,
         high_agg,
@@ -179,63 +180,143 @@ pub(super) fn build_fused_score_marginal(
         cfg,
         res_opts,
     } = input;
-    if uses_high_as_base {
-        let obs = high_agg.iter().map(|(&c, a)| (c, a.score)).collect();
-        return Ok(FusedScoreMarginal {
-            fit: score_base.clone(),
-            obs,
-        });
-    }
-    if high_agg.is_empty() {
-        let obs = screen_agg.iter().map(|(&c, a)| (c, a.score)).collect();
-        return Ok(FusedScoreMarginal {
-            fit: score_base.clone(),
-            obs,
-        });
+
+    let mut fused_obs: HashMap<MultiModeCellId, (f64, f64)> = if uses_high_as_base {
+        high_agg.iter().map(|(&c, a)| (c, a.score)).collect()
+    } else if high_agg.is_empty() {
+        screen_agg.iter().map(|(&c, a)| (c, a.score)).collect()
+    } else {
+        let mut map = HashMap::with_capacity(screen_agg.len() + high_agg.len());
+        for (&cell, agg) in screen_agg {
+            let (delta_m, delta_sd_m) = score_delta.predict_mode(cell.mode_idx);
+            let shifted_se = agg
+                .score
+                .1
+                .hypot(delta_sd_m)
+                .hypot(cfg.score_delta_noise_floor);
+            map.insert(cell, (agg.score.0 + delta_m, shifted_se));
+        }
+        for (&cell, agg) in high_agg {
+            map.insert(cell, agg.score);
+        }
+        map
+    };
+    fused_obs.shrink_to_fit();
+
+    let mode_count = space.mode_count();
+    let mut cells_by_mode: Vec<Vec<MultiModeCellId>> = vec![Vec::new(); mode_count];
+    for &cell in fused_obs.keys() {
+        if let Some(bucket) = cells_by_mode.get_mut(cell.mode_idx) {
+            bucket.push(cell);
+        }
     }
 
-    let mut fused_obs: HashMap<MultiModeCellId, (f64, f64)> =
-        HashMap::with_capacity(screen_agg.len() + high_agg.len());
-    for (&cell, agg) in screen_agg {
-        let (delta_m, delta_sd_m) = score_delta.predict_mode(cell.mode_idx);
-        let shifted_se = agg
-            .score
-            .1
-            .hypot(delta_sd_m)
-            .hypot(cfg.score_delta_noise_floor);
-        fused_obs.insert(cell, (agg.score.0 + delta_m, shifted_se));
-    }
-    for (&cell, agg) in high_agg {
-        fused_obs.insert(cell, agg.score);
+    let ridge_opts = RidgeOptions {
+        coef_prior_sd: cfg.score_prior_sd,
+        residual_init_sd: res_opts
+            .score_residual_init_sd
+            .or(Some(MARGINAL_RESIDUAL_INIT_SD)),
+        residual_min_sd: res_opts
+            .score_residual_min_sd
+            .or(Some(MARGINAL_RESIDUAL_MIN_SD)),
+    };
+
+    let mut mode_fits = Vec::with_capacity(mode_count);
+    for (mode_idx, mut mode_cells) in cells_by_mode.into_iter().enumerate() {
+        if mode_cells.is_empty() {
+            mode_fits.push(None);
+            continue;
+        }
+        let Some(adapter) = space.mode_adapter(mode_idx) else {
+            mode_fits.push(None);
+            continue;
+        };
+        let sp = adapter.space();
+        let basis = adapter.basis();
+        mode_cells.sort();
+        let mut rows: Vec<SparseRow> = Vec::with_capacity(mode_cells.len());
+        let mut ys = Vec::with_capacity(mode_cells.len());
+        let mut ses = Vec::with_capacity(mode_cells.len());
+        for cell in mode_cells {
+            if let Some(coords) = sp.decode_index(cell.local_cell_idx) {
+                let (y, se) = fused_obs[&cell];
+                rows.push(basis.encode_coords(&coords)?);
+                ys.push(y);
+                ses.push(se);
+            }
+        }
+        if rows.is_empty() {
+            mode_fits.push(None);
+            continue;
+        }
+        let refs: Vec<&SparseRow> = rows.iter().collect();
+        let csr = pack_csr_matrix(&refs, basis.dim());
+        let fit = fit_weighted_ridge_sparse_with_options(
+            &csr,
+            &ys,
+            &ses,
+            ridge_opts,
+            basis.main_end(),
+            ridge_stats,
+        );
+        mode_fits.push(Some(fit));
     }
 
-    let mut fused_cells: Vec<MultiModeCellId> = fused_obs.keys().copied().collect();
-    fused_cells.sort();
-    let mut rows: Vec<SparseRow> = Vec::with_capacity(fused_cells.len());
-    let mut ys = Vec::with_capacity(fused_cells.len());
-    let mut ses = Vec::with_capacity(fused_cells.len());
-    for cell in fused_cells {
-        let (y, se) = fused_obs[&cell];
-        rows.push(space.encode_cell(cell)?);
-        ys.push(y);
-        ses.push(se);
+    Ok(FusedScoreMarginal {
+        mode_fits,
+        obs: fused_obs,
+    })
+}
+
+/// Computes Bayesian-regularized HC2 sandwich covariance for `mode_idx`'s mode-local fused
+/// marginal fit so contrast SEs reflect that mode's empirical residual dispersion without
+/// cross-mode pooling or perturbing `score_base`.
+pub(super) fn calibrated_mode_marginal_cov(
+    space: &MultiModeFactorSpace,
+    mode_idx: usize,
+    mode_fit: &RidgeFit,
+    fused_score_obs: &HashMap<MultiModeCellId, (f64, f64)>,
+    score_prior_sd: f64,
+) -> LabResult<Vec<f64>> {
+    let adapter = space
+        .mode_adapter(mode_idx)
+        .ok_or_else(|| LabError::InvalidFactorSpace(format!("unknown mode index {mode_idx}")))?;
+    let sp = adapter.space();
+    let basis = adapter.basis();
+    if basis.dim() != mode_fit.dim {
+        return Err(LabError::DimensionMismatch {
+            metric: "multi_mode_marginal".to_owned(),
+            players: 0,
+            model_dim: mode_fit.dim,
+            expected_dim: basis.dim(),
+        });
+    }
+    let mut cells: Vec<MultiModeCellId> = fused_score_obs
+        .keys()
+        .copied()
+        .filter(|c| c.mode_idx == mode_idx)
+        .collect();
+    cells.sort();
+    let mut rows: Vec<SparseRow> = Vec::with_capacity(cells.len());
+    let mut ys = Vec::with_capacity(cells.len());
+    let mut ses = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if let Some(&(y, se)) = fused_score_obs.get(&cell)
+            && let Some(coords) = sp.decode_index(cell.local_cell_idx)
+        {
+            rows.push(basis.encode_coords(&coords)?);
+            ys.push(y);
+            ses.push(se);
+        }
     }
     let refs: Vec<&SparseRow> = rows.iter().collect();
-    let csr = pack_csr_matrix(&refs, space.dim());
-    let fit = fit_weighted_ridge_sparse_with_options(
+    let csr = pack_csr_matrix(&refs, basis.dim());
+    Ok(regularized_hc2_cov_sparse(
         &csr,
         &ys,
         &ses,
-        RidgeOptions {
-            coef_prior_sd: cfg.score_prior_sd,
-            residual_init_sd: res_opts.score_residual_init_sd,
-            residual_min_sd: res_opts.score_residual_min_sd,
-        },
-        space.main_end(),
-        ridge_stats,
-    );
-    Ok(FusedScoreMarginal {
-        fit,
-        obs: fused_obs,
-    })
+        mode_fit,
+        score_prior_sd,
+        basis.main_end(),
+    ))
 }

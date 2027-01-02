@@ -647,11 +647,18 @@ fn forbidden_pair_fallback_isolates_tested_submatrix_and_avoids_nan() {
     assert_eq!(motion.level_values, vec!["rotate", "wander", "legacy"]);
     assert_eq!(motion.coherent_counts, vec![6, 6, 6]);
     assert!(motion.level_means.iter().all(|m| m.is_finite()));
-    let base_fit = surr.score_base_fit();
+    let adapter = space
+        .mode_adapter(0)
+        .unwrap_or_else(|| unreachable!("mode 0"));
+    let basis = adapter.basis();
+    let sp = adapter.space();
+    let marg_fit = surr
+        .mode_score_marginal_fit(0)
+        .unwrap_or_else(|| unreachable!("marginal fit"));
     let delta_m = surr.mode_score_delta(0).0;
     let mut exact_xbars = Vec::new();
     for (lvl_idx, lvl_name) in ["rotate", "wander"].iter().enumerate() {
-        let mut xbar = vec![0.0f64; base_fit.dim];
+        let mut xbar = vec![0.0f64; marg_fit.dim];
         for cell in space.enumerate_mode_cells(0) {
             let lvls = space
                 .cell_axis_levels(cell)
@@ -659,8 +666,11 @@ fn forbidden_pair_fallback_isolates_tested_submatrix_and_avoids_nan() {
             if lvls.get("selfie").map(String::as_str) == Some("false")
                 && lvls.get("motion").map(String::as_str) == Some(*lvl_name)
             {
-                let row = space
-                    .encode_cell(cell)
+                let coords = sp
+                    .decode_index(cell.local_cell_idx)
+                    .unwrap_or_else(|| unreachable!("coords"));
+                let row = basis
+                    .encode_coords(&coords)
                     .unwrap_or_else(|e| unreachable!("{e}"));
                 for (&c, &v) in row.idx.iter().zip(row.val.iter()) {
                     xbar[usize::from(c)] += v / 6.0;
@@ -670,7 +680,7 @@ fn forbidden_pair_fallback_isolates_tested_submatrix_and_avoids_nan() {
         let exact_mean = delta_m
             + xbar
                 .iter()
-                .zip(&base_fit.beta)
+                .zip(&marg_fit.beta)
                 .map(|(x, b)| x * b)
                 .sum::<f64>();
         assert!((motion.level_means[lvl_idx] - exact_mean).abs() < 1e-11);
@@ -678,16 +688,17 @@ fn forbidden_pair_fallback_isolates_tested_submatrix_and_avoids_nan() {
     }
     let k = motion.level_values.len();
     let expected_cov_beta = surr
-        .calibrated_score_marginal_cov(&space)
-        .unwrap_or_else(|e| unreachable!("{e}"));
+        .calibrated_mode_score_marginal_cov(&space, 0)
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .unwrap_or_else(|| unreachable!("cov"));
     for i in 0..2 {
         for j in 0..2 {
-            let expected_cov: f64 = (0..base_fit.dim)
+            let expected_cov: f64 = (0..marg_fit.dim)
                 .map(|r| {
-                    (0..base_fit.dim)
+                    (0..marg_fit.dim)
                         .map(|c| {
                             exact_xbars[i][r]
-                                * expected_cov_beta[r * base_fit.dim + c]
+                                * expected_cov_beta[r * marg_fit.dim + c]
                                 * exact_xbars[j][c]
                         })
                         .sum::<f64>()
@@ -705,5 +716,217 @@ fn forbidden_pair_fallback_isolates_tested_submatrix_and_avoids_nan() {
     assert!(
         v_tested < v_unfilt * 0.85,
         "tested submatrix must stay isolated (tested={v_tested}, unfilt={v_unfilt})"
+    );
+}
+
+#[test]
+fn cross_mode_shared_axis_does_not_contaminate_mode_local_marginals() {
+    let make_slice = |mode_id: &str, extra_levels: &[&str]| ModeSliceSpec {
+        mode_id: mode_id.to_owned(),
+        space: SoloFactorSpaceSpec {
+            axes: vec![
+                FactorAxisSpec {
+                    name: "deck_size".to_owned(),
+                    levels: vec![
+                        "24".to_owned(),
+                        "26".to_owned(),
+                        "28".to_owned(),
+                        "30".to_owned(),
+                    ],
+                },
+                FactorAxisSpec {
+                    name: "nuisance".to_owned(),
+                    levels: extra_levels.iter().map(|s| (*s).to_owned()).collect(),
+                },
+            ],
+            forbidden_pairs: Vec::new(),
+            interactions: Vec::new(),
+        },
+    };
+    let space = MultiModeFactorSpace::try_new(&MultiModeSpaceSpec {
+        modes: vec![
+            make_slice("mode_a", &["n0", "n1", "n2"]),
+            make_slice(
+                "mode_b",
+                &[
+                    "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11",
+                    "m12", "m13", "m14",
+                ],
+            ),
+        ],
+        shared_axes: vec!["deck_size".to_owned()],
+    })
+    .unwrap_or_else(|e| unreachable!("{e}"));
+
+    let mut obs = Vec::new();
+    // Mode A (12 rows): strong +8 slope on shared `deck_size`.
+    for cell in space.enumerate_mode_cells(0) {
+        let lvls = space
+            .cell_axis_levels(cell)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let eff = match lvls["deck_size"].as_str() {
+            "24" => 0.0,
+            "26" => 2.5,
+            "28" => 5.5,
+            _ => 8.0,
+        };
+        obs.push(mk_obs(cell, EvalFidelity::High, 80.0 + eff, 0.6));
+    }
+    // Mode B (60 rows, 5x larger): strong -8 slope on shared `deck_size`.
+    for cell in space.enumerate_mode_cells(1) {
+        let lvls = space
+            .cell_axis_levels(cell)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let eff = match lvls["deck_size"].as_str() {
+            "24" => 8.0,
+            "26" => 5.5,
+            "28" => 2.5,
+            _ => 0.0,
+        };
+        obs.push(mk_obs(cell, EvalFidelity::High, 80.0 + eff, 0.6));
+    }
+
+    let surr = fit_multi_mode_surrogate(&space, &obs, &MultiModeSurrogateConfig::default())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let ma = &surr
+        .predict_marginal_axes_for_mode_scoped(&space, 0, None)
+        .unwrap_or_else(|e| unreachable!("{e}"))[0];
+    let mb = &surr
+        .predict_marginal_axes_for_mode_scoped(&space, 1, None)
+        .unwrap_or_else(|e| unreachable!("{e}"))[0];
+
+    let slope_a = ma.level_means[3] - ma.level_means[0];
+    let slope_b = mb.level_means[3] - mb.level_means[0];
+    assert!(
+        slope_a > 7.5
+            && ma.level_means[3] > ma.level_means[2]
+            && ma.level_means[2] > ma.level_means[1]
+            && ma.level_means[1] > ma.level_means[0],
+        "mode_a must retain +8 slope without mode_b contamination: means={:?}",
+        ma.level_means
+    );
+    assert!(
+        slope_b < -7.5
+            && mb.level_means[0] > mb.level_means[1]
+            && mb.level_means[1] > mb.level_means[2]
+            && mb.level_means[2] > mb.level_means[3],
+        "mode_b must retain -8 slope without mode_a contamination: means={:?}",
+        mb.level_means
+    );
+
+    // An unobserved mode returns clean NaN-mean untested posteriors without erroring.
+    let empty_surr = fit_multi_mode_surrogate(
+        &space,
+        &obs.into_iter()
+            .filter(|o| o.cell.mode_idx == 0)
+            .collect::<Vec<_>>(),
+        &MultiModeSurrogateConfig::default(),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    let empty_b = empty_surr
+        .predict_marginal_axes_for_mode_scoped(&space, 1, None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(empty_b[0].coherent_counts, vec![0; 4]);
+    assert!(empty_b[0].level_means.iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn decoupled_tau2_pulls_marginal_mean_and_se_toward_deepened_high_cell() {
+    let space = test_space();
+    let cells = space.enumerate_mode_cells(0);
+    // Construct a conflicting-precision dataset: `good` has 5 noisy 96g cells at 75.0 and
+    // 1 deepened cell at 87.0 whose game count progresses 96 -> 768 -> 3072.
+    // With decoupled `tau2` (NOT frozen at 100.0), deepening pulls `good`'s marginal mean
+    // sharply upward toward 87.0 and strictly shrinks its marginal SE.
+    let fit_at_games = |deep_games: u32, target_score: f64, all_same_games: bool| {
+        let (se_96, ase_96) =
+            estimate_solo_obs_se(EvalFidelity::High, 0.45, 96, 0.48, 96, Some((0.5, 96)));
+        let (se_deep, ase_deep) = estimate_solo_obs_se(
+            EvalFidelity::High,
+            0.45,
+            deep_games,
+            0.48,
+            deep_games,
+            Some((0.5, deep_games)),
+        );
+        let obs: Vec<_> = cells
+            .iter()
+            .map(|&cell| {
+                let lvls = space
+                    .cell_axis_levels(cell)
+                    .unwrap_or_else(|e| unreachable!("{e}"));
+                let is_good = lvls["primary"] == "good";
+                let is_target_cell =
+                    is_good && lvls["companion"] == "high" && lvls["nuisance"] == "n2";
+                let (score, score_se, appeal_se) = if is_target_cell {
+                    (target_score, se_deep, ase_deep)
+                } else if all_same_games {
+                    let base = if is_good { 75.5 } else { 74.0 };
+                    let bump = if lvls["nuisance"] == "n2" { 0.4 } else { -0.2 };
+                    (base + bump, se_deep, ase_deep)
+                } else if is_good {
+                    (75.0, se_96, ase_96)
+                } else {
+                    (74.0, se_96, ase_96)
+                };
+                MultiModeObservation {
+                    cell,
+                    fidelity: EvalFidelity::High,
+                    score,
+                    score_se,
+                    appeal: 7.2,
+                    appeal_se,
+                }
+            })
+            .collect();
+        fit_multi_mode_surrogate(&space, &obs, &MultiModeSurrogateConfig::default())
+            .unwrap_or_else(|e| unreachable!("{e}"))
+    };
+
+    // 1. Conflicting +12 pt outlier: decoupled `tau2` (not frozen at 100.0) lets deepening
+    //    `96g -> 768g -> 3072g` pull `good`'s marginal mean sharply toward 87.0.
+    let s96 = fit_at_games(96, 87.0, false);
+    let s768 = fit_at_games(768, 87.0, false);
+    let s3072 = fit_at_games(3072, 87.0, false);
+
+    let tau2_3072 = s3072
+        .mode_score_marginal_fit(0)
+        .unwrap_or_else(|| unreachable!("mode 0 fit"))
+        .tau2;
+    assert!(
+        tau2_3072 < 25.0,
+        "decoupled marginal tau2 must not stay clamped at 100.0 (got {tau2_3072})"
+    );
+    assert!(
+        s3072.score_base_fit().tau2 >= 100.0 - 1e-9,
+        "Stage A score_base tau2 must stay untouched"
+    );
+
+    let mean_of = |s: &MultiModeSurrogate| {
+        s.predict_marginal_axes_for_mode_scoped(&space, 0, None)
+            .unwrap_or_else(|e| unreachable!("{e}"))[0]
+            .level_means[2]
+    };
+    let (mean96, mean768, mean3072) = (mean_of(&s96), mean_of(&s768), mean_of(&s3072));
+    assert!(
+        mean3072 > mean768 && mean768 > mean96 && mean3072 - mean96 > 1.0,
+        "deepening High cell must pull marginal mean meaningfully upward: {mean96:.3} -> {mean768:.3} -> {mean3072:.3}"
+    );
+
+    // 2. Consistent surface deepening (`96g -> 768g -> 3072g`): decoupled `tau2` shrinks
+    //    marginal SE meaningfully as game count rises (unlike `tau2 = 100.0` flattening).
+    let se_of = |s: &MultiModeSurrogate| {
+        let p = &s
+            .predict_marginal_axes_for_mode_scoped(&space, 0, None)
+            .unwrap_or_else(|e| unreachable!("{e}"))[0];
+        p.cov_matrix[2 * 3 + 2].sqrt()
+    };
+    let c96 = fit_at_games(96, 75.9, true);
+    let c768 = fit_at_games(768, 75.9, true);
+    let c3072 = fit_at_games(3072, 75.9, true);
+    let (se96, se768, se3072) = (se_of(&c96), se_of(&c768), se_of(&c3072));
+    assert!(
+        se3072 < se768 && se768 < se96 && se3072 < se96 * 0.45,
+        "deepening consistent High cells must substantially shrink marginal SE: {se96:.3} -> {se768:.3} -> {se3072:.3}"
     );
 }
