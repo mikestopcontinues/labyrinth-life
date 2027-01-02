@@ -160,28 +160,45 @@ fn active_panel_judge_names(models: &PanelModelIds) -> Vec<String> {
     names
 }
 
-fn panel_scores_vec(raw10: RawModelScores10, models: &PanelModelIds) -> Vec<f64> {
+fn panel_scores_vec(
+    raw10: RawModelScores10,
+    models: &PanelModelIds,
+    role_key: &str,
+) -> JuryResult<Vec<f64>> {
     let mut vals = Vec::with_capacity(5);
-    if models.grok.is_some() {
-        vals.push(raw10.grok.unwrap_or(0.0));
+    if let Some(name) = &models.grok {
+        let g = raw10.grok.ok_or_else(|| {
+            JuryError::InvalidInput(format!(
+                "role `{role_key}` missing grok score listed in panelModels (`{name}`)"
+            ))
+        })?;
+        vals.push(g);
     }
     vals.push(raw10.fable);
     vals.push(raw10.astra);
-    if models.carbon.is_some() {
-        vals.push(raw10.carbon.unwrap_or(0.0));
+    if let Some(name) = &models.carbon {
+        let c = raw10.carbon.ok_or_else(|| {
+            JuryError::InvalidInput(format!(
+                "role `{role_key}` missing carbon score listed in panelModels (`{name}`)"
+            ))
+        })?;
+        vals.push(c);
     }
     vals.push(raw10.decision2);
-    vals
+    Ok(vals)
 }
 
 fn compute_descriptive_norm_stats(
     judge_names: &[String],
-    rows: &[RawModelScores10],
+    rows: &[(String, RawModelScores10)],
     models: &PanelModelIds,
-) -> Vec<JudgeNormStat> {
-    let projected: Vec<Vec<f64>> = rows.iter().map(|r| panel_scores_vec(*r, models)).collect();
+) -> JuryResult<Vec<JudgeNormStat>> {
+    let projected: Vec<Vec<f64>> = rows
+        .iter()
+        .map(|(rk, r)| panel_scores_vec(*r, models, rk))
+        .collect::<JuryResult<_>>()?;
     let n = projected.len();
-    judge_names
+    Ok(judge_names
         .iter()
         .enumerate()
         .map(|(j, name)| {
@@ -208,7 +225,7 @@ fn compute_descriptive_norm_stats(
                 n_items: n,
             }
         })
-        .collect()
+        .collect())
 }
 
 fn build_rater_weights(
@@ -253,7 +270,7 @@ fn build_items_for_taxonomy<F>(
     pool_roles: &[RecalibratePoolEntry],
     raw: &Rescore120Checkpoint,
     category_fn: F,
-) -> Vec<JudgeItemScore>
+) -> JuryResult<Vec<JudgeItemScore>>
 where
     F: Fn(&RecalibratePoolEntry) -> Option<String>,
 {
@@ -262,13 +279,17 @@ where
         .filter_map(|entry| {
             let card = raw.cards.get(&entry.role_key)?;
             let raw10 = score_panel_raw10(&card.panel);
-            Some(JudgeItemScore {
-                item_id: entry.role_key.clone(),
-                group_id: entry.card_id.clone(),
-                scores: panel_scores_vec(raw10, &raw.panel_models),
-                category: category_fn(entry),
-                baseline_score: Some(entry.model_composite100),
-            })
+            Some(
+                panel_scores_vec(raw10, &raw.panel_models, &entry.role_key).map(|scores| {
+                    JudgeItemScore {
+                        item_id: entry.role_key.clone(),
+                        group_id: entry.card_id.clone(),
+                        scores,
+                        category: category_fn(entry),
+                        baseline_score: Some(entry.model_composite100),
+                    }
+                }),
+            )
         })
         .collect()
 }
@@ -305,7 +326,7 @@ fn resolve_canonical_coverage(
 
     for t in &targets {
         if let Some(card) = raw.cards.get(&t.role_key) {
-            present_rows.push(score_panel_raw10(&card.panel));
+            present_rows.push((t.role_key.clone(), score_panel_raw10(&card.panel)));
             continue;
         }
         // Fallback for canonical spelling splits (e.g. `base-025` `mysogynist` -> `misogynist`):
@@ -319,7 +340,7 @@ fn resolve_canonical_coverage(
         if canon_matches.len() == 1 {
             let alias_key = &canon_matches[0].role_key;
             if let Some(card) = raw.cards.get(alias_key) {
-                present_rows.push(score_panel_raw10(&card.panel));
+                present_rows.push((alias_key.clone(), score_panel_raw10(&card.panel)));
                 let note = format!("{} -> {alias_key}", t.role_key);
                 tracing::warn!(
                     canonical_key = %t.role_key,
@@ -367,7 +388,7 @@ fn resolve_canonical_coverage(
             judge_names,
             &present_rows,
             &raw.panel_models,
-        )),
+        )?),
     })
 }
 
@@ -426,9 +447,9 @@ pub fn run_recalibrate_panel(input: &RecalibratePanelInput) -> JuryResult<Recali
     let align_mode: RaterAlignMode = input.alignment.into();
     let judge_names = active_panel_judge_names(&raw.panel_models);
 
-    let register_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.register.clone());
-    let ontology_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.ontology.clone());
-    let world_layer_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.world_layer.clone());
+    let register_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.register.clone())?;
+    let ontology_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.ontology.clone())?;
+    let world_layer_items = build_items_for_taxonomy(&pool.roles, &raw, |e| e.world_layer.clone())?;
 
     let primary_cfg = JudgeCalibrationConfig {
         rater_weights: rater_weights.clone(),
@@ -454,13 +475,13 @@ pub fn run_recalibrate_panel(input: &RecalibratePanelInput) -> JuryResult<Recali
     let world_layer_report =
         try_fit_loco_judge_calibration(&judge_names, &world_layer_items, &labels, &diag_cfg)?;
 
-    let all_rows: Vec<RawModelScores10> = raw
+    let all_rows: Vec<(String, RawModelScores10)> = raw
         .cards
-        .values()
-        .map(|c| score_panel_raw10(&c.panel))
+        .iter()
+        .map(|(rk, c)| (rk.clone(), score_panel_raw10(&c.panel)))
         .collect();
     let all_scored_norm_stats =
-        compute_descriptive_norm_stats(&judge_names, &all_rows, &raw.panel_models);
+        compute_descriptive_norm_stats(&judge_names, &all_rows, &raw.panel_models)?;
     let non_pool_extra_count = raw
         .cards
         .keys()

@@ -1,6 +1,6 @@
-//! Committed pure-Rust zero-leakage nested Leave-One-Card-Group-Out (LOCO) v4 benchmark
-//! report generator (`lablife-jury benchmark-report`), recording SHA-256 input provenance,
-//! bootstrap parameters, exact `d2-v1 + fable` vs `baseline-3w` and vs nested 5-model v3
+//! Committed pure-Rust nested Leave-One-Card-Group-Out (LOCO) v4 benchmark report generator
+//! (`lablife-jury benchmark-report`), recording SHA-256 input provenance, bootstrap parameters,
+//! exact `d2-v1 + fable` vs fixed-weight development-pool `baseline-3w` and vs nested 5-model v3
 //! paired contrasts, and honest development-set framing.
 
 mod diagnostics;
@@ -15,7 +15,7 @@ pub use types::{
 };
 
 use self::diagnostics::{build_choice_tag_audit, build_usage_summary};
-use self::fit::{CohortData, fit_nested_model, summarize_oof};
+use self::fit::{CohortData, ModelMeta, fit_nested_model, summarize_oof};
 use self::types::FittedModel;
 use crate::benchmark::BenchmarkCheckpoint;
 use crate::benchmark_eval_math::{
@@ -34,17 +34,19 @@ use lablife_audience::judge_calibration::{
     HumanRaterLabel, JudgeCalibrationConfig, JudgeItemScore, RaterAlignMode,
     try_fit_loco_judge_calibration,
 };
+use lablife_core::fnv1a_64_bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-fn read_with_sha256<T: serde::de::DeserializeOwned>(
+fn read_with_hashes<T: serde::de::DeserializeOwned>(
     path: &Path,
-) -> JuryResult<(T, InputFileProvenance)> {
+) -> JuryResult<(T, InputFileProvenance, String)> {
     let bytes = std::fs::read(path).map_err(|source| JuryError::Io {
         path: path.display().to_string(),
         source,
     })?;
     let sha256 = sha256_hex(&bytes);
+    let fnv1a64 = format!("{:016x}", fnv1a_64_bytes(&bytes));
     let parsed: T = serde_json::from_slice(&bytes)?;
     Ok((
         parsed,
@@ -53,16 +55,38 @@ fn read_with_sha256<T: serde::de::DeserializeOwned>(
             sha256,
             bytes: bytes.len(),
         },
+        fnv1a64,
     ))
 }
 
-/// Runs the committed Rust zero-leakage LOCO v4 benchmark report and writes JSON atomically.
+/// Runs the committed Rust nested LOCO v4 benchmark report (with fixed-weight dev-pool
+/// `baseline-3w` contrast) and writes JSON atomically.
 pub fn run_benchmark_report(input: &BenchmarkReportInput) -> JuryResult<BenchmarkReport> {
-    let (v4_raw, prov_v4): (BenchmarkCheckpoint, _) = read_with_sha256(&input.v4_raw_path)?;
-    let (v3_raw, prov_v3): (Rescore120Checkpoint, _) = read_with_sha256(&input.v3_raw_path)?;
-    let (pool, prov_pool): (RecalibratePoolFile, _) = read_with_sha256(&input.pool_path)?;
-    let (ratings, prov_ratings): (HumanRoleRatingsStore, _) =
-        read_with_sha256(&input.ratings_path)?;
+    let (v4_raw, prov_v4, _): (BenchmarkCheckpoint, _, _) = read_with_hashes(&input.v4_raw_path)?;
+    let (v3_raw, prov_v3, _): (Rescore120Checkpoint, _, _) = read_with_hashes(&input.v3_raw_path)?;
+    let (pool, prov_pool, pool_fnv1a64): (RecalibratePoolFile, _, _) =
+        read_with_hashes(&input.pool_path)?;
+    let (ratings, prov_ratings, _): (HumanRoleRatingsStore, _, _) =
+        read_with_hashes(&input.ratings_path)?;
+    if v3_raw.is_mock {
+        return Err(JuryError::InvalidInput(format!(
+            "refusing to generate benchmark-report from mock v3 checkpoint `{}`",
+            input.v3_raw_path.display()
+        )));
+    }
+    if v4_raw.is_mock {
+        return Err(JuryError::InvalidInput(format!(
+            "refusing to generate benchmark-report from mock v4 checkpoint `{}`",
+            input.v4_raw_path.display()
+        )));
+    }
+    if v4_raw.pool_fnv1a64 != pool_fnv1a64 {
+        return Err(JuryError::InvalidInput(format!(
+            "v4 raw checkpoint poolFnv1a64 `{}` does not match pool `{}` (`{pool_fnv1a64}`)",
+            v4_raw.pool_fnv1a64,
+            input.pool_path.display()
+        )));
+    }
 
     let mut r_by_key: BTreeMap<&str, BTreeMap<&str, f64>> = BTreeMap::new();
     for entry in &ratings.ratings {
@@ -230,11 +254,16 @@ pub fn run_benchmark_report(input: &BenchmarkReportInput) -> JuryResult<Benchmar
         }
     }
     let v3_nested = summarize_oof(
-        "nested-v3-5model (lablife-audience)",
-        v3_judge_names,
-        vec![0.2; 5],
-        v3_rep.full_fit_weights,
-        v3_rep.selected_lambda,
+        ModelMeta {
+            name: "nested-v3-5model (lablife-audience)",
+            features: v3_judge_names,
+            prior_u: vec![0.2; 5],
+            inner_cv_criterion: "inner group-CV (concordance, rho, -RMSE)",
+            lambda_grid: v3_cfg.lambda_grid.clone(),
+            mean_fold_weights: None,
+            full_fit_weights: Some(v3_rep.full_fit_weights),
+            median_fold_lambda: v3_rep.selected_lambda,
+        },
         v3_oof_z,
         v3_oof_y,
         c,
@@ -246,17 +275,17 @@ pub fn run_benchmark_report(input: &BenchmarkReportInput) -> JuryResult<Benchmar
         "decision2-v1".to_owned(),
         fit_nested_model("decision2-v1", &[&d2_v1], &["decision2-v1"], None, None, c),
     );
-    fitted.insert(
-        "baseline-3w".to_owned(),
-        fit_nested_model(
-            "baseline-3w",
-            &[&d2_v1, &fable, &astra],
-            &["decision2-v1", "claude-fable-5-2", "openai/gpt-6.3-astra"],
-            None,
-            Some(&[0.518, 0.357, 0.125]),
-            c,
-        ),
+    let mut baseline_3w = fit_nested_model(
+        "baseline-3w (fixed-weight dev-pool baseline)",
+        &[&d2_v1, &fable, &astra],
+        &["decision2-v1", "claude-fable-5-2", "openai/gpt-6.3-astra"],
+        None,
+        Some(&[0.518, 0.357, 0.125]),
+        c,
     );
+    "none (fixed dev-pool weights 0.518/0.357/0.125; partial in-sample overlap)"
+        .clone_into(&mut baseline_3w.summary.inner_cv_criterion);
+    fitted.insert("baseline-3w".to_owned(), baseline_3w);
     fitted.insert(
         "claude-fable-5-2".to_owned(),
         fit_nested_model(
@@ -414,7 +443,7 @@ pub fn run_benchmark_report(input: &BenchmarkReportInput) -> JuryResult<Benchmar
             "baseline-3w",
         ),
         cmp(
-            "[LEAN-PANEL 2] d2-v1 + fable vs nested-v3-5model",
+            "[LEAN-PANEL 2] d2-v1 + fable vs nested-v3-5model (v3 uses audience conc/rho/-RMSE [0.05..64] CV)",
             "d2-v1 + fable",
             "nested-v3-5model",
         ),
@@ -464,12 +493,12 @@ pub fn run_benchmark_report(input: &BenchmarkReportInput) -> JuryResult<Benchmar
     let report = BenchmarkReport {
         generated_at: Timestamp::now().to_string(),
         evaluation_cohort: "development_set_120_not_final_holdout".to_owned(),
-        development_set_notice: "Both decision2-v1 and decision2-exp rubrics reference stylistic tropes present in this 120-card development pool. Treat comparisons as development-set diagnostics; promote Grok 5 or decision2-v2 only after fresh blind-rated holdout validation.".to_owned(),
+        development_set_notice: "Both decision2-v1 and decision2-exp rubrics reference stylistic tropes present in this 120-card development pool. Fixed-weight baseline-3w (0.518/0.357/0.125) was derived from lambda=0.25 mean fold weights on this same 120-card pool (partial in-sample overlap, not zero-leakage). nested-v3-5model uses lablife-audience inner group-CV (concordance, rho, -RMSE) on [0.05..64] and reports fullFitWeights (not meanFoldWeights), whereas tuned v4 models use calibrated MSE/RMSE on BENCHMARK_LAMBDA_GRID. Promote Grok 5 or decision2-v2 only after fresh blind-rated holdout validation.".to_owned(),
         n_items: n,
         n_groups: folds.len(),
         bootstrap_draws: input.bootstrap_draws,
         bootstrap_seed: input.bootstrap_seed,
-        inner_cv_criterion: "calibrated MSE/RMSE".to_owned(),
+        inner_cv_criterion: "calibrated MSE/RMSE (tuned v4 models); see per-model innerCvCriterion/lambdaGrid".to_owned(),
         lambda_grid: BENCHMARK_LAMBDA_GRID.to_vec(),
         inputs,
         extra_critics: extra_names,

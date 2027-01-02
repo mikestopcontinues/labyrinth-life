@@ -45,7 +45,12 @@ pub struct BenchmarkModelSummary {
     pub name: String,
     pub features: Vec<String>,
     pub prior_u: Vec<f64>,
-    pub mean_fold_weights: Vec<f64>,
+    pub inner_cv_criterion: String,
+    pub lambda_grid: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_fold_weights: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_fit_weights: Option<Vec<f64>>,
     pub median_fold_lambda: f64,
     pub loco_conc_pct: Option<f64>,
     pub loco_n_pairs: usize,
@@ -76,7 +81,7 @@ pub struct InputFileProvenance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChoiceTagAgreementRow {
-    pub agree_pool_pct: f64,
+    pub agree_pool_pct: Option<f64>,
     pub agree_v3_majority_pct: f64,
     pub agree_fable_pct: f64,
     pub mean_confidence: f64,

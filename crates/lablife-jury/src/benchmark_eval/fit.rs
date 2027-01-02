@@ -1,4 +1,4 @@
-//! Nested zero-leakage LOCO fitting helpers for `benchmark-report`.
+//! Nested LOCO fitting helpers for `benchmark-report` (includes fixed-weight dev-pool baselines).
 
 use super::types::{
     BENCHMARK_LAMBDA_GRID, BenchmarkModelSummary, CategoryResidualRow, FittedModel, StratumMetrics,
@@ -132,13 +132,19 @@ fn select_inner_lambda_mse(
     best_lam
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ModelMeta<'a> {
+    pub name: &'a str,
+    pub features: Vec<String>,
+    pub prior_u: Vec<f64>,
+    pub inner_cv_criterion: &'a str,
+    pub lambda_grid: Vec<f64>,
+    pub mean_fold_weights: Option<Vec<f64>>,
+    pub full_fit_weights: Option<Vec<f64>>,
+    pub median_fold_lambda: f64,
+}
+
 pub(super) fn summarize_oof(
-    name: &str,
-    features: Vec<String>,
-    prior_u: Vec<f64>,
-    mean_fold_weights: Vec<f64>,
-    median_fold_lambda: f64,
+    meta: ModelMeta<'_>,
     oof_z: Vec<f64>,
     oof_y: Vec<f64>,
     c: CohortData<'_>,
@@ -202,11 +208,18 @@ pub(super) fn summarize_oof(
 
     FittedModel {
         summary: BenchmarkModelSummary {
-            name: name.to_owned(),
-            features,
-            prior_u: prior_u.into_iter().map(round4).collect(),
-            mean_fold_weights: mean_fold_weights.into_iter().map(round4).collect(),
-            median_fold_lambda,
+            name: meta.name.to_owned(),
+            features: meta.features,
+            prior_u: meta.prior_u.into_iter().map(round4).collect(),
+            inner_cv_criterion: meta.inner_cv_criterion.to_owned(),
+            lambda_grid: meta.lambda_grid,
+            mean_fold_weights: meta
+                .mean_fold_weights
+                .map(|ws| ws.into_iter().map(round4).collect()),
+            full_fit_weights: meta
+                .full_fit_weights
+                .map(|ws| ws.into_iter().map(round4).collect()),
+            median_fold_lambda: meta.median_fold_lambda,
             loco_conc_pct: conc.map(round4),
             loco_n_pairs: n_pairs,
             loco_spearman: round4(spearman_rho(c.raw_y, &oof_z).unwrap_or(0.0)),
@@ -291,12 +304,25 @@ pub(super) fn fit_nested_model(
     chosen_lams.sort_by(f64::total_cmp);
     let med_lam = chosen_lams[chosen_lams.len() / 2];
 
+    let is_tuned = fixed_weights.is_none() && k > 1;
+    let (inner_cv_criterion, lambda_grid) = if is_tuned {
+        ("calibrated MSE/RMSE", BENCHMARK_LAMBDA_GRID.to_vec())
+    } else if fixed_weights.is_some() {
+        ("none (fixed weights)", Vec::new())
+    } else {
+        ("none (single feature)", Vec::new())
+    };
     summarize_oof(
-        name,
-        feature_names.iter().map(|s| (*s).to_owned()).collect(),
-        prior,
-        mean_w,
-        med_lam,
+        ModelMeta {
+            name,
+            features: feature_names.iter().map(|s| (*s).to_owned()).collect(),
+            prior_u: prior,
+            inner_cv_criterion,
+            lambda_grid,
+            mean_fold_weights: Some(mean_w),
+            full_fit_weights: None,
+            median_fold_lambda: med_lam,
+        },
         oof_z,
         oof_y,
         c,

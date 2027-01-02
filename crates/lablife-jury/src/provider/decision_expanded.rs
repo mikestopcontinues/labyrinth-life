@@ -339,6 +339,7 @@ fn parse_choice_answer(ans: &Value, key: &str) -> JuryResult<Decision2ChoiceAnsw
         detail: format!("unknown choice question key `{key}`"),
     })?;
     let mut probs = BTreeMap::new();
+    let mut prob_sum = 0.0;
     if let Some(obj) = ans.get("probabilities").and_then(Value::as_object) {
         for (k, v) in obj {
             if !allowed.contains(&k.as_str()) {
@@ -356,25 +357,46 @@ fn parse_choice_answer(ans: &Value, key: &str) -> JuryResult<Decision2ChoiceAnsw
                     detail: format!("choice `{key}` contained out-of-range prob `{k}`={p}"),
                 });
             }
+            prob_sum += p;
             probs.insert(k.clone(), p);
         }
     }
-    let top_choice = ans
+    if !probs.is_empty() && !(0.98..=1.02).contains(&prob_sum) {
+        return Err(JuryError::ProviderFailed {
+            provider: "gemini-decision-2".to_owned(),
+            detail: format!("choice `{key}` probability mass {prob_sum:.4} outside [0.98, 1.02]"),
+        });
+    }
+    let argmax = probs
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(k, p)| (k.clone(), *p));
+    let explicit_top = ans
         .get("choice")
         .or_else(|| ans.get("answer"))
         .or_else(|| ans.get("value"))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            probs
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(k, _)| k.clone())
-        })
-        .ok_or_else(|| JuryError::ProviderFailed {
+        .and_then(Value::as_str);
+    let top_choice = if let Some(top) = explicit_top {
+        if let Some((ref best_label, best_prob)) = argmax
+            && top != best_label
+            && probs.get(top).copied().unwrap_or(0.0) + 1e-9 < best_prob
+        {
+            return Err(JuryError::ProviderFailed {
+                provider: "gemini-decision-2".to_owned(),
+                detail: format!(
+                    "choice `{key}` topChoice `{top}` does not match argmax `{best_label}` ({best_prob:.4})"
+                ),
+            });
+        }
+        top.to_owned()
+    } else if let Some((best_label, _)) = argmax {
+        best_label
+    } else {
+        return Err(JuryError::ProviderFailed {
             provider: "gemini-decision-2".to_owned(),
             detail: format!("choice answer `{key}` missing top choice and probabilities"),
-        })?;
+        });
+    };
     if !allowed.contains(&top_choice.as_str()) {
         return Err(JuryError::ProviderFailed {
             provider: "gemini-decision-2".to_owned(),
@@ -517,6 +539,49 @@ mod tests {
             "human_vocational_aspirational"
         );
         assert!(parsed.usage.is_some());
+    }
+
+    #[test]
+    fn parse_expanded_response_rejects_bad_choice_mass_and_argmax_mismatch() {
+        let score_obj = json!({
+            "probabilities": { "0": 0.0, "1": 0.1, "2": 0.2, "3": 0.5, "4": 0.2 }
+        });
+        let base_env = |ont: Value| {
+            json!({
+                "answers": {
+                    "table_read_laugh": score_obj,
+                    "character_embodiment_joy": score_obj,
+                    "authentic_wit_vs_tryhard": score_obj,
+                    "playful_delight_and_charm": score_obj,
+                    "thematic_flavor_fit": score_obj,
+                    "inhabitable_human_agency": score_obj,
+                    "ontology": ont,
+                    "world_layer": { "choice": "universal_human_mosaic" },
+                    "register": { "choice": "deadpan_meta_restraint" },
+                    "human_domain": { "choice": "skilled_trades_labor" },
+                    "comedic_device": { "choice": "deflating_qualifier" }
+                }
+            })
+        };
+        let bad_mass = base_env(json!({
+            "probabilities": { "human_vocational_aspirational": 0.5, "human_relational_persona": 0.2 }
+        }));
+        assert!(
+            parse_decision2_expanded_response(&bad_mass, true)
+                .unwrap_err()
+                .to_string()
+                .contains("probability mass")
+        );
+        let bad_argmax = base_env(json!({
+            "choice": "human_relational_persona",
+            "probabilities": { "human_vocational_aspirational": 0.8, "human_relational_persona": 0.2 }
+        }));
+        assert!(
+            parse_decision2_expanded_response(&bad_argmax, true)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match argmax")
+        );
     }
 
     #[test]

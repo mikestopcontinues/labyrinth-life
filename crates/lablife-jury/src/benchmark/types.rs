@@ -65,6 +65,8 @@ pub struct BenchmarkCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub critic_prompt_fnv1a64: Option<String>,
     pub raw10_formula: String,
+    #[serde(default)]
+    pub is_mock: bool,
     pub total_pool_cards: usize,
     #[serde(default)]
     pub failed_tasks: BTreeMap<String, String>,

@@ -1500,6 +1500,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ),
     ]);
     let anth = AnthropicJudgeProvider::new("test-key")
+        .unwrap()
         .with_endpoint(format!("{}/v1/messages", srv_anth.base_url))
         .with_retry_base_delay_ms(5);
     let anth_res = anth.judge_json(&req).await.unwrap();
@@ -1522,6 +1523,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ),
     ]);
     let gem = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_gem.base_url))
         .with_retry_base_delay_ms(5);
     let gem_res = gem.judge_json(&req).await.unwrap();
@@ -1536,6 +1538,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         r#"{"error":"invalid_request"}"#,
     )]);
     let anth_400 = AnthropicJudgeProvider::new("test-key")
+        .unwrap()
         .with_endpoint(format!("{}/v1/messages", srv_anth_400.base_url))
         .with_retry_base_delay_ms(5);
     let err_a400 = anth_400.judge_json(&req).await.unwrap_err();
@@ -1551,6 +1554,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         r#"{"error":"invalid_argument"}"#,
     )]);
     let gem_400 = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_gem_400.base_url))
         .with_retry_base_delay_ms(5);
     let err_g400 = gem_400.judge_json(&req).await.unwrap_err();
@@ -1567,6 +1571,7 @@ async fn anthropic_and_gemini_providers_retry_transient_429_and_503_and_never_re
         ("503 Service Unavailable", "", r#"{"error":"try3"}"#),
     ]);
     let gem_exhaust = GeminiJudgeProvider::new("test-key")
+        .unwrap()
         .with_base_url(format!("{}/v1beta/models", srv_exhaust.base_url))
         .with_retry_base_delay_ms(5);
     let err_ex = gem_exhaust.judge_json(&req).await.unwrap_err();

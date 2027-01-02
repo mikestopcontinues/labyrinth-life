@@ -197,7 +197,7 @@ pub(super) fn build_published_audit_document(
             ]
         })
         .collect();
-    let pooled_stats = compute_pooled_stats(&all_vecs);
+    let pooled_stats = compute_pooled_stats(&all_vecs)?;
 
     let mut resolved = Vec::with_capacity(targets.len());
     let mut canon_vecs = Vec::with_capacity(targets.len());
@@ -213,7 +213,7 @@ pub(super) fn build_published_audit_document(
         ]);
         resolved.push((t, card, r));
     }
-    let model_raw10_stats = compute_pooled_stats(&canon_vecs);
+    let model_raw10_stats = compute_pooled_stats(&canon_vecs)?;
     let peer_stem_index =
         PeerStemIndex::from_flat_names(resolved.iter().map(|(_, c, _)| c.flat_name.as_str()));
     let existing_meta = extract_existing_audit_meta(existing_audit);
@@ -272,7 +272,8 @@ pub(super) fn build_published_audit_document(
             norm100: RawModelScores10 {
                 grok: raw10
                     .grok
-                    .map(|g| z_to_norm100(g, pooled_stats.grok.mean10, pooled_stats.grok.sd10)),
+                    .zip(pooled_stats.grok)
+                    .map(|(g, st)| z_to_norm100(g, st.mean10, st.sd10)),
                 fable: z_to_norm100(
                     raw10.fable,
                     pooled_stats.fable.mean10,
@@ -285,7 +286,8 @@ pub(super) fn build_published_audit_document(
                 ),
                 carbon: raw10
                     .carbon
-                    .map(|c| z_to_norm100(c, pooled_stats.carbon.mean10, pooled_stats.carbon.sd10)),
+                    .zip(pooled_stats.carbon)
+                    .map(|(c, st)| z_to_norm100(c, st.mean10, st.sd10)),
                 decision2: z_to_norm100(
                     raw10.decision2,
                     pooled_stats.decision2.mean10,

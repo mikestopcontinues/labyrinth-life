@@ -395,7 +395,9 @@ fn benchmark_report_runs_end_to_end_with_sha256_and_lean_contrasts() {
     let v3_path = dir.path().join("v3.json");
     let v4_path = dir.path().join("v4.json");
     let out_path = dir.path().join("report.json");
-    std::fs::write(&pool_path, serde_json::to_string(&pool_val).unwrap()).unwrap();
+    let pool_bytes = serde_json::to_vec(&pool_val).unwrap();
+    let pool_hash = format!("{:016x}", lablife_core::fnv1a_64_bytes(&pool_bytes));
+    std::fs::write(&pool_path, &pool_bytes).unwrap();
     std::fs::write(
         &ratings_path,
         serde_json::to_string(&json!({ "version": 1, "updatedAt": "", "ratings": ratings }))
@@ -406,7 +408,7 @@ fn benchmark_report_runs_end_to_end_with_sha256_and_lean_contrasts() {
         &v3_path,
         serde_json::to_string(&json!({
             "schemaVersion": 2, "studyId": "s", "generatedAt": "", "updatedAt": "",
-            "sources": [], "promptFnv1a64": "0", "raw10Formula": "f", "isMock": true,
+            "sources": [], "promptFnv1a64": "0", "raw10Formula": "f", "isMock": false,
             "panelModels": PanelModelIds::legacy_five(), "totalTargetCards": 8,
             "completedCount": 8, "failedCards": {}, "cards": v3_cards
         }))
@@ -417,7 +419,7 @@ fn benchmark_report_runs_end_to_end_with_sha256_and_lean_contrasts() {
         &v4_path,
         serde_json::to_string(&json!({
             "schemaVersion": 1, "generatedAt": "", "updatedAt": "",
-            "poolPath": "", "poolFnv1a64": "0", "raw10Formula": "f",
+            "poolPath": "", "poolFnv1a64": pool_hash, "raw10Formula": "f", "isMock": false,
             "totalPoolCards": 8, "failedTasks": {}, "cards": v4_cards
         }))
         .unwrap(),
@@ -425,11 +427,11 @@ fn benchmark_report_runs_end_to_end_with_sha256_and_lean_contrasts() {
     .unwrap();
 
     let rep = run_benchmark_report(&BenchmarkReportInput {
-        v4_raw_path: v4_path,
-        v3_raw_path: v3_path,
-        pool_path,
-        ratings_path,
-        out_path,
+        v4_raw_path: v4_path.clone(),
+        v3_raw_path: v3_path.clone(),
+        pool_path: pool_path.clone(),
+        ratings_path: ratings_path.clone(),
+        out_path: out_path.clone(),
         bootstrap_draws: 50,
         bootstrap_seed: 123,
     })
@@ -454,5 +456,75 @@ fn benchmark_report_runs_end_to_end_with_sha256_and_lean_contrasts() {
             .iter()
             .any(|c| c.label.contains("[LEAN-PANEL 2]"))
     );
+    assert_eq!(
+        rep.models["nested-v3-5model"].mean_fold_weights, None,
+        "v3 fullFitWeights must never be mislabeled as meanFoldWeights"
+    );
+    assert!(rep.models["nested-v3-5model"].full_fit_weights.is_some());
+    assert_eq!(
+        rep.models["nested-v3-5model"].inner_cv_criterion,
+        "inner group-CV (concordance, rho, -RMSE)"
+    );
+    assert_eq!(
+        rep.models["nested-v3-5model"].lambda_grid,
+        vec![0.05, 0.25, 1.0, 4.0, 16.0, 64.0]
+    );
+    assert!(
+        rep.models["baseline-3w"]
+            .name
+            .contains("fixed-weight dev-pool baseline")
+    );
     assert_eq!(rep.usage_summary["grok-5-beta"].total_input_tokens, 4000);
+
+    // Negative controls: mock v3, mock v4, and mismatched poolFnv1a64 MUST fail loud.
+    let v3_mock_path = dir.path().join("v3_mock.json");
+    let v3_mock = std::fs::read_to_string(&v3_path)
+        .unwrap()
+        .replace("\"isMock\":false", "\"isMock\":true");
+    std::fs::write(&v3_mock_path, v3_mock).unwrap();
+    let e_v3 = run_benchmark_report(&BenchmarkReportInput {
+        v4_raw_path: v4_path.clone(),
+        v3_raw_path: v3_mock_path,
+        pool_path: pool_path.clone(),
+        ratings_path: ratings_path.clone(),
+        out_path: out_path.clone(),
+        bootstrap_draws: 10,
+        bootstrap_seed: 1,
+    })
+    .unwrap_err();
+    assert!(e_v3.to_string().contains("mock v3"));
+
+    let v4_mock_path = dir.path().join("v4_mock.json");
+    let v4_mock = std::fs::read_to_string(&v4_path)
+        .unwrap()
+        .replace("\"isMock\":false", "\"isMock\":true");
+    std::fs::write(&v4_mock_path, v4_mock).unwrap();
+    let e_v4 = run_benchmark_report(&BenchmarkReportInput {
+        v4_raw_path: v4_mock_path,
+        v3_raw_path: v3_path.clone(),
+        pool_path: pool_path.clone(),
+        ratings_path: ratings_path.clone(),
+        out_path: out_path.clone(),
+        bootstrap_draws: 10,
+        bootstrap_seed: 1,
+    })
+    .unwrap_err();
+    assert!(e_v4.to_string().contains("mock v4"));
+
+    let v4_bad_hash_path = dir.path().join("v4_bad_hash.json");
+    let v4_bad_hash = std::fs::read_to_string(&v4_path)
+        .unwrap()
+        .replace(&pool_hash, "0000000000000000");
+    std::fs::write(&v4_bad_hash_path, v4_bad_hash).unwrap();
+    let e_hash = run_benchmark_report(&BenchmarkReportInput {
+        v4_raw_path: v4_bad_hash_path,
+        v3_raw_path: v3_path,
+        pool_path,
+        ratings_path,
+        out_path,
+        bootstrap_draws: 10,
+        bootstrap_seed: 1,
+    })
+    .unwrap_err();
+    assert!(e_hash.to_string().contains("poolFnv1a64"));
 }

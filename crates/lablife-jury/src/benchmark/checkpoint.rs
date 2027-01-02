@@ -93,6 +93,7 @@ pub(super) fn load_or_init_checkpoint(
             decision2_exp_prompt_fnv1a64: d2_hash.map(ToOwned::to_owned),
             critic_prompt_fnv1a64: critic_hash.map(ToOwned::to_owned),
             raw10_formula: BENCHMARK_RAW10_FORMULA.to_owned(),
+            is_mock: false,
             total_pool_cards: pool_len,
             failed_tasks: BTreeMap::new(),
             cards: BTreeMap::new(),
@@ -117,22 +118,32 @@ pub(super) fn load_or_init_checkpoint(
         )));
     }
     if let Some(h) = d2_hash {
-        if let Some(prev) = &cp.decision2_exp_prompt_fnv1a64
-            && prev != h
-        {
-            return Err(JuryError::InvalidInput(format!(
-                "decision2-exp prompt hash mismatch ({prev} != {h}); use a fresh --out path"
-            )));
+        let has_d2 = cp.cards.values().any(|c| c.decision2_expanded.is_some());
+        if let Some(prev) = &cp.decision2_exp_prompt_fnv1a64 {
+            if prev != h {
+                return Err(JuryError::InvalidInput(format!(
+                    "decision2-exp prompt hash mismatch ({prev} != {h}); use a fresh --out path"
+                )));
+            }
+        } else if has_d2 {
+            return Err(JuryError::InvalidInput(
+                "checkpoint contains decision2Expanded entries without stored decision2ExpPromptFnv1a64; use a fresh --out path".to_owned(),
+            ));
         }
         cp.decision2_exp_prompt_fnv1a64 = Some(h.to_owned());
     }
     if let Some(h) = critic_hash {
-        if let Some(prev) = &cp.critic_prompt_fnv1a64
-            && prev != h
-        {
-            return Err(JuryError::InvalidInput(format!(
-                "critic prompt hash mismatch ({prev} != {h}); use a fresh --out path"
-            )));
+        let has_critics = cp.cards.values().any(|c| !c.extra_critics.is_empty());
+        if let Some(prev) = &cp.critic_prompt_fnv1a64 {
+            if prev != h {
+                return Err(JuryError::InvalidInput(format!(
+                    "critic prompt hash mismatch ({prev} != {h}); use a fresh --out path"
+                )));
+            }
+        } else if has_critics {
+            return Err(JuryError::InvalidInput(
+                "checkpoint contains extraCritics entries without stored criticPromptFnv1a64; use a fresh --out path".to_owned(),
+            ));
         }
         cp.critic_prompt_fnv1a64 = Some(h.to_owned());
     }

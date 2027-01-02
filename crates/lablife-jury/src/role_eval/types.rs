@@ -23,10 +23,12 @@ pub struct ModelStatPair {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PooledModelStats {
-    pub grok: ModelStatPair,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok: Option<ModelStatPair>,
     pub fable: ModelStatPair,
     pub astra: ModelStatPair,
-    pub carbon: ModelStatPair,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carbon: Option<ModelStatPair>,
     pub decision2: ModelStatPair,
 }
 
@@ -34,10 +36,10 @@ pub struct PooledModelStats {
 /// `openai/gpt-6.3-astra`, `gemini-4-helium`, `gemini-decision-2`), eliminating the legacy
 /// Prompt-v1 canonical-vs-AI stratum split.
 pub const UNIFIED_191_PROMPT_V2_STATS: PooledModelStats = PooledModelStats {
-    grok: ModelStatPair {
+    grok: Some(ModelStatPair {
         mean10: 6.0564,
         sd10: 1.9483,
-    },
+    }),
     fable: ModelStatPair {
         mean10: 6.1189,
         sd10: 1.5949,
@@ -46,10 +48,10 @@ pub const UNIFIED_191_PROMPT_V2_STATS: PooledModelStats = PooledModelStats {
         mean10: 6.0716,
         sd10: 1.9874,
     },
-    carbon: ModelStatPair {
+    carbon: Some(ModelStatPair {
         mean10: 5.7147,
         sd10: 1.9489,
-    },
+    }),
     decision2: ModelStatPair {
         mean10: 5.8906,
         sd10: 1.5000,

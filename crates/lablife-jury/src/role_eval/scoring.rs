@@ -51,7 +51,10 @@ pub fn compute_unified_set_fit_score_100(input: &SetFitScoreInput<'_>) -> f64 {
     let stats = input.pooled_stats.unwrap_or(UNIFIED_191_PROMPT_V2_STATS);
     let (w_grok, w_fable, w_astra, w_carbon, w_d2) = PROMPT_V2_SCORING_WEIGHTS;
 
-    let z_pointwise = safe_weighted_z(w_grok, input.raw10.grok, stats.grok.mean10, stats.grok.sd10)
+    let opt_z = |w: f64, raw: Option<f64>, stat: Option<crate::role_eval::ModelStatPair>| -> f64 {
+        stat.map_or(0.0, |st| safe_weighted_z(w, raw, st.mean10, st.sd10))
+    };
+    let z_pointwise = opt_z(w_grok, input.raw10.grok, stats.grok)
         + safe_weighted_z(
             w_fable,
             Some(input.raw10.fable),
@@ -64,12 +67,7 @@ pub fn compute_unified_set_fit_score_100(input: &SetFitScoreInput<'_>) -> f64 {
             stats.astra.mean10,
             stats.astra.sd10,
         )
-        + safe_weighted_z(
-            w_carbon,
-            input.raw10.carbon,
-            stats.carbon.mean10,
-            stats.carbon.sd10,
-        )
+        + opt_z(w_carbon, input.raw10.carbon, stats.carbon)
         + safe_weighted_z(
             w_d2,
             Some(input.raw10.decision2),
@@ -210,10 +208,10 @@ mod tests {
     #[test]
     fn zero_sd_and_zero_weight_never_produce_nan() {
         let zero_stats = PooledModelStats {
-            grok: ModelStatPair {
+            grok: Some(ModelStatPair {
                 mean10: 7.0,
                 sd10: 0.0,
-            },
+            }),
             fable: ModelStatPair {
                 mean10: 7.0,
                 sd10: 0.0,
@@ -222,10 +220,10 @@ mod tests {
                 mean10: 7.0,
                 sd10: 0.0,
             },
-            carbon: ModelStatPair {
+            carbon: Some(ModelStatPair {
                 mean10: 7.0,
                 sd10: 0.0,
-            },
+            }),
             decision2: ModelStatPair {
                 mean10: 7.0,
                 sd10: 0.0,

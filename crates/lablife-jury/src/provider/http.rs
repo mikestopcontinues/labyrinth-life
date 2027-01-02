@@ -35,11 +35,14 @@ const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_HTTP_RETRY_BASE_DELAY_MS: u64 = 250;
 const MAX_RETRY_AFTER_SECS: u64 = 10;
 
-fn build_http_client() -> reqwest::Client {
+fn build_http_client(provider: &str) -> JuryResult<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|err| JuryError::ProviderFailed {
+            provider: provider.to_owned(),
+            detail: format!("failed to build HTTP client: {err}"),
+        })
 }
 
 fn is_retryable_http_status(status: u16) -> bool {
@@ -221,14 +224,14 @@ pub struct AnthropicJudgeProvider {
 }
 
 impl AnthropicJudgeProvider {
-    pub fn new(api_key: impl Into<String>) -> Self {
+    pub fn new(api_key: impl Into<String>) -> JuryResult<Self> {
         ensure_pq_tls_provider();
-        Self {
-            client: build_http_client(),
+        Ok(Self {
+            client: build_http_client("anthropic")?,
             api_key: api_key.into(),
             endpoint: "https://api.anthropic.com/v1/messages".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
-        }
+        })
     }
 
     #[must_use]
@@ -244,10 +247,7 @@ impl AnthropicJudgeProvider {
     }
 
     pub fn from_env() -> JuryResult<Self> {
-        Ok(Self::new(require_env_key(
-            "ANTHROPIC_API_KEY",
-            "anthropic",
-        )?))
+        Self::new(require_env_key("ANTHROPIC_API_KEY", "anthropic")?)
     }
 
     /// Calls Anthropic Messages API and returns both parsed JSON and optional `usage` metadata.
@@ -307,14 +307,14 @@ pub struct GeminiJudgeProvider {
 }
 
 impl GeminiJudgeProvider {
-    pub fn new(api_key: impl Into<String>) -> Self {
+    pub fn new(api_key: impl Into<String>) -> JuryResult<Self> {
         ensure_pq_tls_provider();
-        Self {
-            client: build_http_client(),
+        Ok(Self {
+            client: build_http_client("gemini")?,
             api_key: api_key.into(),
             base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
-        }
+        })
     }
 
     #[must_use]
@@ -333,7 +333,7 @@ impl GeminiJudgeProvider {
     }
 
     pub fn from_env() -> JuryResult<Self> {
-        Ok(Self::new(require_env_key("GEMINI_API_KEY", "gemini")?))
+        Self::new(require_env_key("GEMINI_API_KEY", "gemini")?)
     }
 
     /// Calls `generateContent` and returns both the parsed JSON object and optional `usageMetadata`.
@@ -386,7 +386,7 @@ impl JudgeProvider for GeminiJudgeProvider {
 }
 
 /// `OpenRouter` / OpenAI-compatible Chat Completions HTTP provider (`reqwest`, strict
-/// `json_schema` output). Also serves direct xAI Grok 5 beta (`https://api.grok.com/v1/chat/completions`)
+/// `json_schema` output). Also serves direct xAI Grok 5 beta (`https://api.x.ai/v1/chat/completions`)
 /// via [`OpenRouterJudgeProvider::from_xai_env`].
 pub struct OpenRouterJudgeProvider {
     client: reqwest::Client,
@@ -397,15 +397,15 @@ pub struct OpenRouterJudgeProvider {
 }
 
 impl OpenRouterJudgeProvider {
-    pub fn new(api_key: impl Into<String>) -> Self {
+    pub fn new(api_key: impl Into<String>) -> JuryResult<Self> {
         ensure_pq_tls_provider();
-        Self {
-            client: build_http_client(),
+        Ok(Self {
+            client: build_http_client("openrouter")?,
             api_key: api_key.into(),
             endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
             label: "openrouter",
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
-        }
+        })
     }
 
     #[must_use]
@@ -427,17 +427,25 @@ impl OpenRouterJudgeProvider {
     }
 
     pub fn from_env() -> JuryResult<Self> {
-        Ok(Self::new(require_env_key(
-            "OPENROUTER_API_KEY",
-            "openrouter",
-        )?))
+        Self::new(require_env_key("OPENROUTER_API_KEY", "openrouter")?)
     }
 
-    /// Constructs a direct xAI OpenAI-compatible provider (`XAI_API_KEY`, `api.grok.com/v1`).
-    pub fn from_xai_env() -> JuryResult<Self> {
-        Ok(Self::new(require_env_key("XAI_API_KEY", "xai")?)
+    /// Constructs a direct xAI OpenAI-compatible provider from an explicit API key
+    /// (`https://api.x.ai/v1/chat/completions`).
+    pub fn from_xai_key(api_key: impl Into<String>) -> JuryResult<Self> {
+        Ok(Self::new(api_key)?
             .with_endpoint(super::DEFAULT_XAI_ENDPOINT)
             .with_label("xai"))
+    }
+
+    /// Constructs a direct xAI OpenAI-compatible provider (`XAI_API_KEY`, `api.x.ai/v1`).
+    pub fn from_xai_env() -> JuryResult<Self> {
+        Self::from_xai_key(require_env_key("XAI_API_KEY", "xai")?)
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
 
     /// Calls Chat Completions and returns both parsed JSON and optional token `usage` metadata.
@@ -492,14 +500,14 @@ pub struct GeminiDecisionProvider {
 }
 
 impl GeminiDecisionProvider {
-    pub fn new(api_key: impl Into<String>) -> Self {
+    pub fn new(api_key: impl Into<String>) -> JuryResult<Self> {
         ensure_pq_tls_provider();
-        Self {
-            client: build_http_client(),
+        Ok(Self {
+            client: build_http_client("gemini-decision-2")?,
             api_key: api_key.into(),
             endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions".to_owned(),
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
-        }
+        })
     }
 
     #[must_use]
@@ -515,10 +523,7 @@ impl GeminiDecisionProvider {
     }
 
     pub fn from_env() -> JuryResult<Self> {
-        Ok(Self::new(require_env_key(
-            "GEMINI_API_KEY",
-            "gemini-decision-2",
-        )?))
+        Self::new(require_env_key("GEMINI_API_KEY", "gemini-decision-2")?)
     }
 }
 

@@ -37,7 +37,7 @@ use std::pin::Pin;
 
 pub const DEFAULT_GROK_MODEL: &str = "grok-4.7";
 pub const DEFAULT_GROK5_MODEL: &str = "grok-5-beta";
-pub const DEFAULT_XAI_ENDPOINT: &str = "https://api.grok.com/v1/chat/completions";
+pub const DEFAULT_XAI_ENDPOINT: &str = "https://api.x.ai/v1/chat/completions";
 pub const DEFAULT_FABLE_MODEL: &str = "claude-fable-5-2";
 pub const DEFAULT_ASTRA_MODEL: &str = "openai/gpt-6.3-astra";
 pub const DEFAULT_CARBON_MODEL: &str = "gemini-4-helium";

@@ -6,7 +6,7 @@ use crate::benchmark_eval_math::round4;
 use crate::provider::EXPANDED_CHOICE_KEYS;
 use crate::recalibrate::RecalibratePoolEntry;
 use crate::rescore::Rescore120Checkpoint;
-use crate::role_eval::SingleCriticEvaluation;
+use crate::role_eval::{CRITIC_PRIORITY_ORDER, SingleCriticEvaluation, majority_vote_slice};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -37,9 +37,9 @@ pub(super) fn build_choice_tag_audit(
     if !all_have_choices {
         return out;
     }
-    let nf = items.len() as f64;
     for ck in EXPANDED_CHOICE_KEYS {
-        let (mut mp, mut mm, mut mf, mut conf_sum) = (0usize, 0usize, 0usize, 0.0);
+        let (mut mp, mut pool_n, mut mm, mut mf, mut conf_sum, mut ans_n) =
+            (0usize, 0usize, 0usize, 0usize, 0.0, 0usize);
         for it in items {
             let Some(ans) = v4_raw.cards[&it.role_key]
                 .decision2_expanded
@@ -48,6 +48,7 @@ pub(super) fn build_choice_tag_audit(
             else {
                 continue;
             };
+            ans_n += 1;
             conf_sum += ans.confidence.unwrap_or(0.0);
             let top = ans.top_choice.as_str();
             let pool_val = match ck {
@@ -56,42 +57,42 @@ pub(super) fn build_choice_tag_audit(
                 "register" => it.register.as_deref(),
                 _ => None,
             };
-            if pool_val == Some(top) {
-                mp += 1;
+            if let Some(pv) = pool_val {
+                pool_n += 1;
+                if pv == top {
+                    mp += 1;
+                }
             }
             let p = &v3_raw.cards[&it.role_key].panel;
             if critic_tag_value(&p.fable, ck).as_deref() == Some(top) {
                 mf += 1;
             }
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for ev in [
-                Some(&p.fable),
-                Some(&p.astra),
-                p.carbon.as_ref(),
-                p.grok.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if let Some(s) = critic_tag_value(ev, ck) {
-                    *counts.entry(s).or_insert(0) += 1;
-                }
-            }
-            if counts
+            let votes: Vec<String> = CRITIC_PRIORITY_ORDER
                 .iter()
-                .max_by_key(|(_, cnt)| **cnt)
-                .is_some_and(|(lbl, _)| lbl == top)
-            {
+                .filter_map(|name| {
+                    let ev = match *name {
+                        "fable" => Some(&p.fable),
+                        "astra" => Some(&p.astra),
+                        "carbon" => p.carbon.as_ref(),
+                        "grok" => p.grok.as_ref(),
+                        _ => None,
+                    }?;
+                    critic_tag_value(ev, ck)
+                })
+                .collect();
+            let vote_refs: Vec<&str> = votes.iter().map(String::as_str).collect();
+            if majority_vote_slice(&vote_refs) == Some(top) {
                 mm += 1;
             }
         }
+        let denom = ans_n.max(1) as f64;
         out.insert(
             ck.to_owned(),
             ChoiceTagAgreementRow {
-                agree_pool_pct: round4((mp as f64) * 100.0 / nf),
-                agree_v3_majority_pct: round4((mm as f64) * 100.0 / nf),
-                agree_fable_pct: round4((mf as f64) * 100.0 / nf),
-                mean_confidence: round4(conf_sum / nf),
+                agree_pool_pct: (pool_n > 0).then(|| round4((mp as f64) * 100.0 / (pool_n as f64))),
+                agree_v3_majority_pct: round4((mm as f64) * 100.0 / denom),
+                agree_fable_pct: round4((mf as f64) * 100.0 / denom),
+                mean_confidence: round4(conf_sum / denom),
             },
         );
     }

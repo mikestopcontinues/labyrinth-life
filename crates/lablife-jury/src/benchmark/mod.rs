@@ -143,6 +143,14 @@ pub async fn run_benchmark_panel_with_providers(
     let sem = Arc::new(Semaphore::new(input.concurrency.max(1)));
     let mut join_set: JoinSet<TaskOutcome> = JoinSet::new();
 
+    if input.run_decision2_exp && providers.decision2_exp.is_none() {
+        return Err(JuryError::ProviderFailed {
+            provider: "gemini-decision-2".to_owned(),
+            detail: "run_decision2_exp requested but no ExpandedDecisionJudgeProvider configured"
+                .to_owned(),
+        });
+    }
+
     for target in &targets {
         ensure_card_entry(&mut cp.cards, target);
         let existing = &cp.cards[&target.role_key];

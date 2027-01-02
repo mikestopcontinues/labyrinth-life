@@ -152,16 +152,18 @@ fn combined_critic_10(ev: &SingleCriticEvaluation) -> f64 {
 /// (`fable` > `astra` > `carbon` > `grok`).
 #[must_use]
 pub fn aggregate_panel(panel: &FiveModelPanelResult) -> PanelAggregation {
-    // Priority order matches `CRITIC_PRIORITY_ORDER`: fable, astra, carbon, grok.
-    let ordered: [(&str, Option<&SingleCriticEvaluation>); 4] = [
-        ("fable", Some(&panel.fable)),
-        ("astra", Some(&panel.astra)),
-        ("carbon", panel.carbon.as_ref()),
-        ("grok", panel.grok.as_ref()),
-    ];
-    let present: Vec<(&str, &SingleCriticEvaluation)> = ordered
+    let present: Vec<(&str, &SingleCriticEvaluation)> = CRITIC_PRIORITY_ORDER
         .into_iter()
-        .filter_map(|(name, opt)| opt.map(|ev| (name, ev)))
+        .filter_map(|name| {
+            let ev = match name {
+                "fable" => Some(&panel.fable),
+                "astra" => Some(&panel.astra),
+                "carbon" => panel.carbon.as_ref(),
+                "grok" => panel.grok.as_ref(),
+                _ => None,
+            }?;
+            Some((name, ev))
+        })
         .collect();
 
     let raw_grok = panel.grok.as_ref().map(combined_critic_10);

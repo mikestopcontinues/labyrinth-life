@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Evaluate custom role copy on one card across the 5-model critic panel and upsert into Writers' Room.
+    /// Evaluate custom role copy on one card across the active 3-model critic panel and upsert into Writers' Room.
     EvalRole {
         #[arg(long)]
         card: String,
@@ -181,7 +181,7 @@ enum Command {
         #[arg(long = "extra-anthropic-model")]
         extra_anthropic_models: Vec<String>,
     },
-    /// Run committed Rust zero-leakage nested LOCO + group-clustered bootstrap report over v4 benchmark JSON.
+    /// Run committed Rust nested LOCO + group-clustered bootstrap report over v4 benchmark JSON.
     #[command(name = "benchmark-report")]
     BenchmarkReport {
         #[arg(long)]
