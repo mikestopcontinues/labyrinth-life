@@ -186,7 +186,7 @@ enum Command {
         screen_games: u32,
         #[arg(long, default_value_t = 96)]
         promote_games: u32,
-        /// Maximum primary games per cell along the continuous doubling ladder (`96->192->384->768`).
+        /// Maximum primary games per cell (CLI must be `>= --promote-games`; set `maxCellGames: 0` in `solo-sweep-config.json` for uncapped doubling in `+768g` steps).
         #[arg(long, default_value_t = bayes::DEFAULT_MAX_CELL_GAMES)]
         max_cell_games: u32,
         #[arg(long, default_value_t = 128)]

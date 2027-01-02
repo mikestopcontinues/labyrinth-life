@@ -556,8 +556,9 @@ fn hot_reload_max_cell_games_uncapped_cap_fallback_and_idle_wake() {
     assert_eq!(eff, u32::MAX);
     assert_eq!(SweepReloadState::wire_max_cell_games(eff), 0);
     assert_eq!(next_rung_games(768, 96, eff), Some(1536));
-    assert_eq!(next_rung_games(1536, 96, eff), Some(3072));
-    assert_eq!(next_rung_games(u32::MAX / 2 + 1, 96, eff), Some(u32::MAX));
+    assert_eq!(next_rung_games(1536, 96, eff), Some(2304));
+    assert_eq!(next_rung_games(2304, 96, eff), Some(3072));
+    assert_eq!(next_rung_games(u32::MAX - 100, 96, eff), Some(u32::MAX));
     assert_eq!(next_rung_games(u32::MAX, 96, eff), None);
     assert_eq!(target_oracle_games(1536, 96, 64), 1024);
     assert_eq!(target_oracle_games(u32::MAX, 96, 64), 2_863_311_530);
