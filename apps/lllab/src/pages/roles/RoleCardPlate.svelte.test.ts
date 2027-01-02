@@ -159,4 +159,115 @@ describe('RoleCardPlate scores and notes', () => {
     expect(section?.textContent).not.toContain('Grok 4.7:');
     expect(section?.textContent).not.toContain('Helium:');
   });
+
+  it('renders em-dash for pruned grok/carbon on a 3-model option instead of borrowing canonical scores and uses /2 flagged denominator', () => {
+    const legacyRole = makeRole({
+      grok: 'Legacy note.',
+      fable: 'Fable note.',
+      astra: 'Astra note.',
+      carbon: 'Legacy helium note.',
+    });
+    const threeModelOpt = {
+      optionNumber: 2,
+      isOriginal: false,
+      isUserCustom: true,
+      flatName: 'maze auditor',
+      printName: 'maze\nauditor',
+      composite100: 84.0,
+      deltaVsOriginal100: 2.5,
+      meanPunch10: 8.1,
+      meanAppeal10: 7.9,
+      raw10: {
+        fable: 8.2,
+        astra: 8.0,
+        decision2: 8.4,
+      },
+      notes: {
+        fable: 'Fresh 3-model fable note.',
+        astra: 'Fresh 3-model astra note.',
+      },
+    };
+    const host1 = mountHost();
+    const app1 = mount(RoleCardPlate, {
+      target: host1,
+      props: {
+        role: legacyRole,
+        rank: 1,
+        optionsEntry: { id: legacyRole.id, options: [threeModelOpt] },
+        activeOption: threeModelOpt,
+        chosenOptionNumber: 2,
+        customDraft: undefined,
+        liveText: threeModelOpt.printName,
+        activeTier: legacyRole.tier,
+        isEdited: true,
+        isQueued: false,
+        ontologyValue: undefined,
+        worldLayerValue: undefined,
+        activeEvalJob: null,
+        isSubmittingEval: false,
+        evalError: null,
+        onToggleQueue: vi.fn(),
+        onSelectOption: vi.fn(),
+        onUpdateCustomText: vi.fn(),
+        onEvaluateCustom: vi.fn(),
+      },
+    });
+    cleanups.push(() => {
+      void unmount(app1);
+      host1.remove();
+    });
+    flushSync();
+
+    const sec1 = host1.querySelector('section[aria-label="Scores and critic notes"]');
+    expect(sec1?.textContent).toContain('—');
+    expect(sec1?.textContent).not.toContain('7.1');
+    expect(sec1?.textContent).not.toContain('7.2');
+    expect(sec1?.textContent).toContain('8.2');
+    expect(sec1?.textContent).toContain('8.0');
+    expect(sec1?.textContent).toContain('8.4');
+    expect(sec1?.textContent).not.toContain('Grok 4.7:');
+    expect(sec1?.textContent).not.toContain('Helium:');
+
+    const threeModelRole: RoleItem = {
+      ...legacyRole,
+      iterateVotesOutOf4: 1,
+      iterateVoters: ['astra'],
+      raw10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      punch10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      appeal10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      notes: { fable: 'Solid.', astra: 'Flat.' },
+    };
+    const host2 = mountHost();
+    const app2 = mount(RoleCardPlate, {
+      target: host2,
+      props: {
+        role: threeModelRole,
+        rank: 3,
+        optionsEntry: undefined,
+        activeOption: null,
+        chosenOptionNumber: undefined,
+        customDraft: undefined,
+        liveText: threeModelRole.printName,
+        activeTier: threeModelRole.tier,
+        isEdited: false,
+        isQueued: false,
+        ontologyValue: undefined,
+        worldLayerValue: undefined,
+        activeEvalJob: null,
+        isSubmittingEval: false,
+        evalError: null,
+        onToggleQueue: vi.fn(),
+        onSelectOption: vi.fn(),
+        onUpdateCustomText: vi.fn(),
+        onEvaluateCustom: vi.fn(),
+      },
+    });
+    cleanups.push(() => {
+      void unmount(app2);
+      host2.remove();
+    });
+    flushSync();
+
+    expect(host2.textContent).toContain('1/2 flagged');
+  });
 });

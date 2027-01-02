@@ -26,9 +26,19 @@ export type SortKey = 'weakest' | 'strongest' | 'grok_low' | 'fable_low' | 'punc
 
 export interface BaselineScorePoint {
   comp: number;
-  grok: number;
+  grok: number | null;
   fable: number;
   punch: number;
+}
+
+/** Counts present critic voters (`fable`, `astra`, plus optional legacy `grok`/`carbon`). */
+export function countActiveCriticVoters(raw10: Pick<RoleItem['raw10'], 'grok' | 'carbon'>): number {
+  return 2 + (raw10.grok !== undefined ? 1 : 0) + (raw10.carbon !== undefined ? 1 : 0);
+}
+
+/** True when at least half of active critic voters flag a role (`>= 2/4` legacy, `>= 1/2` 3-model). */
+export function isRoleFlagged(votes: number, criticVoterCount: number): boolean {
+  return criticVoterCount > 0 && votes * 2 >= criticVoterCount;
 }
 
 export const ROLE_EXPLORER_STORAGE_KEY = 'lllab-role-explorer-state-v1';
@@ -237,6 +247,9 @@ export function compareRolesBySortKey(
     case 'strongest':
       return sb.comp - sa.comp || a.deckRank - b.deckRank;
     case 'grok_low':
+      if (sa.grok === null && sb.grok === null) return sa.comp - sb.comp;
+      if (sa.grok === null) return 1;
+      if (sb.grok === null) return -1;
       return sa.grok - sb.grok || sa.comp - sb.comp;
     case 'fable_low':
       return sa.fable - sb.fable || sa.comp - sb.comp;

@@ -3,6 +3,8 @@
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import {
+    countActiveCriticVoters,
+    isRoleFlagged,
     ontologyBadgeLabel,
     ontologyBadgeTone,
     TIER_LABEL,
@@ -88,13 +90,26 @@
   const selectedOpt = $derived(activeOption?.optionNumber ?? chosenOptionNumber ?? 1);
   const visibleOpts = $derived(selectVisibleRoleOptions(allSortedOpts, 12, selectedOpt));
 
-  const activeRaw = $derived({
-    grok: activeOption?.raw10?.grok ?? role.raw10.grok,
-    fable: activeOption?.raw10?.fable ?? role.raw10.fable,
-    astra: activeOption?.raw10?.astra ?? role.raw10.astra,
-    carbon: activeOption?.raw10?.carbon ?? role.raw10.carbon,
-    decision2: activeOption?.raw10?.decision2 ?? role.raw10.decision2,
+  const activeRaw = $derived.by(() => {
+    const src = activeOption?.raw10;
+    if (src) {
+      return {
+        grok: src.grok ?? null,
+        fable: src.fable ?? role.raw10.fable,
+        astra: src.astra ?? role.raw10.astra,
+        carbon: src.carbon ?? null,
+        decision2: src.decision2 ?? role.raw10.decision2,
+      };
+    }
+    return {
+      grok: role.raw10.grok ?? null,
+      fable: role.raw10.fable,
+      astra: role.raw10.astra,
+      carbon: role.raw10.carbon ?? null,
+      decision2: role.raw10.decision2,
+    };
   });
+  const criticVoterCount = $derived(countActiveCriticVoters(role.raw10));
   const activePunch = $derived(activeOption?.meanPunch10 ?? role.meanPunch10);
   const activeAppeal = $derived(activeOption?.meanAppeal10 ?? role.meanAppeal10);
   const activeComp = $derived(activeOption?.composite100 ?? role.deckComposite100);
@@ -183,8 +198,8 @@
       {/if}
       {#if isEdited}
         <Badge tone="accent">Edited</Badge>
-      {:else if role.iterateVotesOutOf4 >= 2}
-        <Badge tone="caution">{role.iterateVotesOutOf4}/4 flagged</Badge>
+      {:else if isRoleFlagged(role.iterateVotesOutOf4, criticVoterCount)}
+        <Badge tone="caution">{role.iterateVotesOutOf4}/{criticVoterCount} flagged</Badge>
       {/if}
     </div>
     <label class={styles.queueToggle}>
@@ -235,13 +250,13 @@
             class={styles.evalBtn}
             active={canEvaluate}
             disabled={!canEvaluate}
-            title="Evaluate across all 5 models and save to this card (Cmd/Ctrl+Enter)"
+            title="Evaluate across active jury models and save to this card (Cmd/Ctrl+Enter)"
             onclick={() => onEvaluateCustom(role)}
           >
             {#if isEvaluating}
               <LoaderCircle size={11} strokeWidth={2} class={styles.spinIcon} aria-hidden="true" />
               <span>
-                {activeEvalJob?.status === 'queued' ? 'Queued…' : 'Evaluating 5 models…'}
+                {activeEvalJob?.status === 'queued' ? 'Queued…' : 'Evaluating…'}
               </span>
             {:else}
               <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
@@ -274,7 +289,7 @@
         <div class={[styles.scoreGrid, 'mono']}>
           <div>
             <span class="eyebrow">Grok</span>
-            <strong>{activeRaw.grok.toFixed(1)}</strong>
+            <strong>{activeRaw.grok !== null ? activeRaw.grok.toFixed(1) : '—'}</strong>
           </div>
           <div>
             <span class="eyebrow">Fable</span>
@@ -286,7 +301,7 @@
           </div>
           <div>
             <span class="eyebrow">Helium</span>
-            <strong>{activeRaw.carbon.toFixed(1)}</strong>
+            <strong>{activeRaw.carbon !== null ? activeRaw.carbon.toFixed(1) : '—'}</strong>
           </div>
           <div title="Playtest / player-appeal decision model score">
             <span class="eyebrow">Play</span>

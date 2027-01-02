@@ -37,11 +37,13 @@ export interface RoleJobsController {
   readonly isGenerating: boolean;
   readonly genActionBusy: boolean;
   readonly genError: string | null;
+  readonly schemaError: string | null;
   readonly genNotice: string | null;
   readonly submittingEvalByCard: Readonly<Record<string, boolean>>;
   readonly evalErrorByCard: Readonly<Record<string, string>>;
   setGenError(value: string | null): void;
   dismissGenError(): void;
+  dismissSchemaError(): void;
   setGenNotice(value: string | null): void;
   hydrateAppliedJobs(): void;
   refreshJobs(isInitialLoad?: boolean): Promise<void>;
@@ -79,6 +81,7 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
   let genActionBusy = $state(false);
   let genError = $state<string | null>(null);
   let genErrorJobId = $state<string | null>(null);
+  let schemaError = $state<string | null>(null);
   let genNotice = $state<string | null>(null);
   let submittingEvalByCard = $state.raw<Record<string, boolean>>({});
   let evalErrorByCard = $state.raw<Record<string, string>>({});
@@ -107,6 +110,10 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
     }
     genError = null;
     genErrorJobId = null;
+  }
+
+  function dismissSchemaError(): void {
+    schemaError = null;
   }
 
   function markJobApplied(jobId: string): void {
@@ -227,9 +234,16 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
     const startEpoch = genAttemptEpoch;
     try {
       const snap = await listRoleJobs(40);
+      schemaError = null;
       await processJobsSnapshot(snap, isInitialLoad, startEpoch);
-    } catch {
-      // Ignore transient poll hiccups.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('Invalid API response from ')) {
+        console.error('[lllab] role jobs schema mismatch:', msg);
+        schemaError = msg;
+      } else {
+        console.warn('[lllab] transient role jobs poll error:', msg);
+      }
     }
   }
 
@@ -388,6 +402,9 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
     get genError() {
       return genError;
     },
+    get schemaError() {
+      return schemaError;
+    },
     get genNotice() {
       return genNotice;
     },
@@ -401,6 +418,7 @@ export function useRoleJobs(options: UseRoleJobsOptions): RoleJobsController {
       genError = value;
     },
     dismissGenError,
+    dismissSchemaError,
     setGenNotice(value: string | null) {
       genNotice = value;
     },

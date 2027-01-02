@@ -43,9 +43,10 @@ export function computeLiveScorePoint(
   role: RoleItem,
   opt: WritersRoomOption | null | undefined,
 ): BaselineScorePoint {
+  const grok = opt?.raw10 ? (opt.raw10.grok ?? null) : (role.raw10.grok ?? null);
   return {
     comp: opt?.composite100 ?? role.deckComposite100,
-    grok: opt?.raw10?.grok ?? role.raw10.grok,
+    grok,
     fable: opt?.raw10?.fable ?? role.raw10.fable,
     punch: opt?.meanPunch10 ?? role.meanPunch10,
   };
@@ -59,7 +60,7 @@ function resolveSnapshotPoint(
   if (hit) return hit;
   return {
     comp: role.deckComposite100,
-    grok: role.raw10.grok,
+    grok: role.raw10.grok ?? null,
     fable: role.raw10.fable,
     punch: role.meanPunch10,
   };

@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { TIER_LABEL, type RoleItem, type WritersRoomOption } from '~/lib/client/roleStudioState';
+  import {
+    countActiveCriticVoters,
+    TIER_LABEL,
+    type RoleItem,
+    type WritersRoomOption,
+  } from '~/lib/client/roleStudioState';
   import { POWER_HUES } from '~/lib/domain/ruleset';
   import { DataTable, Plate, PowerSwatch, TableScroll } from '~/ui';
   import styles from '../RolesPage.module.css';
@@ -34,6 +39,9 @@
       if (!role) return [];
       const opt = getActiveOption(role);
       const tier = getActiveTier(role);
+      const optRaw = opt?.raw10;
+      const grokVal = optRaw ? optRaw.grok : role.raw10.grok;
+      const carbonVal = optRaw ? optRaw.carbon : role.raw10.carbon;
       return [
         {
           roleId,
@@ -43,6 +51,12 @@
           rank: baselineRankMap.get(roleId) ?? role.deckRank,
           text: getActiveText(role).replaceAll('\n', ' '),
           queued: isQueued(role),
+          grokText: grokVal !== undefined ? grokVal.toFixed(1) : '—',
+          fableText: (optRaw?.fable ?? role.raw10.fable).toFixed(1),
+          astraText: (optRaw?.astra ?? role.raw10.astra).toFixed(1),
+          carbonText: carbonVal !== undefined ? carbonVal.toFixed(1) : '—',
+          decision2Text: (optRaw?.decision2 ?? role.raw10.decision2).toFixed(1),
+          criticVoterCount: countActiveCriticVoters(role.raw10),
         },
       ];
     }),
@@ -68,7 +82,9 @@
           <th class="num" title="Playtest / player-appeal decision model score">Playtest</th>
           <th class="num">Punch</th>
           <th class="num">Appeal</th>
-          <th class="num" title="How many of 4 reviewers flagged this role for rewrite">Flagged</th>
+          <th class="num" title="How many active critic reviewers flagged this role for rewrite">
+            Flagged
+          </th>
           <th class="num" title="Minimum text clearance from card borders">Margin</th>
         </tr>
       </thead>
@@ -114,16 +130,14 @@
             <td class="num">
               <strong>{(item.opt?.composite100 ?? item.role.deckComposite100).toFixed(1)}</strong>
             </td>
-            <td class="num">{(item.opt?.raw10?.grok ?? item.role.raw10.grok).toFixed(1)}</td>
-            <td class="num">{(item.opt?.raw10?.fable ?? item.role.raw10.fable).toFixed(1)}</td>
-            <td class="num">{(item.opt?.raw10?.astra ?? item.role.raw10.astra).toFixed(1)}</td>
-            <td class="num">{(item.opt?.raw10?.carbon ?? item.role.raw10.carbon).toFixed(1)}</td>
-            <td class="num">
-              {(item.opt?.raw10?.decision2 ?? item.role.raw10.decision2).toFixed(1)}
-            </td>
+            <td class="num">{item.grokText}</td>
+            <td class="num">{item.fableText}</td>
+            <td class="num">{item.astraText}</td>
+            <td class="num">{item.carbonText}</td>
+            <td class="num">{item.decision2Text}</td>
             <td class="num">{(item.opt?.meanPunch10 ?? item.role.meanPunch10).toFixed(1)}</td>
             <td class="num">{(item.opt?.meanAppeal10 ?? item.role.meanAppeal10).toFixed(1)}</td>
-            <td class="num">{item.role.iterateVotesOutOf4}/4</td>
+            <td class="num">{item.role.iterateVotesOutOf4}/{item.criticVoterCount}</td>
             <td class="num">
               {(item.opt?.minClearanceMm ?? item.role.minClearanceMm).toFixed(2)}mm
             </td>

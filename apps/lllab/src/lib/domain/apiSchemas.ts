@@ -6,7 +6,12 @@ import {
   HumanRoleRatingEntrySchema,
   HumanRoleRatingsStoreSchema,
 } from './humanRoleRaterSchemas';
-import { EvaluateCustomRoleJobSchema, GenerateRoleIdeasJobSchema } from './jobs';
+import {
+  EvaluateCustomRoleJobSchema,
+  GenerateRoleIdeasJobSchema,
+  RoleModelScoresSchema,
+  RoleNotesSchema,
+} from './jobs';
 import { MultiOptionPerfMapSchema } from './optionPerfSchemas';
 import { CategoryCredibleBandSchema, RoleDeckHealthSchema } from './roleHealth';
 import {
@@ -20,27 +25,12 @@ import {
 import { ReleaseConvergenceReportSchema } from './releaseConvergence';
 import { SweepConfigSchema, SweepStatusSchema } from './sweepSchemas';
 
-const ModelScoresSchema = v.object({
-  grok: v.number(),
-  fable: v.number(),
-  astra: v.number(),
-  carbon: v.number(),
-  decision2: v.number(),
-});
-
 const PartialModelScoresSchema = v.object({
   grok: v.optional(v.number()),
   fable: v.optional(v.number()),
   astra: v.optional(v.number()),
   carbon: v.optional(v.number()),
   decision2: v.optional(v.number()),
-});
-
-const RoleNotesSchema = v.object({
-  grok: v.optional(v.string()),
-  fable: v.optional(v.string()),
-  astra: v.optional(v.string()),
-  carbon: v.optional(v.string()),
 });
 
 const SoftSharesSchema = v.object({
@@ -67,9 +57,9 @@ const RoleItemSchema = v.object({
   meanRaw10: v.number(),
   meanPunch10: v.number(),
   meanAppeal10: v.number(),
-  raw10: ModelScoresSchema,
-  punch10: ModelScoresSchema,
-  appeal10: ModelScoresSchema,
+  raw10: RoleModelScoresSchema,
+  punch10: RoleModelScoresSchema,
+  appeal10: RoleModelScoresSchema,
   notes: RoleNotesSchema,
   ontology: v.optional(v.string()),
   ontologySecondary: v.optional(v.nullable(v.string())),
