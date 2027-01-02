@@ -175,7 +175,7 @@ impl MultiModeSurrogate {
             self.mode_score_delta(mode_idx).0
         };
         let beta = &score_base.beta;
-        let cov_beta = &score_base.cov_beta;
+        let cov_beta = self.calibrated_score_marginal_cov(space)?;
 
         let mut out = Vec::with_capacity(axis_count);
         for ax_idx in 0..axis_count {
@@ -587,6 +587,9 @@ mod tests {
             exact_xbars.push(xbar);
         }
         let k = motion.level_values.len();
+        let expected_cov_beta = surr
+            .calibrated_score_marginal_cov(&space)
+            .unwrap_or_else(|e| unreachable!("{e}"));
         for i in 0..2 {
             for j in 0..2 {
                 let expected_cov: f64 = (0..base_fit.dim)
@@ -594,7 +597,7 @@ mod tests {
                         (0..base_fit.dim)
                             .map(|c| {
                                 exact_xbars[i][r]
-                                    * base_fit.cov_beta[r * base_fit.dim + c]
+                                    * expected_cov_beta[r * base_fit.dim + c]
                                     * exact_xbars[j][c]
                             })
                             .sum::<f64>()

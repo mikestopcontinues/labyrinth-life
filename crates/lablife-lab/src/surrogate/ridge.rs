@@ -62,6 +62,154 @@ impl RidgeOptions {
     }
 }
 
+/// Canonical diagonal L2 precision entry matching [`fit_weighted_ridge_sparse_with_options`].
+#[inline]
+pub(super) fn ridge_penalty_at(col: usize, feat_main_end: usize, base_tau2: f64) -> f64 {
+    if col == 0 {
+        1e-4
+    } else if col < feat_main_end {
+        1.5 / base_tau2
+    } else {
+        6.0 / base_tau2
+    }
+}
+
+/// Computes the exact Bayesian-regularized HC2 sandwich posterior covariance
+/// `B (X^T W Diag(r_i^2 / (1 - h_ii)) W X + Lambda) B` for an already-fitted [`RidgeFit`]
+/// (`B = fit.cov_beta`), preserving `fit.beta` and exploration behavior completely untouched.
+///
+/// - On well-sampled modes/levels, adapts directly to actual cell-level residual dispersion and
+///   heteroscedasticity (eliminating arbitrary `tau2 >= 0.25 * base_tau2` variance inflation).
+/// - On unobserved or weakly identified columns (`X_j = 0`), retains the exact Bayesian prior
+///   term `B Lambda B` (`Lambda_jj^-1` when unobserved) so SEs never collapse falsely to zero.
+/// - Falls back to `fit.cov_beta` when `n < 12`, residual `dof <= 1.0`, or any input is non-finite.
+#[must_use]
+pub(super) fn regularized_hc2_cov_sparse(
+    csr: &CsrMatrix,
+    ys: &[f64],
+    ses: &[f64],
+    fit: &RidgeFit,
+    coef_prior_sd: f64,
+    feat_main_end: usize,
+) -> Vec<f64> {
+    let d = fit.dim;
+    let n = csr.n_rows;
+    let base_tau2 = coef_prior_sd * coef_prior_sd;
+    if d == 0
+        || n < 12
+        || csr.dim != d
+        || ys.len() != n
+        || ses.len() != n
+        || fit.beta.len() != d
+        || fit.cov_beta.len() != d * d
+        || !fit.tau2.is_finite()
+        || fit.tau2 < 0.0
+        || !base_tau2.is_finite()
+        || base_tau2 <= 0.0
+    {
+        return fit.cov_beta.clone();
+    }
+
+    let mut meat = vec![0.0f64; d * d];
+    for a in 0..d {
+        meat[a * d + a] = ridge_penalty_at(a, feat_main_end, base_tau2);
+    }
+    let mut eff_df = 0.0f64;
+    for i in 0..n {
+        let se = ses[i];
+        let y = ys[i];
+        if !se.is_finite() || se < 0.0 || !y.is_finite() {
+            return fit.cov_beta.clone();
+        }
+        let denom = se * se + fit.tau2;
+        if !denom.is_finite() || denom <= 0.0 {
+            return fit.cov_beta.clone();
+        }
+        let w = 1.0 / denom;
+        let start = csr.offsets[i];
+        let end = csr.offsets[i + 1];
+        let mut pred = 0.0f64;
+        let mut qf = 0.0f64;
+        for p in start..end {
+            let ia = usize::from(csr.idx_buf[p]);
+            let va = csr.val_buf[p];
+            pred += va * fit.beta[ia];
+            let base = ia * d;
+            qf += va * va * fit.cov_beta[base + ia];
+            for q in (p + 1)..end {
+                qf += 2.0 * va * csr.val_buf[q] * fit.cov_beta[base + usize::from(csr.idx_buf[q])];
+            }
+        }
+        let r = y - pred;
+        let h_ii = (w * qf.max(0.0)).min(0.85);
+        eff_df += h_ii;
+        let sig2 = (r * r) / (1.0 - h_ii).max(0.15);
+        let coeff = w * w * sig2;
+        if !coeff.is_finite() {
+            return fit.cov_beta.clone();
+        }
+        for p in start..end {
+            let ia = usize::from(csr.idx_buf[p]);
+            let ca = coeff * csr.val_buf[p];
+            let row_off = ia * d;
+            meat[row_off + ia] += ca * csr.val_buf[p];
+            for q in (p + 1)..end {
+                let ib = usize::from(csr.idx_buf[q]);
+                let v = ca * csr.val_buf[q];
+                if ia == ib {
+                    meat[row_off + ia] += 2.0 * v;
+                } else {
+                    let (lo, hi) = if ia < ib { (ia, ib) } else { (ib, ia) };
+                    meat[lo * d + hi] += v;
+                }
+            }
+        }
+    }
+    if !eff_df.is_finite() || (n as f64) <= eff_df + 1.0 {
+        return fit.cov_beta.clone();
+    }
+    for a in 0..d {
+        for b in 0..a {
+            meat[a * d + b] = meat[b * d + a];
+        }
+    }
+
+    let b_mat = &fit.cov_beta;
+    let mut tmp = vec![0.0f64; d * d];
+    for i in 0..d {
+        let b_row = i * d;
+        let t_row = i * d;
+        for k in 0..d {
+            let bik = b_mat[b_row + k];
+            if bik == 0.0 {
+                continue;
+            }
+            let m_row = k * d;
+            for j in 0..d {
+                tmp[t_row + j] += bik * meat[m_row + j];
+            }
+        }
+    }
+    let mut out = vec![0.0f64; d * d];
+    for i in 0..d {
+        let t_row = i * d;
+        for j in 0..=i {
+            let b_row = j * d;
+            let mut s = 0.0f64;
+            for k in 0..d {
+                s += tmp[t_row + k] * b_mat[b_row + k];
+            }
+            if !s.is_finite() {
+                return fit.cov_beta.clone();
+            }
+            let v = if i == j { s.max(0.0) } else { s };
+            out[i * d + j] = v;
+            out[j * d + i] = v;
+        }
+    }
+    out
+}
+
 /// Strict SPD Cholesky inversion with NaN rejection and adaptive diagonal jitter escalation
 /// (never silently clamps a NaN or zero pivot to `1e-9` and explodes off-diagonals by 31,600x!).
 pub(super) fn try_cholesky_invert_with_stats(
@@ -248,13 +396,7 @@ pub fn fit_weighted_ridge_sparse_with_options(
             for b in 0..a {
                 xtwx[a * d + b] = xtwx[b * d + a];
             }
-            let lam = if a == 0 {
-                1e-4
-            } else if a < feat_main_end {
-                1.5 / base_tau2
-            } else {
-                6.0 / base_tau2
-            };
+            let lam = ridge_penalty_at(a, feat_main_end, base_tau2);
             xtwx[a * d + a] += lam;
         }
         cov_beta = cholesky_invert_with_stats(&xtwx, d, stats);

@@ -9,7 +9,7 @@ use super::multi_mode_delta::{AggregatedCell, CellObsAgg, DeltaPosterior, fit_hi
 use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
 use super::ridge::{
     CholeskyStats, RidgeOptions, fit_weighted_ridge_sparse_with_options, pack_csr_matrix,
-    predict_ridge_sparse,
+    predict_ridge_sparse, regularized_hc2_cov_sparse,
 };
 use super::types::{RidgeFit, SparseRow};
 use crate::error::{LabError, LabResult};
@@ -105,6 +105,7 @@ pub struct MultiModeSurrogate {
     high_agg: HashMap<MultiModeCellId, CellObsAgg>,
     pair_counts_by_mode: Vec<usize>,
     uses_high_as_base: bool,
+    score_prior_sd: f64,
     ridge_stats: CholeskyStats,
 }
 
@@ -342,6 +343,7 @@ pub fn fit_multi_mode_surrogate_with_options(
         high_agg,
         pair_counts_by_mode,
         uses_high_as_base,
+        score_prior_sd: cfg.score_prior_sd,
         ridge_stats,
     })
 }
@@ -495,6 +497,50 @@ impl MultiModeSurrogate {
         } else {
             &self.screen_cells
         }
+    }
+
+    /// Computes the Bayesian-regularized HC2 sandwich covariance for `score_base` so marginal
+    /// contrast SEs reflect actual empirical residual dispersion instead of the exploration
+    /// `tau2 >= 0.25 * score_prior_sd^2` clamp, while keeping `score_base` untouched.
+    pub(super) fn calibrated_score_marginal_cov(
+        &self,
+        space: &MultiModeFactorSpace,
+    ) -> LabResult<Vec<f64>> {
+        if space.dim() != self.score_base.dim {
+            return Err(LabError::DimensionMismatch {
+                metric: "multi_mode_surrogate".to_owned(),
+                players: 0,
+                model_dim: self.score_base.dim,
+                expected_dim: space.dim(),
+            });
+        }
+        let base_map = if self.uses_high_as_base {
+            &self.high_agg
+        } else {
+            &self.screen_agg
+        };
+        let mut base_cells: Vec<MultiModeCellId> = self.base_fit_cells().iter().copied().collect();
+        base_cells.sort();
+        let mut rows: Vec<SparseRow> = Vec::with_capacity(base_cells.len());
+        let mut ys = Vec::with_capacity(base_cells.len());
+        let mut ses = Vec::with_capacity(base_cells.len());
+        for cell in base_cells {
+            if let Some(agg) = base_map.get(&cell) {
+                rows.push(space.encode_cell(cell)?);
+                ys.push(agg.score.0);
+                ses.push(agg.score.1);
+            }
+        }
+        let refs: Vec<&SparseRow> = rows.iter().collect();
+        let csr = pack_csr_matrix(&refs, space.dim());
+        Ok(regularized_hc2_cov_sparse(
+            &csr,
+            &ys,
+            &ses,
+            &self.score_base,
+            self.score_prior_sd,
+            space.main_end(),
+        ))
     }
 
     /// Predicts discrepancy-corrected High-fidelity `(score, appeal)` posteriors at `cell`.
