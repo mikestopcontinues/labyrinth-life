@@ -7,6 +7,7 @@ use super::{
     GameDesignProfile, PlayerCountTelemetrySlice, RankedAudienceResult, TriggeredBounceGate,
     round1, round4,
 };
+use crate::overhead::{RULE_CLUTTER_BETA, RUNTIME_BASELINE_CLUTTER_RATE};
 use lablife_core::RulesetSpec;
 use rayon::prelude::*;
 
@@ -15,8 +16,13 @@ const ORDINAL_BGG_CENTERS: [f64; 5] = [3.6, 5.3, 6.6, 7.6, 8.7];
 fn score_cohort_system1(
     cohort_id: &str,
     p: &GameDesignProfile,
+    rule_clutter_incidence: f64,
 ) -> (f64, Vec<TriggeredBounceGate>, f64, f64) {
     let w = p.weight;
+    // Uniform empirical `ruleClutterBeta` (-0.3834, 1.0x) applied across every cohort (mean
+    // multiplier = 1.0), eliminating the legacy `teach_min <= 5.4` dead-zone and preventing
+    // complexity clutter from leaking into positive C1/C4 weight slopes.
+    let clutter_delta = rule_clutter_incidence.clamp(0.0, 1.0) - RUNTIME_BASELINE_CLUTTER_RATE;
     let mut triggered: Vec<TriggeredBounceGate> = Vec::new();
     let mut u = 6.02
         + 0.5 * p.craft_visual_presence
@@ -24,7 +30,8 @@ fn score_cohort_system1(
         + 0.18 * p.ergonomic_legibility
         - 0.65 * p.stall_ap_lockout_risk
         - 0.9 * p.fomo_withheld_risk
-        - 0.5 * p.arbitrary_chaos_risk;
+        - 0.5 * p.arbitrary_chaos_risk
+        + RULE_CLUTTER_BETA * clutter_delta;
     let mut top_pull = 0.35 + 0.25 * p.craft_visual_presence;
     let self_select_out;
 
@@ -290,7 +297,8 @@ pub fn evaluate_single_permutation(
         .cohorts
         .iter()
         .map(|card| {
-            let (sr, gates, pull, self_out) = score_cohort_system1(&card.cohort_id, &profile);
+            let (sr, gates, pull, self_out) =
+                score_cohort_system1(&card.cohort_id, &profile, diag.rule_clutter_incidence);
             let active_adoption = (1.0 - self_out) * (0.45 + 0.55 * pull);
             (card, sr, gates, pull, card.weight * active_adoption)
         })

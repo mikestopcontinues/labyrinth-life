@@ -2,10 +2,11 @@ use super::{
     BggPlayerCountPollRow, DeductionAndTeachDiagnostics, GameDesignProfile,
     PlayerCountTelemetrySlice, round4,
 };
-use lablife_core::{
-    BoardTopology, CommandMode, DefenseSlot, FreshHexMode, GoalSwapMode, HazardMoveMode,
-    RulesetSpec,
+use crate::overhead::OverheadElasticity;
+use crate::overhead_labyrinth::{
+    LABYRINTH_BASE_TEACH_MINUTES, LABYRINTH_INTRINSIC_CHASSIS_WEIGHT, labyrinth_cognitive_overhead,
 };
+use lablife_core::{BoardTopology, CommandMode, RulesetSpec};
 
 fn compute_playmat_profile(ruleset: &RulesetSpec) -> &'static str {
     match ruleset.board {
@@ -58,40 +59,11 @@ pub fn compute_deduction_and_teach_diagnostics(
         * weighted_channel_severity
         * (0.65 + mean_hazards_per_game / 8.0).clamp(0.65, 1.6);
 
-    let hazard_move_teach_tax = match ruleset.hazard_move {
-        HazardMoveMode::Ricochet => 0.35,
-        HazardMoveMode::Stop => 0.0,
-    };
-    // Uniform 0.14 Sanctuary teach tax across Know-How, Luck, and Philosophy slots.
-    let sanctuary_teach_tax = if ruleset.defense.sanctuary_scope().is_some() {
-        0.14
-    } else {
-        0.0
-    };
-    let command_teach_tax = match ruleset.command {
-        CommandMode::Hijack3 => 0.18,
-        CommandMode::Canon5 | CommandMode::Canon3 => 0.0,
-    };
-    let fresh_hex_teach_tax = match ruleset.fresh_hex {
-        FreshHexMode::Off => 0.0,
-        FreshHexMode::OncePerTurn => 0.12,
-    };
-    // draw1-pick-hand and keep-goal-hand stay neutral vs blind-top on fixed telemetry.
-    let goal_swap_teach_tax = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
-        GoalSwapMode::Draw2Pick1 => 0.15,
-    };
-    let estimated_teach_minutes = round4(
-        (3.2_f64 + 0.09 * 16.0
-            + 0.45 // turn_order=choice
-            + hazard_move_teach_tax
-            + sanctuary_teach_tax
-            + command_teach_tax
-            - 0.15 // power_use=optional
-            + fresh_hex_teach_tax
-            + goal_swap_teach_tax)
-            .max(2.5),
-    );
+    let overhead = labyrinth_cognitive_overhead(ruleset);
+    let estimated_teach_minutes =
+        round4((LABYRINTH_BASE_TEACH_MINUTES + overhead.teach_clauses_min).max(2.5));
+    let rule_clutter_incidence =
+        round4(overhead.rule_clutter_incidence(OverheadElasticity::Empirical1x));
 
     let mean_dodge = round4(if slices.is_empty() {
         0.0
@@ -123,6 +95,8 @@ pub fn compute_deduction_and_teach_diagnostics(
         deduction_magnitude_sum,
         prospect_loss_aversion_penalty: round4(raw_loss_sting.clamp(0.0, 0.85)),
         estimated_teach_minutes,
+        rule_clutter_incidence,
+        overhead,
         mean_dead_end_dodge_rate_per_100_turns: mean_dodge,
         mean_live_goal_void_rate_per_100_turns: mean_live_void,
         exploit_gameyness_penalty,
@@ -189,13 +163,8 @@ pub fn translate_telemetry_to_design_profile(
         * inv_len;
     let dead_turn_excess = (0.55 - mean_scoring_rate).clamp(0.0, 0.35);
 
-    // Baked v13 constants: turn_order=choice (43.0s/turn), Luck=Sanctuary removes TrimHand (-1.2s/t).
-    let seconds_per_turn = 43.0
-        - if matches!(ruleset.defense, DefenseSlot::Luck { .. }) {
-            1.2
-        } else {
-            0.0
-        };
+    // Baked v13 constant: turn_order=choice (43.0s/turn) + shared CognitiveOverhead sec/turn delta.
+    let seconds_per_turn = 43.0 + diag.overhead.extra_sec_per_turn_4p;
     let mut w_turns_sum = 0.0;
     let mut w_sum = 0.0;
     for s in slice_ref {
@@ -222,12 +191,9 @@ pub fn translate_telemetry_to_design_profile(
 
     let has_sanctuary = ruleset.defense.sanctuary_scope().is_some();
 
-    let weight = (1.5
-        + 0.025 * 16.0
-        + 0.14 // turn_order=choice
-        + 0.045 * (diag.negative_deduction_channels as f64)
-        + 0.03 * (diag.estimated_teach_minutes - 5.4).max(0.0))
-    .clamp(1.2, 3.2);
+    // Frozen intrinsic 16-power chassis weight (2.06), matching CQR identically so rules clutter
+    // can never buy positive hobbyist weight slopes in C1/C4.
+    let weight = LABYRINTH_INTRINSIC_CHASSIS_WEIGHT;
 
     let mut skill_sum = 0.0;
     let mut skill_cnt = 0usize;
@@ -244,40 +210,19 @@ pub fn translate_telemetry_to_design_profile(
         0.59 + if has_sanctuary { 0.02 } else { 0.0 }
     };
 
-    let base_playmat_spatial = match diag.playmat_profile {
-        "open_table" => 0.94,
-        _ => 0.9,
-    };
-    let fresh_hex_spatial_bonus = match ruleset.fresh_hex {
-        FreshHexMode::OncePerTurn => 0.015,
-        FreshHexMode::Off => 0.0,
-    };
-    let playmat_spatial_score = (base_playmat_spatial + fresh_hex_spatial_bonus
-        - 0.34 * diag.exploit_gameyness_penalty)
-        .clamp(0.45, 0.96);
-
-    let fresh_hex_agency_bonus = match ruleset.fresh_hex {
-        FreshHexMode::Off => 0.0,
-        FreshHexMode::OncePerTurn => 0.02,
-    };
-    let goal_swap_agency_bonus = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
-        GoalSwapMode::Draw2Pick1 => 0.03,
-    };
+    let playmat_spatial_score = (0.94 - 0.34 * diag.exploit_gameyness_penalty).clamp(0.45, 0.96);
 
     // Baked v13 constants: turn_order=choice (+0.02), power_use=optional (+0.02).
-    let agency_control = (0.42
-        + 0.38 * empirical_skill
-        + 0.04
-        + if has_sanctuary { 0.02 } else { 0.0 }
-        + fresh_hex_agency_bonus
-        + goal_swap_agency_bonus
-        - 0.18 * dead_turn_excess
-        - 0.35 * mean_sd
-        - 0.25 * mean_fizzle
-        - 0.16 * diag.prospect_loss_aversion_penalty
-        - 0.36 * diag.exploit_gameyness_penalty)
-        .clamp(0.1, 0.98);
+    // All synthetic option bonuses for fresh_hex and goal_swap are stripped so empirical AI
+    // telemetry drives separation; Sanctuary keeps its documented +0.02 protection term.
+    let agency_control =
+        (0.42 + 0.38 * empirical_skill + 0.04 + if has_sanctuary { 0.02 } else { 0.0 }
+            - 0.18 * dead_turn_excess
+            - 0.35 * mean_sd
+            - 0.25 * mean_fizzle
+            - 0.16 * diag.prospect_loss_aversion_penalty
+            - 0.36 * diag.exploit_gameyness_penalty)
+            .clamp(0.1, 0.98);
 
     let mut sweet_max = 2usize;
     let mut sweet_max_cont = 2.0f64;
@@ -323,18 +268,12 @@ pub fn translate_telemetry_to_design_profile(
             0.02 * f64::from(ruleset.command_steps().saturating_sub(2))
         }
     };
-    let goal_swap_chaos_delta = match ruleset.goal_swap {
-        GoalSwapMode::BlindTop | GoalSwapMode::Draw1PickHand | GoalSwapMode::KeepGoalHand => 0.0,
-        GoalSwapMode::Draw2Pick1 => -0.015,
-    };
-
     let arbitrary_chaos_risk = (0.08
         + 0.32 * mean_sd
         + 0.22 * diag.prospect_loss_aversion_penalty
         + 0.32 * diag.exploit_gameyness_penalty
         + if has_sanctuary { 0.0 } else { 0.012 }
-        + command_chaos_tax
-        + goal_swap_chaos_delta)
+        + command_chaos_tax)
         .clamp(0.03, 0.85);
     GameDesignProfile {
         id: permutation_id.to_owned(),

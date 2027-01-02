@@ -1,5 +1,6 @@
 use super::{BggPlayerCountPollRow, PlayerCountTelemetrySlice, round4};
-use lablife_core::{DefenseSlot, RulesetSpec};
+use crate::overhead_labyrinth::labyrinth_cognitive_overhead;
+use lablife_core::RulesetSpec;
 
 /// Projects the BGG community 2P–5P player-count poll (`best` / `recommended` / `not_recommended`)
 /// from per-player-count game duration, turn wait time, skill lift, and sudden-death telemetry.
@@ -7,13 +8,9 @@ pub fn predict_bgg_player_count_poll(
     ruleset: &RulesetSpec,
     slices: &[PlayerCountTelemetrySlice],
 ) -> Vec<BggPlayerCountPollRow> {
-    // Baked v13 constant: turn_order=choice (31.0s/turn), Luck=Sanctuary removes TrimHand.
-    let base_sec_per_turn = 31.0
-        - if matches!(ruleset.defense, DefenseSlot::Luck { .. }) {
-            1.2 * 0.72
-        } else {
-            0.0
-        };
+    // Baked v13 constant: turn_order=choice (31.0s/turn) + shared CognitiveOverhead sec/turn delta.
+    let overhead = labyrinth_cognitive_overhead(ruleset);
+    let base_sec_per_turn = 31.0 + 0.72 * overhead.extra_sec_per_turn_4p;
 
     (2usize..=5usize)
         .map(|p_count| {

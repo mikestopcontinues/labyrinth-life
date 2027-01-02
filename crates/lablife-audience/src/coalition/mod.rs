@@ -65,6 +65,8 @@ pub struct DeductionAndTeachDiagnostics {
     pub deduction_magnitude_sum: i32,
     pub prospect_loss_aversion_penalty: f64,
     pub estimated_teach_minutes: f64,
+    pub rule_clutter_incidence: f64,
+    pub overhead: crate::overhead::CognitiveOverhead,
     pub mean_dead_end_dodge_rate_per_100_turns: f64,
     pub mean_live_goal_void_rate_per_100_turns: f64,
     pub exploit_gameyness_penalty: f64,

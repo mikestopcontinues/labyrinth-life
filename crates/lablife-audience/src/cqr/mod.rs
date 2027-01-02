@@ -23,6 +23,7 @@ pub use validate::{validate_cqr_model_v3, validate_flat_gbdt_block};
 
 use crate::axes::RulesetAxes;
 use crate::error::AudienceResult;
+use crate::overhead::OverheadElasticity;
 
 #[inline]
 pub(super) fn js_round(val: f64) -> f64 {
@@ -150,7 +151,7 @@ impl CqrEvaluationOutput {
     }
 }
 
-use features::{DynamicTagFlags, STATIC_ACTIVE_TAGS, project_ruleset_fast};
+use features::{DynamicTagFlags, STATIC_ACTIVE_TAGS, project_ruleset_fast_with_elasticity};
 
 /// Precomputed static base-tag ridge contribution and column indices/terms for the 2 dynamic tags,
 /// enabling zero-allocation `evaluate_cqr_ruleset` inference over `[f64; 76]`.
@@ -352,7 +353,29 @@ pub fn evaluate_cqr_ruleset(
     audience: &CqrAudienceSummaryInput,
     unc: Option<CqrUncertaintyOptions>,
 ) -> AudienceResult<CqrEvaluationOutput> {
-    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    evaluate_cqr_ruleset_with_elasticity(
+        model,
+        axes,
+        ai,
+        audience,
+        unc,
+        OverheadElasticity::Empirical1x,
+    )
+}
+
+/// Evaluates CQR v3 under an explicit [`OverheadElasticity`] scale (production uses
+/// [`OverheadElasticity::Empirical1x`]; [`OverheadElasticity::Sensitivity13x`] is strictly a
+/// 95% CI upper-edge diagnostic).
+pub fn evaluate_cqr_ruleset_with_elasticity(
+    model: &BggCqrModelV3,
+    axes: &RulesetAxes,
+    ai: &CqrTelemetryInput,
+    audience: &CqrAudienceSummaryInput,
+    unc: Option<CqrUncertaintyOptions>,
+    elasticity: OverheadElasticity,
+) -> AudienceResult<CqrEvaluationOutput> {
+    let (dense76, flags, exec) =
+        project_ruleset_fast_with_elasticity(axes, ai, audience, elasticity)?;
     let spline_pred = model
         .tag_cache()
         .predict_mult_ridge(&model.full_mult_ridge, &dense76, flags);
@@ -369,7 +392,25 @@ pub fn evaluate_cqr_mean_bgg(
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
 ) -> AudienceResult<f64> {
-    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    evaluate_cqr_mean_bgg_with_elasticity(
+        model,
+        axes,
+        ai,
+        audience,
+        OverheadElasticity::Empirical1x,
+    )
+}
+
+/// Mean-only CQR v3 fast path parameterized by [`OverheadElasticity`].
+pub fn evaluate_cqr_mean_bgg_with_elasticity(
+    model: &BggCqrModelV3,
+    axes: &RulesetAxes,
+    ai: &CqrTelemetryInput,
+    audience: &CqrAudienceSummaryInput,
+    elasticity: OverheadElasticity,
+) -> AudienceResult<f64> {
+    let (dense76, flags, exec) =
+        project_ruleset_fast_with_elasticity(axes, ai, audience, elasticity)?;
     let spline_pred = model
         .tag_cache()
         .predict_mult_ridge(&model.full_mult_ridge, &dense76, flags);

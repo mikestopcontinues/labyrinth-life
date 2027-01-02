@@ -223,84 +223,93 @@ fn sanctuary_luck_philosophy_and_new_v13_options_stay_honestly_neutral() {
         );
     }
 
-    // 3. All Stealth, Charm, and non-Sanctuary Philosophy options are bit-identical on fixed telemetry.
-    for st in ["white-or-same-card", "same-card-only", "local-teleport"] {
+    // 3. Stealth, Charm, and non-Sanctuary Philosophy variants follow strict monotonic
+    //    CognitiveOverhead ordering (no unpriced peeking, memory, or conditional clauses).
+    let mut prev_st = d3_mean;
+    for st in ["same-card-only", "local-teleport", "white-or-same-card"] {
         let mut ax = d3_axes.clone();
         ax.stealth_mode = st.to_owned();
-        assert_eq!(
-            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
-                .expect("stealth eval")
-                .to_bits(),
-            d3_mean.to_bits(),
-            "stealth_mode={st} drifted"
+        let val = evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud).expect("stealth eval");
+        assert!(
+            val < prev_st,
+            "stealth_mode={st} ({val}) must sit strictly below previous ({prev_st})"
         );
+        prev_st = val;
     }
-    for ca in ["peek-and-swap", "flip-and-peek"] {
+    let mut prev_ca = d3_mean;
+    for ca in ["flip-and-peek", "peek-and-swap"] {
         let mut ax = d3_axes.clone();
         ax.charm_mode = ca.to_owned();
-        assert_eq!(
-            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
-                .expect("charm eval")
-                .to_bits(),
-            d3_mean.to_bits(),
-            "charm_mode={ca} drifted"
+        let val = evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud).expect("charm eval");
+        assert!(
+            val < prev_ca,
+            "charm_mode={ca} ({val}) must sit strictly below previous ({prev_ca})"
         );
+        prev_ca = val;
     }
-    for ph in [
-        "discard-draw2-pick1",
-        "discard-draw1-hand",
-        "keep-goal-hand",
-    ] {
+    // Philosophy variants matched to Void goal_swap=draw2-pick1 remove the Void!=Phil overlap
+    // (0.10), while discard-blind-top carries overlap 0.10; keep-goal-hand adds memory load.
+    let mut ph_d2 = d3_axes.clone();
+    ph_d2.philosophy_mode = "discard-draw2-pick1".to_owned();
+    let ph_d2_mean = evaluate_cqr_mean_bgg(&model, &ph_d2, &ai, &aud).expect("ph d2");
+    assert!(
+        ph_d2_mean > d3_mean,
+        "matching Philosophy to Void goal_swap=draw2-pick1 reduces clause overlap"
+    );
+    let mut prev_ph = ph_d2_mean;
+    for ph in ["discard-draw1-hand", "keep-goal-hand"] {
         let mut ax = d3_axes.clone();
         ax.philosophy_mode = ph.to_owned();
-        assert_eq!(
-            evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud)
-                .expect("philosophy eval")
-                .to_bits(),
-            d3_mean.to_bits(),
-            "philosophy_mode={ph} drifted"
+        let val = evaluate_cqr_mean_bgg(&model, &ax, &ai, &aud).expect("philosophy eval");
+        assert!(
+            val < prev_ph,
+            "philosophy_mode={ph} ({val}) must sit strictly below previous ({prev_ph})"
         );
+        prev_ph = val;
     }
 
-    // 4. goal_swap=draw1-pick-hand and keep-goal-hand stay neutral vs blind-top on both CQR and Coalition.
+    // 4. goal_swap=draw1-pick-hand and keep-goal-hand price incremental teach/memory overhead
+    //    strictly above blind-top on both CQR and Coalition (no free agency/chaos bonuses).
     let mut bt_axes = d3_axes.clone();
     bt_axes.goal_swap = "blind-top".to_owned();
+    bt_axes.philosophy_mode = "discard-blind-top".to_owned();
     let bt_mean = evaluate_cqr_mean_bgg(&model, &bt_axes, &ai, &aud).expect("bt");
     let bt_rs = try_build_ruleset_from_axes(&bt_axes).expect("bt rs");
     let bt_diag = compute_deduction_and_teach_diagnostics(&bt_rs, &slices);
     let bt_poll = predict_bgg_player_count_poll(&bt_rs, &slices);
     let bt_prof =
         translate_telemetry_to_design_profile("bt", "bt", &bt_rs, &slices, &bt_diag, &bt_poll);
+    let mut prev_gs_tm = bt_diag.estimated_teach_minutes;
+    let mut prev_gs_cqr = bt_mean;
     for gs in ["draw1-pick-hand", "keep-goal-hand"] {
-        let mut gs_axes = d3_axes.clone();
+        let mut gs_axes = bt_axes.clone();
         gs_axes.goal_swap = gs.to_owned();
-        assert_eq!(
-            evaluate_cqr_mean_bgg(&model, &gs_axes, &ai, &aud)
-                .expect(gs)
-                .to_bits(),
-            bt_mean.to_bits(),
-            "goal_swap={gs} drifted on CQR"
-        );
+        let gs_mean = evaluate_cqr_mean_bgg(&model, &gs_axes, &ai, &aud).expect(gs);
         let gs_rs = try_build_ruleset_from_axes(&gs_axes).expect("gs rs");
         let gs_diag = compute_deduction_and_teach_diagnostics(&gs_rs, &slices);
         let gs_poll = predict_bgg_player_count_poll(&gs_rs, &slices);
         let gs_prof =
             translate_telemetry_to_design_profile(gs, gs, &gs_rs, &slices, &gs_diag, &gs_poll);
-        assert_eq!(
-            gs_diag.estimated_teach_minutes.to_bits(),
-            bt_diag.estimated_teach_minutes.to_bits(),
-            "goal_swap={gs} drifted on teach_minutes"
+        assert!(
+            gs_diag.estimated_teach_minutes > prev_gs_tm,
+            "goal_swap={gs} teach_minutes must exceed previous"
+        );
+        assert!(
+            gs_mean < prev_gs_cqr,
+            "goal_swap={gs} CQR ({gs_mean}) must sit strictly below previous ({prev_gs_cqr})"
         );
         assert_eq!(
             gs_prof.agency_control.to_bits(),
             bt_prof.agency_control.to_bits(),
-            "goal_swap={gs} drifted on agency_control"
+            "goal_swap={gs} must not inject synthetic agency_control"
         );
         assert_eq!(
             gs_prof.arbitrary_chaos_risk.to_bits(),
             bt_prof.arbitrary_chaos_risk.to_bits(),
-            "goal_swap={gs} drifted on arbitrary_chaos_risk"
+            "goal_swap={gs} must not inject synthetic arbitrary_chaos_risk"
         );
+        prev_gs_tm = gs_diag.estimated_teach_minutes;
+        prev_gs_cqr = gs_mean;
     }
 }
 
@@ -328,8 +337,8 @@ fn ricochet_sanctuary_none_and_solo_narrative_carry_no_unjustified_priors() {
         evaluate_cqr_ruleset_with_debug(&model, &rc_axes, &ai, &aud, None).expect("ricochet");
     let rc_delta = rc_out.raw_mean_bgg - d3_out.raw_mean_bgg;
     assert!(
-        (-0.020..=-0.005).contains(&rc_delta),
-        "ricochet vs stop delta {rc_delta:+.5} outside [-0.020, -0.005]"
+        (-0.025..=-0.008).contains(&rc_delta),
+        "ricochet vs stop delta {rc_delta:+.5} outside [-0.025, -0.008]"
     );
     let rc_rs = try_build_ruleset_from_axes(&rc_axes).expect("rc rs");
     let rc_poll = predict_bgg_player_count_poll(&rc_rs, &slices);

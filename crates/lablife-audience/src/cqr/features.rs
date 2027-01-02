@@ -3,6 +3,8 @@ use super::wave_features::AxisProjections;
 use super::{CqrAudienceSummaryInput, CqrTelemetryInput, js_round, round4};
 use crate::axes::RulesetAxes;
 use crate::error::AudienceResult;
+use crate::overhead::OverheadElasticity;
+use crate::overhead_labyrinth::LABYRINTH_INTRINSIC_CHASSIS_WEIGHT;
 use std::collections::HashSet;
 
 const STANDALONE_GRAPH_AND_TIME_6: [f64; 6] = [0.0, 0.0, 0.0, 0.45, 0.12, 0.25];
@@ -25,7 +27,7 @@ fn compute_pacing(p: &AxisProjections, ai: &CqrTelemetryInput) -> PacingSummary 
         Some(sr) => (0.55 - sr).clamp(0.0, 0.35),
         None => ((90.0 - ai.pacing.clamp(30.0, 100.0)) / 180.0).clamp(0.0, 0.25),
     };
-    let sec_per_turn_4p = p.base_sec_4p + p.wave.sec_4p;
+    let sec_per_turn_4p = p.base_sec_4p + p.overhead.extra_sec_per_turn_4p;
     let est_turns_4p = (ai.turns * 0.93).clamp(10.0, 160.0);
     let play_time_minutes = js_round(((est_turns_4p * sec_per_turn_4p) / 60.0).clamp(10.0, 120.0));
     let brisk_pacing = round4(
@@ -161,12 +163,12 @@ struct LatentMetrics {
 }
 
 fn compute_latent_and_exec(
-    axes: &RulesetAxes,
     p: &AxisProjections,
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
     pacing: &PacingSummary,
     seats: &SeatCurveSummary,
+    elasticity: OverheadElasticity,
 ) -> (LatentMetrics, ExecutionDiagnostics) {
     // Baked v13 constant: hazards=physical-only (neg_mismatch=0, neg_dead_end=1, neg_void=1).
     let neg_channels = 2.0_f64;
@@ -187,47 +189,23 @@ fn compute_latent_and_exec(
     let derived_loss_penalty =
         (0.45 * loss_frac + 0.65 * audience.loss_aversion.clamp(0.0, 1.0)).clamp(0.0, 0.95);
 
-    let computed_teach_min = (4.64
-        + p.turn_teach
-        + p.board_teach
-        + p.hm_teach
-        + match axes.sanctuary_slot.as_str() {
-            "know-how" | "luck" | "philosophy" => 0.14,
-            _ => 0.0,
-        }
-        + p.cmd_teach
-        + p.power_teach
-        + p.fresh_teach
-        + p.swap_teach
-        + p.wave.teach_min)
-        .max(2.5);
-    let teach_extra = (computed_teach_min - 4.64).max(0.0);
-
     let excess_live_void_ratio = (excess_live_void_per_100t / 1.0).clamp(0.0, 1.8);
-    let unprinted_legib_tax = p.hm_legib_tax + p.wave.legib_tax;
 
-    // Baked v13 constant: turn_order=choice (+0.11 weight).
-    let weight = round4(
-        (1.5 + 0.025 * 16.0
-            + 0.11
-            + if p.has_sanctuary { 0.03 } else { 0.0 }
-            + 0.025 * neg_channels.min(2.0)
-            + 0.08 * teach_extra
-            + 0.35 * unprinted_legib_tax)
-            .clamp(1.2, 3.2),
-    );
-    let living_spatial_map = round4(
-        (p.board_spatial + p.fresh_spatial - 0.34 * scaled_exploit_penalty).clamp(0.35, 0.96),
-    );
+    // Freeze `weight` strictly at the shared intrinsic 16-power chassis weight (2.06) so optional
+    // rules clutter/upkeep/overrides can NEVER earn cross-sectional BGG weight credit
+    // (`weight_centered` betaStd = +0.1655).
+    let weight = LABYRINTH_INTRINSIC_CHASSIS_WEIGHT;
+    let living_spatial_map =
+        round4((p.board_spatial - 0.34 * scaled_exploit_penalty).clamp(0.35, 0.96));
+    // Sanctuary keeps its documented anti-take-that protection benefit (+0.02 agency, -0.012 chaos,
+    // +/-0.04 crispness, 0.42 vs 0.48 take-that) because telemetry does not isolate prevented
+    // sabotage sting; all other synthetic option bonuses are stripped so AI play drives separation.
     let agency_control = round4(
         (0.42
             + 0.38 * pacing.empirical_skill
             + p.turn_agency
             + if p.has_sanctuary { 0.02 } else { 0.0 }
             + p.power_agency
-            + p.fresh_agency
-            + p.swap_agency
-            + p.wave.agency
             - 0.18 * pacing.dead_turn_excess
             - 0.35 * mean_sd
             - 0.25 * mean_fizzle
@@ -257,9 +235,7 @@ fn compute_latent_and_exec(
             + 0.22 * derived_loss_penalty
             + 0.32 * scaled_exploit_penalty
             + if p.has_sanctuary { 0.0 } else { 0.012 }
-            + p.cmd_active_chaos
-            + p.swap_chaos
-            + p.wave.chaos)
+            + p.cmd_active_chaos)
             .clamp(0.03, 0.88),
     );
 
@@ -284,17 +260,14 @@ fn compute_latent_and_exec(
                 + 0.16 * character_satire_warmth))
             .clamp(0.0, 1.0),
     );
-    let ergonomic_legibility = round4((0.91 - unprinted_legib_tax).clamp(0.2, 0.98));
+    // Physical card typography/iconography legibility stays decoupled from rule-clause clutter
+    // so overhead is never double-counted between `ergonomic_legibility` and `rule_clutter_incidence`.
+    let ergonomic_legibility = 0.91;
 
-    let rule_clutter_incidence =
-        round4((0.03 + 0.11 * teach_extra + 2.1 * unprinted_legib_tax).clamp(0.0, 1.0));
+    let rule_clutter_incidence = round4(p.overhead.rule_clutter_incidence(elasticity));
     let flat_toothless_incidence = round4((1.15 * scaled_flatness_penalty).clamp(0.0, 1.0));
     let tactical_combo_crispness_centered = round4(
-        (pacing.empirical_skill - 0.58
-            + p.turn_crisp
-            + p.wave.crisp
-            + if p.has_sanctuary { 0.04 } else { -0.04 }
-            + 0.8 * p.swap_agency
+        (pacing.empirical_skill - 0.58 + p.turn_crisp + if p.has_sanctuary { 0.04 } else { -0.04 }
             - 0.4 * mean_fizzle
             - 0.3 * mean_sd)
             .clamp(-0.45, 0.45),
@@ -449,15 +422,16 @@ fn dynamic_tag_flags(p: &AxisProjections) -> DynamicTagFlags {
     }
 }
 
-pub(super) fn project_ruleset_fast(
+pub(super) fn project_ruleset_fast_with_elasticity(
     axes: &RulesetAxes,
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
+    elasticity: OverheadElasticity,
 ) -> AudienceResult<([f64; 76], DynamicTagFlags, ExecutionDiagnostics)> {
     let proj = AxisProjections::parse(axes)?;
     let pacing = compute_pacing(&proj, ai);
     let seats = compute_seat_curves(&proj, &pacing);
-    let (latent, exec) = compute_latent_and_exec(axes, &proj, ai, audience, &pacing, &seats);
+    let (latent, exec) = compute_latent_and_exec(&proj, ai, audience, &pacing, &seats, elasticity);
     let dense76 = assemble_dense76(&latent, &seats);
     let flags = dynamic_tag_flags(&proj);
     Ok((dense76, flags, exec))
@@ -468,7 +442,8 @@ pub fn project_ruleset_internal(
     ai: &CqrTelemetryInput,
     audience: &CqrAudienceSummaryInput,
 ) -> AudienceResult<([f64; 76], HashSet<&'static str>, ExecutionDiagnostics)> {
-    let (dense76, flags, exec) = project_ruleset_fast(axes, ai, audience)?;
+    let (dense76, flags, exec) =
+        project_ruleset_fast_with_elasticity(axes, ai, audience, OverheadElasticity::Empirical1x)?;
     let mut active_tags: HashSet<&'static str> = HashSet::from(STATIC_ACTIVE_TAGS);
     if flags.map_reduction {
         active_tags.insert("m:Map Reduction");

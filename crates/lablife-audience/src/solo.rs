@@ -153,8 +153,12 @@ pub fn try_evaluate_solo_eval_profile(
 
 /// Pure design & telemetry profile for a single 1P Solo mode candidate.
 ///
-/// `weight` records estimated rules complexity (typically `1.0..=5.0`) for downstream UI and
-/// portfolio diagnostics; cohort rating math uses `teach_minutes` and `upkeep_friction` directly.
+/// `weight` and `teach_minutes` are retained for UI and portfolio diagnostics; cohort rating math
+/// prices optional-rule complexity smoothly and solely through `upkeep_friction` (zero `4.0m`
+/// teach dead-zone cliff and zero double-stacking against `0.045 * extra_rules_count`, aligning
+/// 4 extra rules at `-0.145 BGG` with the empirical 1P upkeep-bloat anchor `-0.1516 BGG` in
+/// `solo-cqr-v3-calibration.json`). Respects the double-sided hex-card tracker constraint and
+/// keeps the 1 vs. 2 vs. 4 solo mode count open pending human playtesting.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoloModeProfile {
@@ -280,7 +284,10 @@ fn score_solo_mode_bgg_finite(p: &SoloModeProfile) -> SoloAudienceResult {
     }
 
     let brisk = (1.0 - (play_time_min - 20.0).max(0.0) / 40.0).clamp(0.0, 1.0);
-    let teach_pen = (teach_minutes - 4.0).max(0.0) * 0.12;
+    // Smooth single-channel rule-overhead pricing via `upkeep_friction` (applied to all 3 solo
+    // cohorts including `automa_skeptic` at -1.15); removes the legacy `teach_minutes > 4.0`
+    // dead-zone cliff without double-stacking on top of `0.045 * extra_rules_count`.
+    let _ = teach_minutes;
 
     let puzzle_tactician = (6.15
         + 0.72 * agency_score
@@ -299,7 +306,6 @@ fn score_solo_mode_bgg_finite(p: &SoloModeProfile) -> SoloAudienceResult {
         + 0.28 * tension_score
         + win_sweet_bonus
         - 0.85 * upkeep_friction
-        - teach_pen
         - 0.5 * byos_pen)
         .clamp(3.0, 9.2);
 
