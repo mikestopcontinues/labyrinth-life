@@ -1,7 +1,9 @@
 use super::types::{SnapshotCtx, cell_has_skill_data};
+use lablife_audience::{RulesetAxes, try_build_ruleset_from_axes};
 use lablife_lab::surrogate::{
     BoardId, EXACT_ENUM_THRESHOLD, FeaturePlanSpec, GridConfig, Mulberry32, NEIGHBOR_CAP_PER_BOARD,
-    NEIGHBOR_LEADERS_PER_BOARD, PROBE_TOTAL_BUDGET, rule_only_key,
+    NEIGHBOR_LEADERS_PER_BOARD, NormalizedAxes, PROBE_TOTAL_BUDGET, SparseRow, TargetRangeConfig,
+    format_decoupled_label, full_key, rule_only_key,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -15,10 +17,132 @@ pub(super) struct ActivePoolStage {
     pub(super) measured_targets_by_rule: HashMap<String, Vec<(usize, i16)>>,
     pub(super) measured_keys_by_board: HashMap<BoardId, HashSet<String>>,
     pub(super) pool: Vec<GridConfig>,
+    /// Parallel to `pool` (`in_active_sweep[c.idx]`): `true` iff `c` belongs to the current
+    /// `sweep-config.json` mask; `false` for historically measured configs retained solely so
+    /// published evidence in `mp-sweep.sqlite` never disappears when options are unchecked.
+    pub(super) in_active_sweep: Vec<bool>,
 }
 
-/// Stage 1: Builds the active evaluation pool (1 row per unique ruleset) plus the WAL
-/// feature-plan expansion and per-rule measured target index.
+fn sk_slug_for_axes(n: &NormalizedAxes<'_>) -> String {
+    let sm_slug = match n.sanctuary_mode {
+        "self-or-perim" => "sr",
+        "self-and-perim" => "sp",
+        "card-only" => "co",
+        "self-or-card" => "sc",
+        "self-and-card" => "ac",
+        _ => "nn",
+    };
+    let lk_slug = match n.luck {
+        "draw3-keep3" => "d3",
+        "draw2-keep3" => "d2",
+        "replace-hand" => "rh",
+        _ => "ls",
+    };
+    let ph_slug = match n.philosophy_mode {
+        "discard-blind-top" => "pb",
+        "discard-draw2-pick1" => "p2",
+        "discard-draw1-hand" => "p1",
+        "keep-goal-hand" => "pk",
+        _ => "ps",
+    };
+    match n.sanctuary_slot {
+        "none" => format!("{lk_slug}-{ph_slug}-none"),
+        "know-how" => format!("{lk_slug}-{ph_slug}-kh-{sm_slug}"),
+        "luck" => format!("lk-{ph_slug}-{sm_slug}"),
+        "philosophy" => format!("ph-{lk_slug}-{sm_slug}"),
+        _ => format!("{lk_slug}-{ph_slug}-{}", n.sanctuary_slot),
+    }
+}
+
+fn extra_slug_for_axes(n: &NormalizedAxes<'_>) -> String {
+    let mut s = String::new();
+    if n.fresh_hex == "once-per-turn" {
+        s.push_str("-fh1");
+    }
+    match n.goal_swap {
+        "draw2-pick1" => s.push_str("-gd2"),
+        "draw1-pick-hand" => s.push_str("-gd1"),
+        _ => {}
+    }
+    match n.stealth_mode {
+        "white-or-same-card" => s.push_str("-sws"),
+        "same-card-only" => s.push_str("-ssc"),
+        "local-teleport" => s.push_str("-slt"),
+        _ => {}
+    }
+    match n.charm_mode {
+        "peek-and-swap" => s.push_str("-cps"),
+        "flip-and-peek" => s.push_str("-cfp"),
+        _ => {}
+    }
+    match n.chapters_mode {
+        "midlife-50" => s.push_str("-c50"),
+        "late-twist-66" => s.push_str("-c66"),
+        "three-act-33-66" => s.push_str("-c33"),
+        _ => {}
+    }
+    match n.side_hustle_mode {
+        "luck-only" => s.push_str("-shl"),
+        "know-how-only" => s.push_str("-shk"),
+        "greed-only" => s.push_str("-shg"),
+        _ => {}
+    }
+    if n.greed_reinvention == "on" {
+        s.push_str("-gr");
+    }
+    s
+}
+
+pub(super) fn make_historical_grid_config(
+    raw_axes: &RulesetAxes,
+    target_range: TargetRangeConfig,
+) -> Option<GridConfig> {
+    let norm = NormalizedAxes::from_axes(raw_axes);
+    let board = BoardId::from_str_opt(norm.board)?;
+    let axes = norm.into_key_ruleset_axes();
+    let ruleset = try_build_ruleset_from_axes(&axes).ok()?;
+    let mut targets_by_p = [0i16; 7];
+    for (p, def) in [(2, 24), (3, 20), (4, 18), (5, 16), (6, 15)] {
+        targets_by_p[p] = def.clamp(target_range.min, target_range.max);
+    }
+    let hm_slug = if norm.hazard_move == "stop" {
+        "st"
+    } else {
+        "rc"
+    };
+    let sk_slug = sk_slug_for_axes(&norm);
+    let extra_slug = extra_slug_for_axes(&norm);
+    let id = format!(
+        "mp-{}-{hm_slug}-{sk_slug}-{}{extra_slug}-opt",
+        board.as_str(),
+        norm.command,
+    );
+    let target_seg = "opt".to_owned();
+    let key = full_key(&axes, &target_seg);
+    let label = format_decoupled_label(&axes, board, &targets_by_p);
+    // `sparse` is populated right after Stage 2.5 once `targets_by_p` is finalized against `fp_owned`.
+    Some(GridConfig {
+        idx: 0,
+        id,
+        key,
+        label,
+        board,
+        ladder_id: target_seg.clone(),
+        target_seg,
+        targets_by_p,
+        coherent: true,
+        axes,
+        ruleset,
+        sparse: SparseRow {
+            idx: Vec::new(),
+            val: Vec::new(),
+        },
+    })
+}
+
+/// Stage 1: Builds the active evaluation pool (1 row per unique ruleset) plus ALL historically
+/// measured configs outside the active `sweep-config.json` mask (marked `in_active_sweep = false`
+/// so downstream acquisition strictly ignores them while `mp-sweep.sqlite` retains full evidence).
 #[allow(clippy::if_not_else)]
 pub(super) fn build_active_pool(
     ctx: &SnapshotCtx<'_>,
@@ -37,11 +161,12 @@ pub(super) fn build_active_pool(
         0x27d4_eb2fu32 ^ ((ctx.iteration.wrapping_add(1) as u32).wrapping_mul(2_246_822_519)),
     );
 
-    // Pre-index measured targets per `rule_only_key`
+    // Pre-index measured targets and one representative `RulesetAxes` per `rule_only_key`
     let t_min = ctx.space.target_range.min;
     let t_max = ctx.space.target_range.max;
     let coarse_step = ctx.space.target_range.coarse_step;
     let mut measured_targets_by_rule: HashMap<String, Vec<(usize, i16)>> = HashMap::new();
+    let mut rep_axes_by_rule: HashMap<String, &RulesetAxes> = HashMap::new();
     for h in ctx.measured.values() {
         if h.row.games_per_match == 0 && h.uncertainty.sym_games == 0 {
             continue;
@@ -49,11 +174,13 @@ pub(super) fn build_active_pool(
         let p = h.row.players.clamp(2, 6);
         let t = h.row.target;
         let rk = rule_only_key(&h.row.axes);
+        rep_axes_by_rule.entry(rk.clone()).or_insert(&h.row.axes);
         measured_targets_by_rule.entry(rk).or_default().push((p, t));
     }
 
     let mut pool_map: HashMap<String, GridConfig> = HashMap::new();
     let mut pool_keys_set: HashSet<String> = HashSet::new();
+    let mut active_keys_set: HashSet<String> = HashSet::new();
     let mut measured_keys_by_board: HashMap<BoardId, HashSet<String>> = BoardId::ALL
         .into_iter()
         .map(|b| (b, HashSet::new()))
@@ -66,6 +193,7 @@ pub(super) fn build_active_pool(
             {
                 s.insert(c.key.clone());
             }
+            active_keys_set.insert(c.key.clone());
             pool_keys_set.insert(c.key.clone());
             pool_map.insert(c.key.clone(), c);
         }
@@ -77,6 +205,7 @@ pub(super) fn build_active_pool(
             if let Some(s) = measured_keys_by_board.get_mut(&c.board) {
                 s.insert(c.key.clone());
             }
+            active_keys_set.insert(c.key.clone());
             pool_keys_set.insert(c.key.clone());
             pool_map.insert(c.key.clone(), c.clone());
         }
@@ -91,6 +220,7 @@ pub(super) fn build_active_pool(
                     if let Some(parsed) = ctx.space.parse_active_key(k)
                         && parsed.board == bd
                     {
+                        active_keys_set.insert(parsed.key.clone());
                         pool_keys_set.insert(parsed.key.clone());
                         pool_map.insert(parsed.key.clone(), parsed);
                     }
@@ -156,6 +286,7 @@ pub(super) fn build_active_pool(
                     }
                     for nb in it.by_ref() {
                         if pool_keys_set.insert(nb.key.clone()) {
+                            active_keys_set.insert(nb.key.clone());
                             pool_map.insert(nb.key.clone(), nb);
                             added += 1;
                             progressed = true;
@@ -181,6 +312,7 @@ pub(super) fn build_active_pool(
                 else {
                     break;
                 };
+                active_keys_set.insert(c.key.clone());
                 pool_keys_set.insert(c.key.clone());
                 pool_map.insert(c.key.clone(), c);
                 added += 1;
@@ -188,10 +320,43 @@ pub(super) fn build_active_pool(
         }
     }
 
+    // Retain 100% of historically measured configs outside the active sweep mask (and in LAZY
+    // mode, catch any active Sym-only scout missed by `find_active_measured_configs`).
+    let mut skipped_historical = 0usize;
+    for (rk, rep_ax) in rep_axes_by_rule {
+        let key = format!("{rk}|opt");
+        if pool_keys_set.contains(&key) {
+            continue;
+        }
+        if is_lazy_mode && let Some(active_cfg) = ctx.space.parse_active_key(&key) {
+            if let Some(s) = measured_keys_by_board.get_mut(&active_cfg.board) {
+                s.insert(active_cfg.key.clone());
+            }
+            active_keys_set.insert(active_cfg.key.clone());
+            pool_keys_set.insert(active_cfg.key.clone());
+            pool_map.insert(active_cfg.key.clone(), active_cfg);
+            continue;
+        }
+        if let Some(hist_cfg) = make_historical_grid_config(rep_ax, ctx.space.target_range) {
+            pool_keys_set.insert(hist_cfg.key.clone());
+            pool_map.insert(hist_cfg.key.clone(), hist_cfg);
+        } else {
+            skipped_historical += 1;
+        }
+    }
+    if skipped_historical > 0 {
+        eprintln!(
+            "[iter {}] WARNING: skipped {skipped_historical} historically measured ruleset(s) failing v13 coherence/board parsing",
+            ctx.iteration
+        );
+    }
+
     let mut pool: Vec<GridConfig> = pool_map.into_values().collect();
     pool.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut in_active_sweep = Vec::with_capacity(pool.len());
     for (i, c) in pool.iter_mut().enumerate() {
         c.idx = i;
+        in_active_sweep.push(active_keys_set.contains(&c.key));
     }
 
     ActivePoolStage {
@@ -204,5 +369,6 @@ pub(super) fn build_active_pool(
         measured_targets_by_rule,
         measured_keys_by_board,
         pool,
+        in_active_sweep,
     }
 }

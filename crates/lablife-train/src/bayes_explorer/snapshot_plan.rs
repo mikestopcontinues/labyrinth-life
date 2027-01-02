@@ -86,6 +86,7 @@ pub(super) fn build_snapshot_plan(
     carry_over_by_board: &mut HashMap<BoardId, Vec<String>>,
 ) -> PlanStageOutput {
     let pool = &pool_stage.pool;
+    let in_active_sweep = &pool_stage.in_active_sweep;
     let active_boards = &ctx.space.boards;
     let max_cell_n = ctx.sweep_cfg.sampler.max_cell_n;
     let t_min = pool_stage.t_min;
@@ -95,12 +96,15 @@ pub(super) fn build_snapshot_plan(
     let post_and_slices = &stage3.post_and_slices;
     let primary_bgg_by_ci = &stage45.primary_bgg_by_ci;
 
-    // Per-board incumbent 95% LCB
+    // Per-board incumbent 95% LCB (strictly scoped to the active sweep mask)
     let mut lcb_star: HashMap<BoardId, f64> = BoardId::ALL
         .into_iter()
         .map(|b| (b, f64::NEG_INFINITY))
         .collect();
     for s in stats_per_cfg {
+        if !in_active_sweep[s.ci] {
+            continue;
+        }
         let bd = pool[s.ci].board;
         if pool[s.ci].coherent && s.p_gate_pass >= 0.8 && s.min_cell_n > 0 {
             let entry = lcb_star.entry(bd).or_insert(f64::NEG_INFINITY);
@@ -113,7 +117,7 @@ pub(super) fn build_snapshot_plan(
         if !lcb_star[&bd].is_finite() {
             let best_l = stats_per_cfg
                 .iter()
-                .filter(|s| pool[s.ci].board == bd)
+                .filter(|s| in_active_sweep[s.ci] && pool[s.ci].board == bd)
                 .map(|s| s.j_ci90[0])
                 .fold(f64::NEG_INFINITY, f64::max);
             lcb_star.insert(bd, if best_l.is_finite() { best_l } else { 70.0 });
@@ -148,6 +152,9 @@ pub(super) fn build_snapshot_plan(
         stats_per_cfg
             .iter()
             .filter_map(|s| {
+                if !in_active_sweep[s.ci] {
+                    return None;
+                }
                 let bd = pool[s.ci].board;
                 let cells = &post_and_slices[s.ci].0;
                 if is_pruned_scout_rule(cells, s.p_gate_pass) {
@@ -174,6 +181,10 @@ pub(super) fn build_snapshot_plan(
     );
 
     for s in stats_per_cfg {
+        // Hard invariant: GPU acquisition NEVER scores or samples configs outside the active mask.
+        if !in_active_sweep[s.ci] {
+            continue;
+        }
         let c = &pool[s.ci];
         let c_arc = Arc::new(c.clone());
         let bd = c.board;
@@ -375,7 +386,12 @@ pub(super) fn build_snapshot_plan(
     for &bd in active_boards {
         let mut bd_passing: Vec<&CfgStat> = stats_per_cfg
             .iter()
-            .filter(|s| pool[s.ci].board == bd && pool[s.ci].coherent && s.p_gate_pass >= 0.5)
+            .filter(|s| {
+                in_active_sweep[s.ci]
+                    && pool[s.ci].board == bd
+                    && pool[s.ci].coherent
+                    && s.p_gate_pass >= 0.5
+            })
             .collect();
         bd_passing.sort_by(|a, b| {
             b.ai_mean
@@ -410,7 +426,7 @@ pub(super) fn build_snapshot_plan(
     let mut unmeasured_indices: Vec<usize> = stats_per_cfg
         .iter()
         .enumerate()
-        .filter_map(|(idx, s)| (!s.rule_has_wal_games).then_some(idx))
+        .filter_map(|(idx, s)| (!s.rule_has_wal_games && in_active_sweep[s.ci]).then_some(idx))
         .collect();
 
     for &bd in active_boards {

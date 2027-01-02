@@ -80,6 +80,7 @@ pub(super) async fn compute_and_publish(
         is_lazy_mode,
         pool_len,
         total_measured_configs,
+        historical_measured_configs,
         total_cartesian,
         measured_by_board,
         headline_board,
@@ -156,6 +157,7 @@ pub(super) async fn compute_and_publish(
             ctx,
             &pool_stage.fp_owned,
             &pool_stage.pool,
+            &pool_stage.in_active_sweep,
             &pool_stage.measured_targets_by_rule,
             &stage3,
         )?;
@@ -222,7 +224,7 @@ pub(super) async fn compute_and_publish(
         let mut ranked_headline: Vec<&CfgStat> = stage45
             .stats_per_cfg
             .iter()
-            .filter(|s| pool[s.ci].board == headline_board)
+            .filter(|s| pool_stage.in_active_sweep[s.ci] && pool[s.ci].board == headline_board)
             .collect();
         ranked_headline.sort_by(|a, b| {
             usize::from(pool[b.ci].coherent && b.p_gate_pass >= 0.5)
@@ -243,6 +245,7 @@ pub(super) async fn compute_and_publish(
             "iteration": ctx.iteration,
             "activeGridSize": pool_stage.total_cartesian,
             "measuredConfigs": rows_out.total_measured_configs,
+            "historicalMeasuredConfigs": rows_out.historical_measured_configs,
             "totalGames": ctx.total_games,
             "totalLeaves": ctx.total_leaves,
             "throughputEvalsPerSec": ctx.last_evals_per_sec.round() as u64,
@@ -277,6 +280,7 @@ pub(super) async fn compute_and_publish(
             "configUpdatedAt": ctx.sweep_cfg.updated_at,
             "activeGridSize": pool_stage.total_cartesian,
             "measuredConfigs": rows_out.total_measured_configs,
+            "historicalMeasuredConfigs": rows_out.historical_measured_configs,
             "measuredCells": rows_out.total_measured_cells,
             "totalCells": pool_stage.total_cartesian * PRIMARY_PLAYERS.len(),
             "walCellCount": ctx.measured.len(),
@@ -332,7 +336,10 @@ pub(super) async fn compute_and_publish(
                     .stats_per_cfg
                     .iter()
                     .filter(|s| {
-                        pool[s.ci].board == bd && pool[s.ci].coherent && s.p_gate_pass >= 0.5
+                        pool_stage.in_active_sweep[s.ci]
+                            && pool[s.ci].board == bd
+                            && pool[s.ci].coherent
+                            && s.p_gate_pass >= 0.5
                     })
                     .max_by(|a, b| a.j_mean.total_cmp(&b.j_mean));
                 if let Some(t) = top {
@@ -489,6 +496,7 @@ pub(super) async fn compute_and_publish(
             pool_stage.is_lazy_mode,
             pool_len,
             rows_out.total_measured_configs,
+            rows_out.historical_measured_configs,
             pool_stage.total_cartesian,
             rows_out.measured_by_board,
             headline_board,
@@ -521,7 +529,7 @@ pub(super) async fn compute_and_publish(
     let sql_ms = t_sql.elapsed().as_secs_f64() * 1000.0;
     let ms = t_snap.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
-        "[iter {}] RUST sqlite publish #{seq} ({}, {}, pool={pool_len}, rows={}, dirty={}/{}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (O:{} PM18:{}) | games={} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
+        "[iter {}] RUST sqlite publish #{seq} ({}, {}, pool={pool_len}, rows={}, dirty={}/{}, models={}) in {ms:.0}ms (prep={prep_ms:.0}ms[fit={fit_ms:.0} t25={t25_ms:.0} t3={t3_ms:.0} aud={t4_ms:.0}] json={json_ms:.0}ms sql={sql_ms:.0}ms) | meas={total_measured_configs}/{total_cartesian} (hist={historical_measured_configs}, O:{} PM18:{}) | games={} | {} Top5={best_j_mean:.2} [{:.2},{:.2}] | CI90w={frontier_width_mean:.2} | HV={pareto_hv:.1} | Best={best_id}",
         ctx.iteration,
         ctx.status,
         if is_lazy_mode { "LAZY" } else { "EXACT" },

@@ -14,6 +14,8 @@ mod target_opt;
 mod types;
 
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod tests;
 
 pub use canaries::{

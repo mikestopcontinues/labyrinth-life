@@ -7,7 +7,7 @@ use lablife_audience::{
     rank_permutations_on_audience_pareto_frontier,
 };
 use lablife_lab::surrogate::{
-    FeaturePlanSpec, GridConfig, MetricId, PRIMARY_PLAYERS, SparseRow, TOP_K_KITS,
+    BoardId, FeaturePlanSpec, GridConfig, MetricId, PRIMARY_PLAYERS, SparseRow, TOP_K_KITS,
     fit_weighted_ridge_sparse, pack_beta_f32, pack_csr_matrix, quantile, rule_only_key,
 };
 use lablife_store::mp::SqliteSurrogateRow;
@@ -28,10 +28,12 @@ pub(super) struct AudienceStageOutput {
 /// - Stage 4: Parallel exact Audience evaluation per active board, BGG CQR v3 evaluations,
 ///   and `players=0` Audience Ridge surrogates across the Active Evaluation Pool.
 /// - Stage 5: Correlated Joint5 draws, per-board `P(Pareto)` / `P(Top-K)`, and `CfgStat` rollups.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_stage4_and_stage5(
     ctx: &SnapshotCtx<'_>,
     fp: &FeaturePlanSpec,
     pool: &[GridConfig],
+    in_active_sweep: &[bool],
     measured_targets_by_rule: &HashMap<String, Vec<(usize, i16)>>,
     stage3: &Stage3Output,
 ) -> Result<AudienceStageOutput> {
@@ -41,18 +43,15 @@ pub(super) fn run_stage4_and_stage5(
     let s_draws = stage3.s_draws;
     let post_and_slices = &stage3.post_and_slices;
 
-    // 4. Parallel exact Audience evaluation per active board + players=0 Audience Ridge Surrogates
+    // 4. Parallel exact Audience evaluation per board (active and inactive historical cohorts
+    // ranked separately so active `pareto_audience` flags stay pure while every historical row
+    // — including unchecked boards — receives exact audience metrics).
     let mut aud_by_key: HashMap<String, RankedAudienceResult> = HashMap::with_capacity(pool.len());
-    for &bd in active_boards {
-        let bd_indices: Vec<usize> = pool
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| (c.board == bd).then_some(i))
-            .collect();
-        if bd_indices.is_empty() {
-            continue;
+    let mut eval_audience_group = |indices: &[usize]| {
+        if indices.is_empty() {
+            return;
         }
-        let inputs: Vec<AudienceInput<'_>> = bd_indices
+        let inputs: Vec<AudienceInput<'_>> = indices
             .iter()
             .map(|&i| AudienceInput {
                 permutation_id: &pool[i].key,
@@ -64,6 +63,20 @@ pub(super) fn run_stage4_and_stage5(
         for r in rank_permutations_on_audience_pareto_frontier(&inputs, ctx.cohort_deck) {
             aud_by_key.insert(r.permutation_id.clone(), r);
         }
+    };
+    for bd in BoardId::ALL {
+        let active_indices: Vec<usize> = pool
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (c.board == bd && in_active_sweep[i]).then_some(i))
+            .collect();
+        eval_audience_group(&active_indices);
+        let inactive_indices: Vec<usize> = pool
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (c.board == bd && !in_active_sweep[i]).then_some(i))
+            .collect();
+        eval_audience_group(&inactive_indices);
     }
 
     // Compute exact unified BGG CQR v3 evaluations in parallel across the entire Active Pool!
@@ -270,7 +283,7 @@ pub(super) fn run_stage4_and_stage5(
         let bd_idxs: Vec<usize> = pool
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| (c.board == bd).then_some(i))
+            .filter_map(|(i, c)| (c.board == bd && in_active_sweep[i]).then_some(i))
             .collect();
         for s in 0..s_draws {
             draw_ranks.clear();

@@ -18,6 +18,7 @@ pub(super) struct ConfigRowsOutput {
     pub(super) sqlite_config_rows: Vec<SqliteConfigRow>,
     pub(super) measured_by_board: HashMap<BoardId, usize>,
     pub(super) total_measured_configs: usize,
+    pub(super) historical_measured_configs: usize,
     pub(super) total_measured_cells: usize,
     pub(super) settled_count: usize,
 }
@@ -48,12 +49,14 @@ pub(super) fn build_config_rows(
             let cells = &post_and_slices[s.ci].0;
             let aud = &stage45.aud_by_key[&c.key];
             let is_meas = s.rule_has_wal_games;
-            let all_settled = is_pruned_scout_rule(cells, s.p_gate_pass)
+            let in_active = pool_stage.in_active_sweep[s.ci];
+            let all_settled = !in_active
+                || is_pruned_scout_rule(cells, s.p_gate_pass)
                 || PRIMARY_PLAYERS.iter().enumerate().all(|(pi, &p)| {
                     let pc = &cells[pi];
                     pc.ec_n >= cap_for_players(max_cell_n, p) || is_pruned_scout_cell(pc)
                 });
-            let bucket = if all_settled {
+            let bucket = if !in_active || all_settled {
                 "settled"
             } else if plan_stage.cfg_front_score[s.ci] >= plan_stage.cfg_equal_score[s.ci]
                 && s.p_gate_pass >= 0.4
@@ -252,6 +255,7 @@ pub(super) fn build_config_rows(
 
             let bayes_json = serde_json::json!({
                 "source": if is_meas { "measured" } else { "surrogate" },
+                "inActiveSweep": in_active,
                 "joint5Mean": round_n(s.j_mean, 100.0),
                 "joint5Sd": round_n(s.j_sd, 100.0),
                 "joint5Ci90": [round_n(s.j_ci90[0], 100.0), round_n(s.j_ci90[1], 100.0)],
@@ -320,24 +324,37 @@ pub(super) fn build_config_rows(
                 bayes_json: bayes_json.to_string(),
                 detail_json: detail_json.to_string(),
             };
-            Ok((row, is_meas.then_some(c.board), local_meas_cells, all_settled))
+            Ok((
+                row,
+                is_meas,
+                in_active,
+                c.board,
+                local_meas_cells,
+                all_settled,
+            ))
         })
         .collect::<Result<Vec<_>>>()?;
 
     let mut measured_by_board: HashMap<BoardId, usize> =
         BoardId::ALL.into_iter().map(|b| (b, 0)).collect();
     let mut total_measured_configs = 0usize;
+    let mut historical_measured_configs = 0usize;
     let mut total_measured_cells = 0usize;
     let mut settled_count = 0usize;
     let mut sqlite_config_rows: Vec<SqliteConfigRow> = Vec::with_capacity(built_rows.len());
-    for (row, meas_bd, mc, is_set) in built_rows {
-        if let Some(bd) = meas_bd {
-            *measured_by_board.entry(bd).or_insert(0) += 1;
-            total_measured_configs += 1;
+    for (row, is_meas, in_active, bd, mc, is_set) in built_rows {
+        if is_meas {
+            historical_measured_configs += 1;
+            if in_active {
+                *measured_by_board.entry(bd).or_insert(0) += 1;
+                total_measured_configs += 1;
+            }
         }
-        total_measured_cells += mc;
-        if is_set {
-            settled_count += 1;
+        if in_active {
+            total_measured_cells += mc;
+            if is_set {
+                settled_count += 1;
+            }
         }
         sqlite_config_rows.push(row);
     }
@@ -346,6 +363,7 @@ pub(super) fn build_config_rows(
         sqlite_config_rows,
         measured_by_board,
         total_measured_configs,
+        historical_measured_configs,
         total_measured_cells,
         settled_count,
     })
@@ -375,10 +393,32 @@ pub(super) fn build_target_curve_rows(
             .to_persist
             .iter()
             .copied()
-            .filter(|&idx| pool[stats_per_cfg[idx].ci].board == bd)
+            .filter(|&idx| {
+                let ci = stats_per_cfg[idx].ci;
+                pool_stage.in_active_sweep[ci] && pool[ci].board == bd
+            })
             .collect();
         bd_stats.sort_by(|&a, &b| stats_per_cfg[b].j_mean.total_cmp(&stats_per_cfg[a].j_mean));
         for idx in bd_stats.into_iter().take(250) {
+            curve_persist_set.insert(stats_per_cfg[idx].ci);
+        }
+    }
+    // Keep curves warm for top historically measured leaders even when outside the active mask.
+    for bd in BoardId::ALL {
+        let mut hist_stats: Vec<usize> = plan_stage
+            .to_persist
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                let s = &stats_per_cfg[idx];
+                !pool_stage.in_active_sweep[s.ci]
+                    && s.rule_has_wal_games
+                    && pool[s.ci].board == bd
+                    && !curve_persist_set.contains(&s.ci)
+            })
+            .collect();
+        hist_stats.sort_by(|&a, &b| stats_per_cfg[b].j_mean.total_cmp(&stats_per_cfg[a].j_mean));
+        for idx in hist_stats.into_iter().take(100) {
             curve_persist_set.insert(stats_per_cfg[idx].ci);
         }
     }
