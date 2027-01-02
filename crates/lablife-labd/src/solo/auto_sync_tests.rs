@@ -399,3 +399,87 @@ async fn remote_probe_cmd_executes_cleanly_and_excludes_shm() -> TestResult {
     assert_eq!(p1, run_probe().await?.ok_or("expected parsed probe")?);
     Ok(())
 }
+
+#[tokio::test]
+async fn checking_preserves_settled_health_and_disabled_manual_sync_stays_disabled() -> TestResult {
+    let tmp = tempdir()?;
+    let data = tmp.path();
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let tracker = AutoSoloSyncTracker::new(true, 60);
+
+    // Move to offline.
+    assert_eq!(
+        run_auto_sync_tick(
+            data,
+            &lock,
+            &tracker,
+            300,
+            || async { Err("offline".to_owned()) },
+            |_stem, _g| async { Ok(String::new()) },
+        )
+        .await,
+        TickOutcome::Offline {
+            consecutive_failures: 1
+        }
+    );
+    assert_eq!(tracker.fingerprint_part(), "auto-sync:offline:none");
+
+    // During `Checking` on a failing retry, fingerprint MUST stay `offline` (no flap).
+    let during_fail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let cap_fail = Arc::clone(&during_fail);
+    let _ = run_auto_sync_tick(
+        data,
+        &lock,
+        &tracker,
+        300,
+        || {
+            if let Ok(mut slot) = cap_fail.lock() {
+                *slot = tracker.fingerprint_part();
+            }
+            async { Err("still offline".to_owned()) }
+        },
+        |_stem, _g| async { Ok(String::new()) },
+    )
+    .await;
+    assert_eq!(
+        during_fail.lock().ok().as_deref().map(String::as_str),
+        Some("auto-sync:offline:none")
+    );
+    assert_eq!(tracker.fingerprint_part(), "auto-sync:offline:none");
+
+    // During `Checking` on recovery, stays `offline` mid-probe then transitions cleanly to `online`.
+    let during_ok = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let cap_ok = Arc::clone(&during_ok);
+    assert_eq!(
+        run_auto_sync_tick(
+            data,
+            &lock,
+            &tracker,
+            300,
+            || {
+                if let Ok(mut slot) = cap_ok.lock() {
+                    *slot = tracker.fingerprint_part();
+                }
+                async { Ok(mk_probe(None, None, None, None, None, None, None)) }
+            },
+            |_stem, _g| async { Ok(String::new()) },
+        )
+        .await,
+        TickOutcome::UpToDate
+    );
+    assert_eq!(
+        during_ok.lock().ok().as_deref().map(String::as_str),
+        Some("auto-sync:offline:none")
+    );
+    assert_eq!(tracker.fingerprint_part(), "auto-sync:online:none");
+
+    // Manual sync while auto-sync is disabled preserves `AutoSyncState::Disabled`.
+    let disabled = AutoSoloSyncTracker::new(false, 60);
+    disabled.record_manual_sync_success(data, "2027-01-02T14:00:00Z".to_owned(), None);
+    assert_eq!(disabled.snapshot().state, AutoSyncState::Disabled);
+    assert_eq!(
+        disabled.fingerprint_part(),
+        "auto-sync:disabled:2027-01-02T14:00:00Z"
+    );
+    Ok(())
+}

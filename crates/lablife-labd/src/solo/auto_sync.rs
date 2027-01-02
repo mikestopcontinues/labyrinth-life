@@ -107,6 +107,9 @@ impl AutoSoloSyncStatus {
 pub struct AutoSoloSyncTracker {
     enabled: bool,
     status: StdMutex<AutoSoloSyncStatus>,
+    /// Tracks settled coarse health separately from transient `Checking` so `offline -> checking ->
+    /// offline` never flaps `liveSync` fingerprints.
+    settled_health: StdMutex<&'static str>,
     last_synced_probe: StdMutex<Option<RemoteSoloProbe>>,
     last_wal_pull_epoch_secs: StdMutex<Option<i64>>,
     consecutive_failures: StdMutex<u32>,
@@ -118,6 +121,7 @@ impl AutoSoloSyncTracker {
         Self {
             enabled,
             status: StdMutex::new(AutoSoloSyncStatus::initial(enabled, poll_interval_secs)),
+            settled_health: StdMutex::new(if enabled { "online" } else { "disabled" }),
             last_synced_probe: StdMutex::new(None),
             last_wal_pull_epoch_secs: StdMutex::new(None),
             consecutive_failures: StdMutex::new(0),
@@ -171,24 +175,21 @@ impl AutoSoloSyncTracker {
             .clone()
     }
 
-    /// Coarse fingerprint string for `liveSync` (`screens.solo`): includes coarse health and
-    /// `lastSyncedAt` (never `lastCheckedAt`) so UI recovers cleanly without 60s cache churn.
+    /// Coarse fingerprint string for `liveSync` (`screens.solo`): uses settled health (ignoring
+    /// transient `Checking`) and `lastSyncedAt` (never `lastCheckedAt`) so UI never flaps.
     #[must_use]
     pub fn fingerprint_part(&self) -> String {
-        let st = self
-            .status
+        let coarse = *self
+            .settled_health
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let coarse = match st.state {
-            AutoSyncState::Disabled => "disabled",
-            AutoSyncState::Syncing => "syncing",
-            AutoSyncState::Offline | AutoSyncState::Error => "offline",
-            AutoSyncState::Idle
-            | AutoSyncState::Checking
-            | AutoSyncState::UpToDate
-            | AutoSyncState::Synced => "online",
-        };
-        let synced = st.last_synced_at.as_deref().unwrap_or("none");
+        let synced = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_synced_at
+            .clone()
+            .unwrap_or_else(|| "none".to_owned());
         format!("auto-sync:{coarse}:{synced}")
     }
 
@@ -213,6 +214,34 @@ impl AutoSoloSyncTracker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .state = state;
+        match state {
+            AutoSyncState::Disabled => {
+                *self
+                    .settled_health
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = "disabled";
+            }
+            AutoSyncState::Syncing => {
+                *self
+                    .settled_health
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = "syncing";
+            }
+            AutoSyncState::Offline | AutoSyncState::Error => {
+                *self
+                    .settled_health
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = "offline";
+            }
+            AutoSyncState::Idle | AutoSyncState::UpToDate | AutoSyncState::Synced => {
+                *self
+                    .settled_health
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = "online";
+            }
+            // Keep prior settled health during transient `Checking`.
+            AutoSyncState::Checking => {}
+        }
     }
 
     fn record_up_to_date(&self, checked_at: String, probe: RemoteSoloProbe, keep_prev_probe: bool) {
@@ -227,6 +256,10 @@ impl AutoSoloSyncTracker {
         }
         st.last_error = None;
         drop(st);
+        *self
+            .settled_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = "online";
         if !keep_prev_probe {
             *self
                 .last_synced_probe
@@ -256,7 +289,11 @@ impl AutoSoloSyncTracker {
             .status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.state = AutoSyncState::Synced;
+        st.state = if self.enabled {
+            AutoSyncState::Synced
+        } else {
+            AutoSyncState::Disabled
+        };
         st.last_checked_at = Some(synced_at.clone());
         st.last_synced_at = Some(synced_at.clone());
         if let Some(iter) = pre_sync_probe.as_ref().and_then(|p| p.iteration) {
@@ -264,6 +301,11 @@ impl AutoSoloSyncTracker {
         }
         st.last_error = None;
         drop(st);
+        *self
+            .settled_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            if self.enabled { "online" } else { "disabled" };
         self.last_synced_probe
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -317,6 +359,10 @@ impl AutoSoloSyncTracker {
         st.last_checked_at = Some(checked_at);
         st.last_error = Some(error);
         drop(st);
+        *self
+            .settled_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = "offline";
         let mut fails = self
             .consecutive_failures
             .lock()
@@ -412,7 +458,14 @@ where
         wal_cooldown_secs,
     ) {
         SyncDecision::Skip(reason) => {
-            tracing::debug!(?reason, stem = %stem, iteration = ?remote.iteration, "auto solo sync skipped");
+            if matches!(
+                reason,
+                SkipReason::LocalNewer | SkipReason::LocalHasUncheckpointedWal
+            ) {
+                tracing::warn!(?reason, stem = %stem, iteration = ?remote.iteration, "auto solo sync skipped to protect local DB");
+            } else {
+                tracing::debug!(?reason, stem = %stem, iteration = ?remote.iteration, "auto solo sync skipped");
+            }
             let keep_prev = matches!(
                 reason,
                 SkipReason::WalPullThrottled

@@ -282,6 +282,9 @@ pub fn list_json_files(dir: &Path) -> Vec<FileStatEntry> {
     let mut entries = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
         if !Path::new(&name)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -430,5 +433,18 @@ mod tests {
             resolve_default_cosmo_host(&home_dir, None, None, Some("off")),
             None
         );
+    }
+
+    #[test]
+    fn list_json_files_skips_dotfiles() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        std::fs::write(tmp.path().join(".solo-auto-sync-state.json"), "{}")?;
+        std::fs::write(tmp.path().join("loops.json"), "{}")?;
+        let names: Vec<String> = list_json_files(tmp.path())
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, vec!["loops.json"]);
+        Ok(())
     }
 }
