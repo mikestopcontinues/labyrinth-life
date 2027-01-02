@@ -152,6 +152,8 @@ pub(super) fn emit_status(
     surrogate: &MultiModeSurrogate,
     records: &HashMap<MultiModeCellId, EvaluatedCellRecord>,
 ) -> Result<BayesStatusSnapshot> {
+    let effective_max =
+        sweep_state.effective_max_cell_games(args.max_cell_games, args.promote_games);
     let ctx = status::StatusWriteCtx {
         db_path: &args.db,
         run_id,
@@ -166,7 +168,7 @@ pub(super) fn emit_status(
         config_updated_at: sweep_state.config_updated_at.as_deref(),
         warning: sweep_state.warning.as_deref(),
         promote_games: args.promote_games,
-        max_cell_games: args.max_cell_games,
+        max_cell_games: SweepReloadState::wire_max_cell_games(effective_max),
     };
     status::write_status_snapshot(&ctx, space, surrogate, records)
 }
@@ -305,6 +307,7 @@ pub async fn run_bayes_explore(
         }
         let bt0 = Instant::now();
         sweep_state.reload(&space);
+        let eff_max = sweep_state.effective_max_cell_games(args.max_cell_games, args.promote_games);
         let surrogate = fit_multi_mode_surrogate(&space, &observations, &sur_cfg)
             .context("fit multi-mode solo surrogate")?;
         let batch_cfg = MultiModeBatchConfig {
@@ -450,7 +453,7 @@ pub async fn run_bayes_explore(
             let deepen_cfg = DeepenBatchConfig {
                 budget: sweep_state.sampler.promote_budget,
                 promote_games: args.promote_games,
-                max_cell_games: args.max_cell_games,
+                max_cell_games: eff_max,
                 frontier_alpha: sweep_state.sampler.frontier_alpha,
                 seed: batch_cfg.seed,
                 is_neural,
@@ -470,11 +473,12 @@ pub async fn run_bayes_explore(
                     break;
                 }
                 let prev_mask = sweep_state.active_mask.clone();
+                let prev_max = sweep_state.max_cell_games;
                 sweep_state.reload(&space);
-                if sweep_state.active_mask != prev_mask {
+                if sweep_state.active_mask != prev_mask || sweep_state.max_cell_games != prev_max {
                     tracing::info!(
                         iteration = next_iter,
-                        "Sweep config active mask changed mid-deepening; breaking early to re-plan"
+                        "Sweep config mask or maxCellGames changed mid-deepening; breaking early to re-plan"
                     );
                     replan = true;
                     break;
@@ -559,7 +563,7 @@ pub async fn run_bayes_explore(
                 } else {
                     tracing::info!(
                         iteration = iter,
-                        max_cell_games = args.max_cell_games,
+                        max_cell_games = SweepReloadState::wire_max_cell_games(eff_max),
                         active_grid_size = sweep_state.active_mask.as_ref().map_or(
                             0,
                             lablife_lab::surrogate::MultiModeActiveMask::active_cell_count,
@@ -576,7 +580,7 @@ pub async fn run_bayes_explore(
             }
             tracing::info!(
                 iteration = iter,
-                max_cell_games = args.max_cell_games,
+                max_cell_games = SweepReloadState::wire_max_cell_games(eff_max),
                 "All active solo cells reached max_cell_games"
             );
             break;

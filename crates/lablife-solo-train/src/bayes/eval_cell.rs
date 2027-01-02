@@ -14,7 +14,7 @@ use lablife_audience::solo::{
     try_evaluate_solo_eval_profile,
 };
 use lablife_lab::surrogate::{
-    EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeObservation,
+    EvalFidelity, MultiModeCellId, MultiModeFactorSpace, MultiModeObservation, estimate_solo_obs_se,
 };
 use lablife_rules::types::CardDef;
 use lablife_solo::config::{
@@ -146,36 +146,20 @@ pub fn extra_rules_count_for_config(cfg: &SoloConfig) -> usize {
     count
 }
 
-fn binomial_var(p: f64, n: u32) -> f64 {
-    let p_c = p.clamp(0.0, 1.0);
-    (p_c * (1.0 - p_c) + 0.01) / n.max(1) as f64
-}
-
-/// Computes analytical `(score_se, appeal_se)` from combined multi-tier binomial variance
-/// (`~4.5–6.5 pt` at `32` Screen games, `~2.3–3.5 pt` at `96/64` High/Oracle games).
+/// Computes canonical `(score_se, appeal_se)` via `lablife_lab::surrogate::estimate_solo_obs_se`
+/// (`High` scales strictly as `1 / sqrt(N)` with no additive floor).
 #[must_use]
 pub fn estimate_obs_se(sample: SeSample) -> (f64, f64) {
-    let clb_var = binomial_var(sample.clb_win_rate, sample.clb_games);
-    match sample.fidelity {
-        EvalFidelity::Screen => {
-            let clb_se = clb_var.sqrt();
-            (
-                (55.0 * clb_se + 0.6).clamp(1.5, 18.0),
-                (0.75 * clb_se + 0.025).clamp(0.03, 0.45),
-            )
-        }
-        EvalFidelity::High => {
-            let pri_var = binomial_var(sample.primary_win_rate, sample.primary_games);
-            let orc_var = sample
-                .oracle_win_rate
-                .map_or(pri_var, |op| binomial_var(op, sample.oracle_games.max(1)));
-            let comb_se = (0.35 * clb_var + 0.45 * pri_var + 0.20 * orc_var).sqrt();
-            (
-                (50.0 * comb_se + 0.4).clamp(0.8, 12.0),
-                (0.60 * comb_se + 0.015).clamp(0.02, 0.30),
-            )
-        }
-    }
+    estimate_solo_obs_se(
+        sample.fidelity,
+        sample.clb_win_rate,
+        sample.clb_games,
+        sample.primary_win_rate,
+        sample.primary_games,
+        sample
+            .oracle_win_rate
+            .map(|wr| (wr, sample.oracle_games.max(1))),
+    )
 }
 
 /// Evaluates canonical `1P BGG` audience rating & uplift for a `(cfg, score, clb_win_rate)`.

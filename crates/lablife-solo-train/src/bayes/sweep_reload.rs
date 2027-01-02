@@ -67,6 +67,7 @@ pub struct SweepReloadState {
     cli_sampler: MultiModeSamplerConfig,
     pub active_mask: Option<MultiModeActiveMask>,
     pub sampler: MultiModeSamplerConfig,
+    pub max_cell_games: Option<u32>,
     pub config_updated_at: Option<String>,
     pub warning: Option<String>,
     last_fingerprint: Option<FileFingerprint>,
@@ -80,10 +81,28 @@ impl SweepReloadState {
             cli_sampler,
             active_mask: None,
             sampler: cli_sampler,
+            max_cell_games: None,
             config_updated_at: None,
             warning: None,
             last_fingerprint: None,
         }
+    }
+
+    /// Resolves the active cell-depth cap from hot-reloaded `maxCellGames` (wire convention:
+    /// `Some(0)` = uncapped `u32::MAX`, `Some(n)` = clamped `>= promote_games`, `None` = CLI cap).
+    #[must_use]
+    pub fn effective_max_cell_games(&self, cli_max: u32, promote_games: u32) -> u32 {
+        match self.max_cell_games {
+            Some(0) => u32::MAX,
+            Some(n) => n.max(promote_games),
+            None => cli_max,
+        }
+    }
+
+    /// Converts an effective depth cap back to status-JSON wire form (`0` when uncapped).
+    #[must_use]
+    pub const fn wire_max_cell_games(effective: u32) -> u32 {
+        if effective == u32::MAX { 0 } else { effective }
     }
 
     /// Fails closed at process startup if an existing `solo-sweep-config.json` failed parse or
@@ -116,6 +135,7 @@ impl SweepReloadState {
                 }
                 self.active_mask = None;
                 self.sampler = self.cli_sampler;
+                self.max_cell_games = None;
                 self.config_updated_at = None;
                 self.warning = None;
                 self.last_fingerprint = None;
@@ -135,6 +155,7 @@ impl SweepReloadState {
             Ok((cfg, mask)) => {
                 let changed = self.active_mask.as_ref() != Some(&mask)
                     || self.sampler != cfg.sampler
+                    || self.max_cell_games != cfg.max_cell_games
                     || self.config_updated_at.as_deref() != Some(cfg.updated_at.as_str())
                     || self.warning.is_some();
                 if changed {
@@ -148,11 +169,13 @@ impl SweepReloadState {
                         promote_budget = cfg.sampler.promote_budget,
                         min_per_mode_screen = cfg.sampler.min_per_mode_screen,
                         frontier_alpha = cfg.sampler.frontier_alpha,
+                        max_cell_games = ?cfg.max_cell_games,
                         "Reloaded solo sweep config"
                     );
                 }
                 self.active_mask = Some(mask);
                 self.sampler = cfg.sampler;
+                self.max_cell_games = cfg.max_cell_games;
                 self.config_updated_at = Some(cfg.updated_at);
                 self.warning = None;
                 self.last_fingerprint = Some(fp);
