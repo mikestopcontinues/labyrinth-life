@@ -43,10 +43,10 @@ fn make_card(
     let rk = format!("{id}::{flat}");
     let voice = ((score - 1.0) / 2.25 + 1.0).clamp(1.0, 5.0);
     let panel = FiveModelPanelResult {
-        grok: make_critic(score, score, reg),
+        grok: Some(make_critic(score, score, reg)),
         fable: make_critic(score + 0.2, score - 0.1, reg),
         astra: make_critic(score - 0.1, score + 0.1, reg),
-        carbon: make_critic(score - 0.2, score - 0.2, reg),
+        carbon: Some(make_critic(score - 0.2, score - 0.2, reg)),
         decision2: Decision2SingleEvaluation {
             voice1_to5: voice,
             agency1_to5: 4.5,
@@ -54,7 +54,7 @@ fn make_card(
             voice_probabilities: None,
             agency_probabilities: None,
         },
-        panel_models: Some(PanelModelIds::frontier()),
+        panel_models: Some(PanelModelIds::legacy_five()),
     };
     let card = Rescore120CardResult {
         id: id.to_owned(),
@@ -66,10 +66,10 @@ fn make_card(
         elapsed_ms: 95,
         panel,
         raw10: RawModelScores10 {
-            grok: score,
+            grok: Some(score),
             fable: score,
             astra: score,
-            carbon: score,
+            carbon: Some(score),
             decision2: score,
         },
         mean_punch10: score,
@@ -235,7 +235,7 @@ fn publish_audit_writes_valid_audit_and_heldout_ppi_with_anchor_flags() {
         prompt_fnv1a64: "53a32fcd2d6c9c70".to_owned(),
         raw10_formula: RESCORE_RAW10_FORMULA.to_owned(),
         is_mock: false,
-        panel_models: PanelModelIds::frontier(),
+        panel_models: PanelModelIds::legacy_five(),
         total_target_cards: cards.len(),
         completed_count: cards.len(),
         failed_cards: BTreeMap::new(),
@@ -470,7 +470,7 @@ fn publish_audit_ranks_oof_blended_z_not_fold_shifted_oof_rating_pred() {
             prompt_fnv1a64: "53a32fcd2d6c9c70".to_owned(),
             raw10_formula: RESCORE_RAW10_FORMULA.to_owned(),
             is_mock: false,
-            panel_models: PanelModelIds::frontier(),
+            panel_models: PanelModelIds::legacy_five(),
             total_target_cards: cards.len(),
             completed_count: cards.len(),
             failed_cards: BTreeMap::new(),
@@ -534,7 +534,7 @@ fn publish_audit_ranks_oof_blended_z_not_fold_shifted_oof_rating_pred() {
             "poolId": "pool",
             "alignMode": "mean_offset",
             "raterWeights": { "alvaro": 0.4, "mike": 0.6 },
-            "panelModels": PanelModelIds::frontier(),
+            "panelModels": PanelModelIds::legacy_five(),
             "coverage": {
                 "poolTotalRoles": 4, "poolPresentInRaw": 4, "missingPoolRoleKeys": [],
                 "totalRatingsInput": 8, "matchedRatingsUsed": 8,

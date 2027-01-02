@@ -1,21 +1,19 @@
-//! Data-directory resolution, audience artifact path management, 5-model frontier critic panel
-//! construction, and single-card custom role evaluation workflow.
+//! Data-directory resolution, audience artifact path management, active 3-model critic panel
+//! construction (`claude-fable-5-2`, `openai/gpt-6.3-astra`, `gemini-decision-2`), and
+//! single-card custom role evaluation workflow. Dead `grok-4.7` and `gemini-4-helium` live calls
+//! are pruned (both carry `0.0` weight in `PROMPT_V2_SCORING_WEIGHTS`).
 
 use crate::clearance::{FormattedCustomRoleText, resolve_custom_role_formatting};
 use crate::error::{JuryError, JuryResult};
 #[cfg(feature = "http")]
+use crate::provider::{AnthropicJudgeProvider, GeminiDecisionProvider, OpenRouterJudgeProvider};
 use crate::provider::{
-    AnthropicJudgeProvider, CliJudgeProvider, GeminiDecisionProvider, GeminiJudgeProvider,
-    OpenRouterJudgeProvider,
-};
-use crate::provider::{
-    DEFAULT_ASTRA_MODEL, DEFAULT_CARBON_MODEL, DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL,
-    DEFAULT_GROK_MODEL, DecisionJudgeProvider, JudgeProvider, MockDecisionProvider,
-    MockJudgeProvider,
+    DEFAULT_ASTRA_MODEL, DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL, DecisionJudgeProvider,
+    JudgeProvider, MockDecisionProvider, MockJudgeProvider,
 };
 use crate::role_eval::{
     All120Audit, EvaluatedWritersRoomOption, FiveModelPanelResult, PanelModelIds,
-    UpsertOptionMetadata, WritersRoomPayload, evaluate_single_role_with_providers,
+    UpsertOptionMetadata, WritersRoomPayload, evaluate_active_panel_with_providers,
     upsert_evaluated_option_in_place, write_json_atomically,
 };
 use lablife_core::Power;
@@ -93,13 +91,12 @@ impl AudienceArtifactPaths {
     }
 }
 
-/// 5-model frontier panel provider & model slot configuration (`grok-4.7`, `claude-fable-5-2`,
-/// `openai/gpt-6.3-astra`, `gemini-4-helium`, `gemini-decision-2`).
+/// Active 3-model live panel configuration (`claude-fable-5-2`, `openai/gpt-6.3-astra`,
+/// `gemini-decision-2`), keeping `PROMPT_V2_SCORING_WEIGHTS` `(0.0, 0.357, 0.125, 0.0, 0.518)`
+/// unchanged while pruning dead `grok-4.7` and `gemini-4-helium` calls.
 pub struct CriticPanelConfig {
-    pub grok: (Arc<dyn JudgeProvider>, String),
     pub fable: (Arc<dyn JudgeProvider>, String),
     pub astra: (Arc<dyn JudgeProvider>, String),
-    pub carbon: (Arc<dyn JudgeProvider>, String),
     pub decision2: (Arc<dyn DecisionJudgeProvider>, String),
 }
 
@@ -114,7 +111,6 @@ impl CriticPanelConfig {
             (p, model.to_owned())
         };
         Self {
-            grok: slot("mock-grok", "Mock grok note.", 8.1, 8.0, DEFAULT_GROK_MODEL),
             fable: slot(
                 "mock-fable",
                 "Mock fable note.",
@@ -128,13 +124,6 @@ impl CriticPanelConfig {
                 8.3,
                 8.1,
                 DEFAULT_ASTRA_MODEL,
-            ),
-            carbon: slot(
-                "mock-carbon",
-                "Mock carbon note.",
-                8.0,
-                7.9,
-                DEFAULT_CARBON_MODEL,
             ),
             decision2: (
                 Arc::new(MockDecisionProvider::default_mock()),
@@ -155,22 +144,11 @@ impl CriticPanelConfig {
             .map_err(|_| missing("anthropic", "ANTHROPIC_API_KEY"))?;
         let openrouter = OpenRouterJudgeProvider::from_env()
             .map_err(|_| missing("openrouter", "OPENROUTER_API_KEY"))?;
-        let gemini =
-            GeminiJudgeProvider::from_env().map_err(|_| missing("gemini", "GEMINI_API_KEY"))?;
         let decision2 = GeminiDecisionProvider::from_env()
             .map_err(|_| missing("gemini-decision-2", "GEMINI_API_KEY"))?;
         Ok(Self {
-            grok: (
-                Arc::new(CliJudgeProvider::new(
-                    "grok",
-                    "grok",
-                    vec!["--disable-web-search".to_owned()],
-                )),
-                DEFAULT_GROK_MODEL.to_owned(),
-            ),
             fable: (Arc::new(anthropic), DEFAULT_FABLE_MODEL.to_owned()),
             astra: (Arc::new(openrouter), DEFAULT_ASTRA_MODEL.to_owned()),
-            carbon: (Arc::new(gemini), DEFAULT_CARBON_MODEL.to_owned()),
             decision2: (Arc::new(decision2), DEFAULT_DECISION2_MODEL.to_owned()),
         })
     }
@@ -194,10 +172,10 @@ impl CriticPanelConfig {
     #[must_use]
     pub fn model_ids(&self) -> PanelModelIds {
         PanelModelIds {
-            grok: self.grok.1.clone(),
+            grok: None,
             fable: self.fable.1.clone(),
             astra: self.astra.1.clone(),
-            carbon: self.carbon.1.clone(),
+            carbon: None,
             decision2: self.decision2.1.clone(),
         }
     }
@@ -207,13 +185,11 @@ impl CriticPanelConfig {
         powers: [Power; 2],
         flat_name: &str,
     ) -> JuryResult<FiveModelPanelResult> {
-        evaluate_single_role_with_providers(
+        evaluate_active_panel_with_providers(
             powers,
             flat_name,
-            (self.grok.0.as_ref(), self.grok.1.as_str()),
             (self.fable.0.as_ref(), self.fable.1.as_str()),
             (self.astra.0.as_ref(), self.astra.1.as_str()),
-            (self.carbon.0.as_ref(), self.carbon.1.as_str()),
             (self.decision2.0.as_ref(), self.decision2.1.as_str()),
         )
         .await

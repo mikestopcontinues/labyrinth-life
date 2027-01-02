@@ -4,13 +4,15 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use lablife_jury::{
-    AudienceArtifactPaths, DEFAULT_SAFE_MARGIN_MM, EvalRoleWorkflowInput, GenRolesWorkflowInput,
-    PublishAuditInput, RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput,
-    Rescore120Input, audit_roles_json_file, default_rescore_out_path,
-    evaluate_canonical_icon_system, format_recalibrate_summary, load_queued_gen_request,
-    resolve_custom_role_formatting, run_calibrate_files, run_eval_role_workflow,
-    run_gen_roles_workflow, run_publish_audit, run_recalibrate_panel, run_rescore_120_workflow,
-    write_json_atomically,
+    AudienceArtifactPaths, BenchmarkPanelInput, BenchmarkReportInput, CriticVendor,
+    DEFAULT_BOOTSTRAP_DRAWS, DEFAULT_BOOTSTRAP_SEED, DEFAULT_DECISION2_MODEL,
+    DEFAULT_SAFE_MARGIN_MM, EvalRoleWorkflowInput, GenRolesWorkflowInput, PublishAuditInput,
+    RESCORE_DEFAULT_CONCURRENCY, RecalibrateAlignArg, RecalibratePanelInput, Rescore120Input,
+    audit_roles_json_file, default_rescore_out_path, evaluate_canonical_icon_system,
+    format_benchmark_report_summary, format_recalibrate_summary, load_queued_gen_request,
+    resolve_custom_role_formatting, run_benchmark_panel, run_benchmark_report, run_calibrate_files,
+    run_eval_role_workflow, run_gen_roles_workflow, run_publish_audit, run_recalibrate_panel,
+    run_rescore_120_workflow, write_json_atomically,
 };
 use std::path::PathBuf;
 
@@ -152,6 +154,50 @@ enum Command {
         out_audit: PathBuf,
         #[arg(long)]
         out_ppi: PathBuf,
+    },
+    /// Run resumable expanded `gemini-decision-2` + extra Prompt-v2 critic benchmark (e.g. `gemini-4-neon`, `grok-5`).
+    #[command(name = "benchmark-panel")]
+    BenchmarkPanel {
+        #[arg(long)]
+        pool: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long, default_value_t = false)]
+        run_decision2_exp: bool,
+        #[arg(long, default_value = DEFAULT_DECISION2_MODEL)]
+        decision2_model: String,
+        #[arg(long, default_value_t = false)]
+        include_choices: bool,
+        #[arg(long = "extra-gemini-model")]
+        extra_gemini_models: Vec<String>,
+        #[arg(long = "extra-openrouter-model")]
+        extra_openrouter_models: Vec<String>,
+        #[arg(long = "extra-xai-model")]
+        extra_xai_models: Vec<String>,
+        #[arg(long = "extra-anthropic-model")]
+        extra_anthropic_models: Vec<String>,
+    },
+    /// Run committed Rust zero-leakage nested LOCO + group-clustered bootstrap report over v4 benchmark JSON.
+    #[command(name = "benchmark-report")]
+    BenchmarkReport {
+        #[arg(long)]
+        v4_raw: PathBuf,
+        #[arg(long)]
+        v3_raw: PathBuf,
+        #[arg(long)]
+        pool: PathBuf,
+        #[arg(long)]
+        ratings: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_BOOTSTRAP_DRAWS)]
+        bootstrap_draws: usize,
+        #[arg(long, default_value_t = DEFAULT_BOOTSTRAP_SEED)]
+        bootstrap_seed: u64,
     },
 }
 
@@ -324,6 +370,72 @@ async fn main() -> Result<()> {
                 out_ppi_path: out_ppi,
             })?;
             println!("{}", serde_json::to_string_pretty(&out)?);
+            Ok(())
+        }
+        Command::BenchmarkPanel {
+            pool,
+            out,
+            limit,
+            concurrency,
+            run_decision2_exp,
+            decision2_model,
+            include_choices,
+            extra_gemini_models,
+            extra_openrouter_models,
+            extra_xai_models,
+            extra_anthropic_models,
+        } => {
+            let mut extra_critics = Vec::with_capacity(
+                extra_gemini_models.len()
+                    + extra_openrouter_models.len()
+                    + extra_xai_models.len()
+                    + extra_anthropic_models.len(),
+            );
+            for m in extra_gemini_models {
+                extra_critics.push((CriticVendor::Gemini, m));
+            }
+            for m in extra_openrouter_models {
+                extra_critics.push((CriticVendor::OpenRouter, m));
+            }
+            for m in extra_xai_models {
+                extra_critics.push((CriticVendor::Xai, m));
+            }
+            for m in extra_anthropic_models {
+                extra_critics.push((CriticVendor::Anthropic, m));
+            }
+            let res = run_benchmark_panel(&BenchmarkPanelInput {
+                pool_path: pool,
+                out_path: out,
+                limit,
+                concurrency,
+                run_decision2_exp,
+                decision2_model,
+                include_choices,
+                extra_critics,
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+            Ok(())
+        }
+        Command::BenchmarkReport {
+            v4_raw,
+            v3_raw,
+            pool,
+            ratings,
+            out,
+            bootstrap_draws,
+            bootstrap_seed,
+        } => {
+            let rep = run_benchmark_report(&BenchmarkReportInput {
+                v4_raw_path: v4_raw,
+                v3_raw_path: v3_raw,
+                pool_path: pool,
+                ratings_path: ratings,
+                out_path: out,
+                bootstrap_draws,
+                bootstrap_seed,
+            })?;
+            print!("{}", format_benchmark_report_summary(&rep));
             Ok(())
         }
     }

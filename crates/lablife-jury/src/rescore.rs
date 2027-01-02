@@ -5,8 +5,7 @@ use crate::clearance::resolve_custom_role_formatting;
 use crate::error::{JuryError, JuryResult};
 use crate::provider::{DecisionRequest, build_decision2_request_body};
 use crate::role_eval::{
-    FiveModelPanelResult, PanelModelIds, RawModelScores10, SingleCriticEvaluation,
-    write_json_atomically,
+    FiveModelPanelResult, PanelModelIds, RawModelScores10, aggregate_panel, write_json_atomically,
 };
 use crate::role_prompts::{
     SINGLE_CRITIC_SYSTEM_PROMPT, build_single_critic_prompt, single_critic_json_schema,
@@ -135,10 +134,6 @@ struct CalibrationPoolRow {
     print_name: String,
 }
 
-fn round2(x: f64) -> f64 {
-    (x * 100.0).round() / 100.0
-}
-
 fn fnv1a64_hex(bytes: &[u8]) -> String {
     format!("{:016x}", fnv1a_64_bytes(bytes))
 }
@@ -255,20 +250,11 @@ pub fn load_rescore_targets_from_pool_json(
     Ok((source_hash, targets))
 }
 
-/// Projects a 5-model panel evaluation onto canonical `[grok, fable, astra, carbon, decision2]`
-/// raw `1..=10` scores using the shared `0.55 * labyrinthWit10 + 0.45 * deckFitAndAppeal10` blend.
+/// Projects any active 3-model or legacy 5-model panel evaluation onto canonical
+/// `RawModelScores10` via the shared [`aggregate_panel`] kernel (never zero-padding pruned slots).
 #[must_use]
 pub(crate) fn score_panel_raw10(panel: &FiveModelPanelResult) -> RawModelScores10 {
-    let comb = |ev: &SingleCriticEvaluation| -> f64 {
-        round2(0.55 * ev.labyrinth_wit10 + 0.45 * ev.deck_fit_and_appeal10)
-    };
-    RawModelScores10 {
-        grok: comb(&panel.grok),
-        fable: comb(&panel.fable),
-        astra: comb(&panel.astra),
-        carbon: comb(&panel.carbon),
-        decision2: round2(panel.decision2.score10_equiv),
-    }
+    aggregate_panel(panel).raw10
 }
 
 fn summarize_card_result(
@@ -277,29 +263,7 @@ fn summarize_card_result(
     scored_at: String,
     elapsed_ms: u64,
 ) -> Rescore120CardResult {
-    let raw10 = score_panel_raw10(&panel);
-    let mean_punch10 = round2(
-        (panel.grok.labyrinth_wit10
-            + panel.fable.labyrinth_wit10
-            + panel.astra.labyrinth_wit10
-            + panel.carbon.labyrinth_wit10)
-            / 4.0,
-    );
-    let mean_appeal10 = round2(
-        (panel.grok.deck_fit_and_appeal10
-            + panel.fable.deck_fit_and_appeal10
-            + panel.astra.deck_fit_and_appeal10
-            + panel.carbon.deck_fit_and_appeal10)
-            / 4.0,
-    );
-    let inhabitable_agency10 = round2(
-        (panel.grok.inhabitable_agency10
-            + panel.fable.inhabitable_agency10
-            + panel.astra.inhabitable_agency10
-            + panel.carbon.inhabitable_agency10
-            + (1.0 + 2.25 * (panel.decision2.agency1_to5 - 1.0)))
-            / 5.0,
-    );
+    let agg = aggregate_panel(&panel);
     Rescore120CardResult {
         id: target.id,
         role_key: target.role_key,
@@ -309,10 +273,10 @@ fn summarize_card_result(
         scored_at,
         elapsed_ms,
         panel,
-        raw10,
-        mean_punch10,
-        mean_appeal10,
-        inhabitable_agency10,
+        raw10: agg.raw10,
+        mean_punch10: agg.mean_punch10,
+        mean_appeal10: agg.mean_appeal10,
+        inhabitable_agency10: agg.inhabitable_agency10,
     }
 }
 

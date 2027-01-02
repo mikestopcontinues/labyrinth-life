@@ -6,6 +6,10 @@
 use super::decision::{
     DecisionJudgeProvider, DecisionRequest, build_decision2_request_body, parse_decision2_response,
 };
+use super::decision_expanded::{
+    Decision2ExpandedEvaluation, ExpandedDecisionJudgeProvider,
+    build_decision2_expanded_request_body, parse_decision2_expanded_response,
+};
 use super::{
     BoxFuture, JudgeProvider, JudgeRequest, MIN_FRONTIER_MAX_TOKENS, build_gemini_request_body,
     parse_json_object_from_text, truncate_chars,
@@ -245,6 +249,43 @@ impl AnthropicJudgeProvider {
             "anthropic",
         )?))
     }
+
+    /// Calls Anthropic Messages API and returns both parsed JSON and optional `usage` metadata.
+    pub async fn judge_json_with_usage(
+        &self,
+        req: &JudgeRequest,
+    ) -> JuryResult<(Value, Option<Value>)> {
+        let body = build_anthropic_request_body(req);
+        let provider_label = format!("anthropic:{}", req.model);
+        let envelope = post_json_envelope(
+            &self.client,
+            &self.endpoint,
+            req.timeout_secs,
+            &[
+                ("x-api-key", self.api_key.as_str()),
+                ("anthropic-version", "2023-06-01"),
+            ],
+            &body,
+            &provider_label,
+            self.retry_base_delay,
+        )
+        .await?;
+        let text = envelope["content"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .filter(|b| b["type"].as_str() == Some("text"))
+                    .filter_map(|b| b["text"].as_str())
+                    .rfind(|s| !s.trim().is_empty())
+            })
+            .ok_or_else(|| JuryError::ProviderFailed {
+                provider: provider_label,
+                detail: "response contained no non-empty text content block".to_owned(),
+            })?;
+        let parsed = parse_json_object_from_text(text)?;
+        let usage = envelope.get("usage").cloned();
+        Ok((parsed, usage))
+    }
 }
 
 impl JudgeProvider for AnthropicJudgeProvider {
@@ -253,37 +294,7 @@ impl JudgeProvider for AnthropicJudgeProvider {
     }
 
     fn judge_json<'a>(&'a self, req: &'a JudgeRequest) -> BoxFuture<'a, JuryResult<Value>> {
-        Box::pin(async move {
-            let body = build_anthropic_request_body(req);
-            let provider_label = format!("anthropic:{}", req.model);
-            let envelope = post_json_envelope(
-                &self.client,
-                &self.endpoint,
-                req.timeout_secs,
-                &[
-                    ("x-api-key", self.api_key.as_str()),
-                    ("anthropic-version", "2023-06-01"),
-                ],
-                &body,
-                &provider_label,
-                self.retry_base_delay,
-            )
-            .await?;
-            // Skip `thinking` content blocks and take the final non-empty `text` block.
-            let text = envelope["content"]
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter()
-                        .filter(|b| b["type"].as_str() == Some("text"))
-                        .filter_map(|b| b["text"].as_str())
-                        .rfind(|s| !s.trim().is_empty())
-                })
-                .ok_or_else(|| JuryError::ProviderFailed {
-                    provider: provider_label,
-                    detail: "response contained no non-empty text content block".to_owned(),
-                })?;
-            parse_json_object_from_text(text)
-        })
+        Box::pin(async move { Ok(self.judge_json_with_usage(req).await?.0) })
     }
 }
 
@@ -324,6 +335,44 @@ impl GeminiJudgeProvider {
     pub fn from_env() -> JuryResult<Self> {
         Ok(Self::new(require_env_key("GEMINI_API_KEY", "gemini")?))
     }
+
+    /// Calls `generateContent` and returns both the parsed JSON object and optional `usageMetadata`.
+    pub async fn judge_json_with_usage(
+        &self,
+        req: &JudgeRequest,
+    ) -> JuryResult<(Value, Option<Value>)> {
+        let url = format!("{}/{}:generateContent", self.base_url, req.model);
+        let body = build_gemini_request_body(req);
+        let provider_label = format!("gemini:{}", req.model);
+        let envelope = post_json_envelope(
+            &self.client,
+            &url,
+            req.timeout_secs,
+            &[("x-goog-api-key", self.api_key.as_str())],
+            &body,
+            &provider_label,
+            self.retry_base_delay,
+        )
+        .await?;
+        let text = envelope["candidates"]
+            .as_array()
+            .and_then(|c| c.first())
+            .and_then(|c| c["content"]["parts"].as_array())
+            .and_then(|parts| {
+                parts
+                    .iter()
+                    .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
+                    .filter_map(|p| p["text"].as_str())
+                    .rfind(|s| !s.trim().is_empty())
+            })
+            .ok_or_else(|| JuryError::ProviderFailed {
+                provider: provider_label,
+                detail: "response contained no non-thought candidate text".to_owned(),
+            })?;
+        let parsed = parse_json_object_from_text(text)?;
+        let usage = envelope.get("usageMetadata").cloned();
+        Ok((parsed, usage))
+    }
 }
 
 impl JudgeProvider for GeminiJudgeProvider {
@@ -332,47 +381,18 @@ impl JudgeProvider for GeminiJudgeProvider {
     }
 
     fn judge_json<'a>(&'a self, req: &'a JudgeRequest) -> BoxFuture<'a, JuryResult<Value>> {
-        Box::pin(async move {
-            let url = format!("{}/{}:generateContent", self.base_url, req.model);
-            let body = build_gemini_request_body(req);
-            let provider_label = format!("gemini:{}", req.model);
-            let envelope = post_json_envelope(
-                &self.client,
-                &url,
-                req.timeout_secs,
-                &[("x-goog-api-key", self.api_key.as_str())],
-                &body,
-                &provider_label,
-                self.retry_base_delay,
-            )
-            .await?;
-            // Skip `thought: true` reasoning parts emitted by thinking models (`gemini-4-helium`)
-            // and select the final non-empty non-thought `text` part.
-            let text = envelope["candidates"]
-                .as_array()
-                .and_then(|c| c.first())
-                .and_then(|c| c["content"]["parts"].as_array())
-                .and_then(|parts| {
-                    parts
-                        .iter()
-                        .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
-                        .filter_map(|p| p["text"].as_str())
-                        .rfind(|s| !s.trim().is_empty())
-                })
-                .ok_or_else(|| JuryError::ProviderFailed {
-                    provider: provider_label,
-                    detail: "response contained no non-thought candidate text".to_owned(),
-                })?;
-            parse_json_object_from_text(text)
-        })
+        Box::pin(async move { Ok(self.judge_json_with_usage(req).await?.0) })
     }
 }
 
-/// `OpenRouter` Chat Completions HTTP provider (`reqwest`, strict `json_schema` output).
+/// `OpenRouter` / OpenAI-compatible Chat Completions HTTP provider (`reqwest`, strict
+/// `json_schema` output). Also serves direct xAI Grok 5 beta (`https://api.grok.com/v1/chat/completions`)
+/// via [`OpenRouterJudgeProvider::from_xai_env`].
 pub struct OpenRouterJudgeProvider {
     client: reqwest::Client,
     api_key: String,
     endpoint: String,
+    label: &'static str,
     retry_base_delay: Duration,
 }
 
@@ -383,6 +403,7 @@ impl OpenRouterJudgeProvider {
             client: build_http_client(),
             api_key: api_key.into(),
             endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
+            label: "openrouter",
             retry_base_delay: Duration::from_millis(DEFAULT_HTTP_RETRY_BASE_DELAY_MS),
         }
     }
@@ -390,6 +411,12 @@ impl OpenRouterJudgeProvider {
     #[must_use]
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
         self
     }
 
@@ -405,39 +432,54 @@ impl OpenRouterJudgeProvider {
             "openrouter",
         )?))
     }
+
+    /// Constructs a direct xAI OpenAI-compatible provider (`XAI_API_KEY`, `api.grok.com/v1`).
+    pub fn from_xai_env() -> JuryResult<Self> {
+        Ok(Self::new(require_env_key("XAI_API_KEY", "xai")?)
+            .with_endpoint(super::DEFAULT_XAI_ENDPOINT)
+            .with_label("xai"))
+    }
+
+    /// Calls Chat Completions and returns both parsed JSON and optional token `usage` metadata.
+    pub async fn judge_json_with_usage(
+        &self,
+        req: &JudgeRequest,
+    ) -> JuryResult<(Value, Option<Value>)> {
+        let body = build_openrouter_request_body(req);
+        let auth = format!("Bearer {}", self.api_key);
+        let provider_label = format!("{}:{}", self.label, req.model);
+        let envelope = post_json_envelope(
+            &self.client,
+            &self.endpoint,
+            req.timeout_secs,
+            &[("Authorization", auth.as_str())],
+            &body,
+            &provider_label,
+            self.retry_base_delay,
+        )
+        .await?;
+        let text = envelope["choices"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|c| c["message"]["content"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| JuryError::ProviderFailed {
+                provider: provider_label,
+                detail: "response contained no choices[0].message.content text".to_owned(),
+            })?;
+        let parsed = parse_json_object_from_text(text)?;
+        let usage = envelope.get("usage").cloned();
+        Ok((parsed, usage))
+    }
 }
 
 impl JudgeProvider for OpenRouterJudgeProvider {
     fn provider_name(&self) -> &'static str {
-        "openrouter"
+        self.label
     }
 
     fn judge_json<'a>(&'a self, req: &'a JudgeRequest) -> BoxFuture<'a, JuryResult<Value>> {
-        Box::pin(async move {
-            let body = build_openrouter_request_body(req);
-            let auth = format!("Bearer {}", self.api_key);
-            let provider_label = format!("openrouter:{}", req.model);
-            let envelope = post_json_envelope(
-                &self.client,
-                &self.endpoint,
-                req.timeout_secs,
-                &[("Authorization", auth.as_str())],
-                &body,
-                &provider_label,
-                self.retry_base_delay,
-            )
-            .await?;
-            let text = envelope["choices"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|c| c["message"]["content"].as_str())
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| JuryError::ProviderFailed {
-                    provider: provider_label,
-                    detail: "response contained no choices[0].message.content text".to_owned(),
-                })?;
-            parse_json_object_from_text(text)
-        })
+        Box::pin(async move { Ok(self.judge_json_with_usage(req).await?.0) })
     }
 }
 
@@ -503,6 +545,34 @@ impl DecisionJudgeProvider for GeminiDecisionProvider {
             )
             .await?;
             parse_decision2_response(&envelope)
+        })
+    }
+}
+
+impl ExpandedDecisionJudgeProvider for GeminiDecisionProvider {
+    fn provider_name(&self) -> &'static str {
+        "gemini-decision-2-expanded"
+    }
+
+    fn evaluate_decision_expanded<'a>(
+        &'a self,
+        req: &'a DecisionRequest,
+        include_choices: bool,
+    ) -> BoxFuture<'a, JuryResult<Decision2ExpandedEvaluation>> {
+        Box::pin(async move {
+            let body = build_decision2_expanded_request_body(req, include_choices)?;
+            let provider_label = format!("gemini-decisions-expanded:{}", req.model);
+            let envelope = post_json_envelope(
+                &self.client,
+                &self.endpoint,
+                req.timeout_secs,
+                &[("x-goog-api-key", self.api_key.as_str())],
+                &body,
+                &provider_label,
+                self.retry_base_delay,
+            )
+            .await?;
+            parse_decision2_expanded_response(&envelope, include_choices)
         })
     }
 }

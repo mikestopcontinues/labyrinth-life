@@ -103,9 +103,10 @@ pub(super) fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Jur
     Ok(serde_json::from_str(&raw)?)
 }
 
-pub(super) fn compute_pooled_stats(values: &[[f64; 5]]) -> PooledModelStats {
+pub(super) fn compute_pooled_stats(values: &[[Option<f64>; 5]]) -> PooledModelStats {
     let stat_for = |idx: usize| -> ModelStatPair {
-        let n = values.len();
+        let present: Vec<f64> = values.iter().filter_map(|r| r[idx]).collect();
+        let n = present.len();
         if n == 0 {
             return ModelStatPair {
                 mean10: 0.0,
@@ -113,9 +114,9 @@ pub(super) fn compute_pooled_stats(values: &[[f64; 5]]) -> PooledModelStats {
             };
         }
         let nf = n as f64;
-        let mean = values.iter().map(|r| r[idx]).sum::<f64>() / nf;
+        let mean = present.iter().sum::<f64>() / nf;
         let sd = if n > 1 {
-            let var = values.iter().map(|r| (r[idx] - mean).powi(2)).sum::<f64>() / (nf - 1.0);
+            let var = present.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (nf - 1.0);
             var.sqrt()
         } else {
             1.0

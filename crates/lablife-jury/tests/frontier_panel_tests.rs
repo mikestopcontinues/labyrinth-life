@@ -422,7 +422,7 @@ async fn evaluate_single_role_uses_real_decision2_provider_not_synthetic_proxy()
     assert_eq!(panel.decision2.voice1_to5, 1.5);
     assert_eq!(panel.decision2.agency1_to5, 2.0);
     assert_eq!(panel.decision2.score10_equiv, 2.13);
-    assert_eq!(panel.panel_models, Some(PanelModelIds::frontier()));
+    assert_eq!(panel.panel_models, Some(PanelModelIds::legacy_five()));
 }
 
 struct FlakyOnceDecisionProvider {
@@ -514,10 +514,8 @@ async fn rescore_120_handles_duplicate_card_ids_resumes_atomically_and_merges_so
         ))
     };
     let panel = Arc::new(CriticPanelConfig {
-        grok: (stub("grok"), DEFAULT_GROK_MODEL.to_owned()),
         fable: (stub("fable"), DEFAULT_FABLE_MODEL.to_owned()),
         astra: (stub("astra"), DEFAULT_ASTRA_MODEL.to_owned()),
-        carbon: (stub("carbon"), DEFAULT_CARBON_MODEL.to_owned()),
         decision2: (
             Arc::new(FlakyOnceDecisionProvider {
                 fail_once: Arc::clone(&fail_once),

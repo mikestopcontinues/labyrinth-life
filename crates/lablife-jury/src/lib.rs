@@ -3,6 +3,9 @@
 //! multi-model LLM `JudgeProvider` orchestration.
 #![forbid(unsafe_code)]
 
+pub mod benchmark;
+pub mod benchmark_eval;
+mod benchmark_eval_math;
 pub mod calibration;
 pub mod clearance;
 pub mod error;
@@ -14,8 +17,23 @@ pub mod recalibrate;
 pub mod rescore;
 pub mod role_eval;
 pub mod role_prompts;
+pub mod sha256;
 pub mod workflow;
 
+pub use benchmark::{
+    BENCHMARK_RAW10_FORMULA, BENCHMARK_SCHEMA_VERSION, BenchmarkCardEntry, BenchmarkCheckpoint,
+    BenchmarkPanelInput, BenchmarkPanelOutput, BenchmarkProviders, CriticVendor, CriticWithUsageFn,
+    Decision2ExpCardResult, ExtraCriticCardResult, compute_critic_prompt_hash,
+    compute_decision2_exp_prompt_hash, run_benchmark_panel, run_benchmark_panel_with_providers,
+    wrap_critic_no_usage,
+};
+pub use benchmark_eval::{
+    BENCHMARK_LAMBDA_GRID, BenchmarkModelSummary, BenchmarkReport, BenchmarkReportInput,
+    CategoryResidualRow, ChoiceTagAgreementRow, DEFAULT_BOOTSTRAP_DRAWS, DEFAULT_BOOTSTRAP_SEED,
+    InputFileProvenance, StratumMetrics, UsageStatsSummary, format_benchmark_report_summary,
+    run_benchmark_report,
+};
+pub use benchmark_eval_math::{MetricDeltaCi, PairedBootstrapContrast};
 pub use calibration::{
     CALIBRATION_POOL_FILENAME, HumanPpiCalibrationSummary, HumanRoleCalibrationPool,
     HumanRoleCalibrationPoolEntry, HumanRoleRatingEntry, HumanRoleRatingsStore,
@@ -50,11 +68,19 @@ pub use linguistics::{
     is_fake_first_name_vignette, is_formulaic_pun_place_cliche,
 };
 pub use provider::{
-    AGENCY_RUBRIC, CliJudgeProvider, DEFAULT_ASTRA_MODEL, DEFAULT_CARBON_MODEL,
-    DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL, DEFAULT_GROK_MODEL, DecisionJudgeProvider,
-    DecisionRequest, JudgeProvider, JudgeRequest, MIN_FRONTIER_MAX_TOKENS, MockDecisionProvider,
-    MockJudgeProvider, VOICE_RUBRIC, build_decision2_request_body, build_gemini_request_body,
-    extract_decision2_expected_score_1_to_5, parse_decision2_response, parse_json_object_from_text,
+    AGENCY_RUBRIC, AUTHENTIC_WIT_INSTRUCTIONS, AUTHENTIC_WIT_RUBRIC, CliJudgeProvider,
+    DECISION2_EXP_INPUT_PREAMBLE, DEFAULT_ASTRA_MODEL, DEFAULT_CARBON_MODEL,
+    DEFAULT_DECISION2_MODEL, DEFAULT_FABLE_MODEL, DEFAULT_GROK_MODEL, DEFAULT_GROK5_MODEL,
+    DEFAULT_NEON_MODEL, DEFAULT_XAI_ENDPOINT, Decision2ChoiceAnswer, Decision2ExpandedEvaluation,
+    Decision2ScoreAnswer, DecisionJudgeProvider, DecisionRequest, EMBODIMENT_JOY_INSTRUCTIONS,
+    EMBODIMENT_JOY_RUBRIC, EXPANDED_AGENCY_KEY, EXPANDED_CHOICE_KEYS, EXPANDED_SCORE_KEYS,
+    ExpandedDecisionJudgeProvider, JudgeProvider, JudgeRequest, MIN_FRONTIER_MAX_TOKENS,
+    MockDecisionProvider, MockJudgeProvider, PLAYFUL_DELIGHT_INSTRUCTIONS, PLAYFUL_DELIGHT_RUBRIC,
+    TABLE_READ_LAUGH_INSTRUCTIONS, TABLE_READ_LAUGH_RUBRIC, THEMATIC_FIT_INSTRUCTIONS,
+    THEMATIC_FIT_RUBRIC, VOICE_RUBRIC, build_decision2_expanded_request_body,
+    build_decision2_request_body, build_gemini_request_body,
+    extract_decision2_expected_score_1_to_5, parse_decision2_expanded_response,
+    parse_decision2_response, parse_json_object_from_text,
 };
 #[cfg(feature = "http")]
 pub use provider::{
@@ -81,15 +107,17 @@ pub use rescore::{
     run_rescore_120_with_panel, run_rescore_120_workflow,
 };
 pub use role_eval::{
-    All120Audit, All120AuditRow, CriticNotes, Decision2SingleEvaluation,
+    All120Audit, All120AuditRow, CRITIC_PRIORITY_ORDER, CriticNotes, Decision2SingleEvaluation,
     EvaluatedWritersRoomOption, FiveModelPanelResult, ModelStatPair,
-    PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PROMPT_V2_SCORING_WEIGHTS, PanelModelIds, PooledModelStats,
-    QueuedGenRequest, QueuedGenStatus, RawModelScores10, RawWriterSeed, SetFitScoreInput,
-    SingleCriticEvaluation, UNIFIED_191_PROMPT_V2_STATS, UpsertOptionMetadata,
-    WritersRoomCardEntry, WritersRoomPayload, build_evaluated_custom_option,
-    compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
-    evaluate_single_role_with_providers, interleave_seeds_across_writers, upsert_evaluated_option,
-    upsert_evaluated_option_in_place, write_json_atomically,
+    PROMPT_V2_RUBRIC_ANCHOR_CARD_IDS, PROMPT_V2_SCORING_WEIGHTS, PanelAggregation, PanelModelIds,
+    PanelSoftShares, PooledModelStats, QueuedGenRequest, QueuedGenStatus, RawModelScores10,
+    RawWriterSeed, SetFitScoreInput, SingleCriticEvaluation, UNIFIED_191_PROMPT_V2_STATS,
+    UpsertOptionMetadata, WritersRoomCardEntry, WritersRoomPayload, aggregate_panel,
+    build_evaluated_custom_option, compute_peer_set_harmony_pts, compute_unified_set_fit_score_100,
+    evaluate_active_panel_with_providers, evaluate_single_role_with_providers,
+    interleave_seeds_across_writers, majority_vote_slice, upsert_evaluated_option,
+    upsert_evaluated_option_in_place, validate_critic_eval_scores, validate_panel_scores,
+    write_json_atomically,
 };
 pub use role_prompts::{
     FORBIDDEN_RULE_BLURBS, QueuedCardPromptSpec, SINGLE_CRITIC_SYSTEM_PROMPT, SINGLE_ROLE_BIBLE,

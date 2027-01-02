@@ -56,10 +56,10 @@ fn make_raw_card(
     let blend = |(w, a): (f64, f64)| round2(0.55 * w + 0.45 * a);
     let voice1_to5 = ((d2_10 - 1.0) / 2.25 + 1.0).clamp(1.0, 5.0);
     let panel = FiveModelPanelResult {
-        grok: make_critic(grok_pair.0, grok_pair.1),
+        grok: Some(make_critic(grok_pair.0, grok_pair.1)),
         fable: make_critic(fable_pair.0, fable_pair.1),
         astra: make_critic(astra_pair.0, astra_pair.1),
-        carbon: make_critic(carbon_pair.0, carbon_pair.1),
+        carbon: Some(make_critic(carbon_pair.0, carbon_pair.1)),
         decision2: Decision2SingleEvaluation {
             voice1_to5,
             agency1_to5: 4.5,
@@ -67,7 +67,7 @@ fn make_raw_card(
             voice_probabilities: None,
             agency_probabilities: None,
         },
-        panel_models: Some(PanelModelIds::frontier()),
+        panel_models: Some(PanelModelIds::legacy_five()),
     };
     let card = Rescore120CardResult {
         id: id.to_owned(),
@@ -80,10 +80,10 @@ fn make_raw_card(
         panel,
         // Intentionally store distinct rounded raw10 values matching the blend helper.
         raw10: lablife_jury::RawModelScores10 {
-            grok: blend(grok_pair),
+            grok: Some(blend(grok_pair)),
             fable: blend(fable_pair),
             astra: blend(astra_pair),
-            carbon: blend(carbon_pair),
+            carbon: Some(blend(carbon_pair)),
             decision2: round2(d2_10),
         },
         mean_punch10: (grok_pair.0 + fable_pair.0 + astra_pair.0 + carbon_pair.0) / 4.0,
@@ -346,7 +346,7 @@ fn build_fixture(include_last_rated: bool) -> FixturePaths {
         prompt_fnv1a64: "fedcba9876543210".to_owned(),
         raw10_formula: RESCORE_RAW10_FORMULA.to_owned(),
         is_mock: false,
-        panel_models: PanelModelIds::frontier(),
+        panel_models: PanelModelIds::legacy_five(),
         total_target_cards: cards.len(),
         completed_count: cards.len(),
         failed_cards: BTreeMap::new(),
@@ -442,9 +442,8 @@ fn recalibrate_panel_pins_blend_slot_order_alias_and_beats_inverted_baseline() {
             .cards
             .values()
             .map(|c| {
-                round2(
-                    0.55 * c.panel.grok.labyrinth_wit10 + 0.45 * c.panel.grok.deck_fit_and_appeal10,
-                )
+                let g = c.panel.grok.as_ref().unwrap();
+                round2(0.55 * g.labyrinth_wit10 + 0.45 * g.deck_fit_and_appeal10)
             })
             .sum::<f64>()
             / n,
@@ -474,10 +473,8 @@ fn recalibrate_panel_pins_blend_slot_order_alias_and_beats_inverted_baseline() {
             .cards
             .values()
             .map(|c| {
-                round2(
-                    0.55 * c.panel.carbon.labyrinth_wit10
-                        + 0.45 * c.panel.carbon.deck_fit_and_appeal10,
-                )
+                let cb = c.panel.carbon.as_ref().unwrap();
+                round2(0.55 * cb.labyrinth_wit10 + 0.45 * cb.deck_fit_and_appeal10)
             })
             .sum::<f64>()
             / n,
@@ -503,7 +500,8 @@ fn recalibrate_panel_pins_blend_slot_order_alias_and_beats_inverted_baseline() {
         .cards
         .values()
         .map(|c| {
-            round2(0.45 * c.panel.grok.labyrinth_wit10 + 0.55 * c.panel.grok.deck_fit_and_appeal10)
+            let g = c.panel.grok.as_ref().unwrap();
+            round2(0.45 * g.labyrinth_wit10 + 0.55 * g.deck_fit_and_appeal10)
         })
         .sum::<f64>()
         / n;

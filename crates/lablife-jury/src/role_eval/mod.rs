@@ -1,9 +1,15 @@
-//! 5-model critic panel aggregation, Writers' Room round-trip upserts, writer-seed interleaving,
-//! and crash-safe atomic JSON I/O.
+//! N-judge critic panel aggregation (active 3-model `fable + astra + decision2` or legacy
+//! 5-model checkpoints), Writers' Room round-trip upserts, writer-seed interleaving, and
+//! crash-safe atomic JSON I/O.
 
+mod aggregate;
 mod scoring;
 mod types;
 
+pub use aggregate::{
+    CRITIC_PRIORITY_ORDER, PanelAggregation, PanelSoftShares, aggregate_panel, majority_vote_slice,
+    validate_critic_eval_scores, validate_panel_scores,
+};
 pub use scoring::{
     PeerStemIndex, SetFitScoreInput, compute_peer_set_harmony_pts,
     compute_unified_set_fit_score_100,
@@ -50,24 +56,8 @@ impl UpsertOptionMetadata<'static> {
     }
 }
 
-pub(crate) fn majority_vote<T: Copy + Eq + std::hash::Hash>(votes: &[T; 4]) -> T {
-    let mut counts: HashMap<T, usize> = HashMap::new();
-    for &v in votes {
-        *counts.entry(v).or_insert(0) += 1;
-    }
-    let mut best = votes[0];
-    let mut best_cnt = 0usize;
-    for &v in votes {
-        let c = counts.get(&v).copied().unwrap_or(0);
-        if c > best_cnt {
-            best_cnt = c;
-            best = v;
-        }
-    }
-    best
-}
-
-/// Combines a 5-model panel evaluation + formatting + peer harmony into a canonical option.
+/// Combines any active 3-model or legacy 5-model panel evaluation + formatting + peer harmony
+/// into a canonical option via the single shared [`aggregate_panel`] kernel.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn build_evaluated_custom_option(
@@ -82,85 +72,24 @@ pub fn build_evaluated_custom_option(
     author_model: &str,
     is_user_custom: bool,
 ) -> EvaluatedWritersRoomOption {
-    let comb = |ev: &SingleCriticEvaluation| -> f64 {
-        round2(0.55 * ev.labyrinth_wit10 + 0.45 * ev.deck_fit_and_appeal10)
-    };
-    let raw10 = RawModelScores10 {
-        grok: comb(&panel.grok),
-        fable: comb(&panel.fable),
-        astra: comb(&panel.astra),
-        carbon: comb(&panel.carbon),
-        decision2: round2(panel.decision2.score10_equiv),
-    };
-    let inhabitable_agency10 = round2(
-        (panel.grok.inhabitable_agency10
-            + panel.fable.inhabitable_agency10
-            + panel.astra.inhabitable_agency10
-            + panel.carbon.inhabitable_agency10
-            + (1.0 + 2.25 * (panel.decision2.agency1_to5 - 1.0)))
-            / 5.0,
-    );
-
-    let ontology = majority_vote(&[
-        panel.fable.ontology,
-        panel.astra.ontology,
-        panel.carbon.ontology,
-        panel.grok.ontology,
-    ]);
-    let world_layer = majority_vote(&[
-        panel.fable.world_layer,
-        panel.astra.world_layer,
-        panel.carbon.world_layer,
-        panel.grok.world_layer,
-    ]);
-    let register = majority_vote(&[
-        panel.fable.register,
-        panel.astra.register,
-        panel.carbon.register,
-        panel.grok.register,
-    ]);
-    let human_domain = majority_vote(&[
-        panel.fable.human_domain,
-        panel.astra.human_domain,
-        panel.carbon.human_domain,
-        panel.grok.human_domain,
-    ]);
-    let comedic_device = majority_vote(&[
-        panel.fable.comedic_device,
-        panel.astra.comedic_device,
-        panel.carbon.comedic_device,
-        panel.grok.comedic_device,
-    ]);
+    let agg = aggregate_panel(panel);
     let syntactic_frame = classify_role_syntactic_frame(&formatted.flat_name);
-    let harmony = compute_peer_set_harmony_pts(&formatted.flat_name, world_layer, peer_flat_names);
+    let harmony =
+        compute_peer_set_harmony_pts(&formatted.flat_name, agg.world_layer, peer_flat_names);
 
     let composite100 = compute_unified_set_fit_score_100(&SetFitScoreInput {
         flat_name: &formatted.flat_name,
-        raw10,
+        raw10: agg.raw10,
         powers,
-        inhabitable_agency10,
-        ontology: Some(ontology),
-        register: Some(register),
-        comedic_device: Some(comedic_device),
+        inhabitable_agency10: agg.inhabitable_agency10,
+        ontology: Some(agg.ontology),
+        register: Some(agg.register),
+        comedic_device: Some(agg.comedic_device),
         is_canonical_original: false,
         set_harmony_pts: harmony,
         plackett_luce_log_worth: 0.0,
         pooled_stats,
     });
-    let mean_punch10 = round2(
-        (panel.grok.labyrinth_wit10
-            + panel.fable.labyrinth_wit10
-            + panel.astra.labyrinth_wit10
-            + panel.carbon.labyrinth_wit10)
-            / 4.0,
-    );
-    let mean_appeal10 = round2(
-        (panel.grok.deck_fit_and_appeal10
-            + panel.fable.deck_fit_and_appeal10
-            + panel.astra.deck_fit_and_appeal10
-            + panel.carbon.deck_fit_and_appeal10)
-            / 4.0,
-    );
 
     EvaluatedWritersRoomOption {
         option_number,
@@ -173,24 +102,19 @@ pub fn build_evaluated_custom_option(
         flat_name: formatted.flat_name.clone(),
         print_name: formatted.print_name.clone(),
         min_clearance_mm: formatted.min_clearance_mm,
-        ontology: Some(ontology),
-        world_layer: Some(world_layer),
-        register: Some(register),
-        human_domain: Some(human_domain),
-        comedic_device: Some(comedic_device),
+        ontology: Some(agg.ontology),
+        world_layer: Some(agg.world_layer),
+        register: Some(agg.register),
+        human_domain: Some(agg.human_domain),
+        comedic_device: Some(agg.comedic_device),
         syntactic_frame: Some(syntactic_frame),
-        inhabitable_agency10: Some(inhabitable_agency10),
+        inhabitable_agency10: Some(agg.inhabitable_agency10),
         composite100,
         delta_vs_original100: round2(composite100 - original_composite100),
-        mean_punch10,
-        mean_appeal10,
-        raw10: Some(raw10),
-        notes: Some(CriticNotes {
-            grok: panel.grok.note.clone(),
-            fable: panel.fable.note.clone(),
-            astra: panel.astra.note.clone(),
-            carbon: panel.carbon.note.clone(),
-        }),
+        mean_punch10: agg.mean_punch10,
+        mean_appeal10: agg.mean_appeal10,
+        raw10: Some(agg.raw10),
+        notes: Some(agg.notes),
         punch_note: Some(panel.fable.note.clone()),
         extra: BTreeMap::new(),
     }
@@ -407,8 +331,62 @@ pub fn interleave_seeds_across_writers(seeds: &[RawWriterSeed]) -> Vec<RawWriter
     out
 }
 
-/// Evaluates one candidate role across all 5 live frontier providers concurrently
-/// (`grok`, `fable`, `astra`, `carbon`, and the real `decision2` ordinal PMF provider).
+/// Evaluates one candidate role across the pruned active 3-model live panel concurrently
+/// (`claude-fable-5-2`, `openai/gpt-6.3-astra`, and `gemini-decision-2` PMF), validating all
+/// numeric scores are finite and in range. Dead `grok-4.7` and `gemini-4-helium` calls are omitted.
+pub async fn evaluate_active_panel_with_providers(
+    powers: [Power; 2],
+    flat_name: &str,
+    fable: (&dyn JudgeProvider, &str),
+    astra: (&dyn JudgeProvider, &str),
+    decision2: (&dyn DecisionJudgeProvider, &str),
+) -> JuryResult<FiveModelPanelResult> {
+    let prompt = build_single_critic_prompt(powers, flat_name)?;
+    let schema = single_critic_json_schema();
+    let make_req = |model: &str| JudgeRequest {
+        model: model.to_owned(),
+        system_prompt: SINGLE_CRITIC_SYSTEM_PROMPT.to_owned(),
+        user_prompt: prompt.clone(),
+        json_schema: Some(schema.clone()),
+        max_tokens: MIN_FRONTIER_MAX_TOKENS,
+        timeout_secs: 180,
+    };
+    let decision_req = DecisionRequest {
+        model: decision2.1.to_owned(),
+        powers,
+        flat_name: flat_name.to_owned(),
+        timeout_secs: 90,
+    };
+
+    let (r_f, r_a) = (make_req(fable.1), make_req(astra.1));
+    let (v_f, v_a, ev_d2) = tokio::try_join!(
+        fable.0.judge_json(&r_f),
+        astra.0.judge_json(&r_a),
+        decision2.0.evaluate_decision(&decision_req),
+    )?;
+
+    let ev_f: SingleCriticEvaluation = serde_json::from_value(v_f)?;
+    let ev_a: SingleCriticEvaluation = serde_json::from_value(v_a)?;
+    let panel = FiveModelPanelResult {
+        grok: None,
+        fable: ev_f,
+        astra: ev_a,
+        carbon: None,
+        decision2: ev_d2,
+        panel_models: Some(PanelModelIds {
+            grok: None,
+            fable: fable.1.to_owned(),
+            astra: astra.1.to_owned(),
+            carbon: None,
+            decision2: decision2.1.to_owned(),
+        }),
+    };
+    validate_panel_scores(&panel)?;
+    Ok(panel)
+}
+
+/// Evaluates one candidate role across all 5 providers concurrently (retained for legacy
+/// 5-model calibration replays & tests), validating all numeric scores are finite and in range.
 pub async fn evaluate_single_role_with_providers(
     powers: [Power; 2],
     flat_name: &str,
@@ -453,21 +431,22 @@ pub async fn evaluate_single_role_with_providers(
     let ev_f: SingleCriticEvaluation = serde_json::from_value(v_f)?;
     let ev_a: SingleCriticEvaluation = serde_json::from_value(v_a)?;
     let ev_c: SingleCriticEvaluation = serde_json::from_value(v_c)?;
-
-    Ok(FiveModelPanelResult {
-        grok: ev_g,
+    let panel = FiveModelPanelResult {
+        grok: Some(ev_g),
         fable: ev_f,
         astra: ev_a,
-        carbon: ev_c,
+        carbon: Some(ev_c),
         decision2: ev_d2,
         panel_models: Some(PanelModelIds {
-            grok: grok.1.to_owned(),
+            grok: Some(grok.1.to_owned()),
             fable: fable.1.to_owned(),
             astra: astra.1.to_owned(),
-            carbon: carbon.1.to_owned(),
+            carbon: Some(carbon.1.to_owned()),
             decision2: decision2.1.to_owned(),
         }),
-    })
+    };
+    validate_panel_scores(&panel)?;
+    Ok(panel)
 }
 
 /// Atomically writes pretty-printed JSON to disk via `lablife_store::io::write_json_atomic`
