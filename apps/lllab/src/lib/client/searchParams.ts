@@ -15,6 +15,7 @@ const RulesSearchSchema = v.object({
   board: v.optional(v.picklist(['all', 'open', 'pm18'])),
   hazardMove: v.optional(v.picklist(['all', 'stop', 'ricochet'])),
   minN: v.optional(v.string()),
+  activeSweep: v.optional(v.literal('1')),
   targets: v.optional(v.string()),
 });
 
@@ -106,6 +107,7 @@ export function parseRulesSearch(input: SearchParamsLike | string): RulesSearch 
     board?: RulesSearch['board'];
     hazardMove?: RulesSearch['hazardMove'];
     minN?: string;
+    activeSweep?: '1';
     targets?: string;
   } = {};
   if (raw.key) out.key = raw.key;
@@ -118,6 +120,7 @@ export function parseRulesSearch(input: SearchParamsLike | string): RulesSearch 
   const hazardMove = v.safeParse(v.picklist(['all', 'stop', 'ricochet']), raw.hazardMove);
   if (hazardMove.success) out.hazardMove = hazardMove.output;
   if (raw.minN) out.minN = raw.minN;
+  if (raw.activeSweep === '1') out.activeSweep = '1';
   if (raw.targets) out.targets = raw.targets;
   return out;
 }

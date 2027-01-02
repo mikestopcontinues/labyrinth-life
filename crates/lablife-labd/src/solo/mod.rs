@@ -2,6 +2,7 @@
 //! rules report loader, and liveSync fingerprinting.
 
 pub mod audience;
+pub mod auto_sync;
 pub mod option_perf;
 pub mod overlay;
 mod overlay_types;

@@ -251,3 +251,26 @@ export function buildMonotonicTargetOverrides(opt: TargetOpt): TargetOverrideMap
   }
   return next;
 }
+
+export function mergeIncomingNeighborhoodRecords(
+  prev: readonly JointRecord[],
+  baseByKey: ReadonlyMap<string, JointRecord>,
+  incoming: readonly JointRecord[],
+): readonly JointRecord[] | null {
+  if (incoming.length === 0) return null;
+  const byKey = new Map<string, JointRecord>();
+  for (const r of prev) byKey.set(r.key, r);
+  let changed = false;
+  for (const r of incoming) {
+    const baseRec = baseByKey.get(r.key);
+    if (baseRec && !(baseRec.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')) {
+      continue;
+    }
+    const existing = byKey.get(r.key);
+    if (!existing || existing.bayes?.source === 'surrogate' || r.bayes?.source === 'measured') {
+      byKey.set(r.key, r);
+      changed = true;
+    }
+  }
+  return changed ? [...byKey.values()] : null;
+}

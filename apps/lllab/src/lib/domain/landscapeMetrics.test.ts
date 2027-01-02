@@ -12,9 +12,12 @@ import {
   formatSigned,
   hasFull5PlayerCounts,
   jointScoreValue,
+  matchesActiveSweepConfig,
+  maxTestedGames,
   metricValue,
 } from './landscapeMetrics';
 import type { ConfigAxes, JointRecord } from './schemas';
+import { DEFAULT_SWEEP_CONFIG } from './sweepSchemas';
 
 function makeRec(overrides: {
   readonly key: string;
@@ -324,5 +327,48 @@ describe('landscapeMetrics domain helpers', () => {
     expect(vpBadAnchors.xLo).toBeLessThanOrEqual(10);
     expect(vpBadAnchors.xHi).toBeGreaterThanOrEqual(90);
     expect((vpBadAnchors.yHi - vpBadAnchors.yLo) / vpBadAnchors.yStep).toBeLessThanOrEqual(9);
+  });
+
+  it('matchesActiveSweepConfig respects conditional sanctuary slots, optional defaults, and classifies activeSweepOnly', () => {
+    const sweep = {
+      ...DEFAULT_SWEEP_CONFIG,
+      axes: {
+        ...DEFAULT_SWEEP_CONFIG.axes,
+        board: ['open'] as ('open' | 'pm18')[],
+        sanctuary_slot: ['luck'] as ('none' | 'know-how' | 'luck' | 'philosophy')[],
+        luck: ['replace-hand'] as ('draw3-keep3' | 'draw2-keep3' | 'replace-hand')[],
+        command: ['hijack3'] as ('canon5' | 'canon3' | 'hijack3')[],
+      },
+    };
+    const rec = makeRec({ key: 'active-1', board: 'open', avgN: 48 });
+    rec.axes.sanctuary_slot = 'luck';
+    rec.axes.luck = 'draw3-keep3'; // inactive because sanctuary replaces luck
+    rec.axes.command = 'hijack3';
+    rec.axes.philosophy_mode = 'discard-blind-top';
+    expect(matchesActiveSweepConfig(rec, sweep)).toBe(true);
+    expect(matchesActiveSweepConfig(rec, null)).toBe(false);
+
+    expect(
+      classifyEligibility(rec, { ...DEFAULT_ELIGIBILITY, activeSweepOnly: false }, sweep).excluded,
+    ).toBe(false);
+    expect(
+      classifyEligibility(rec, { ...DEFAULT_ELIGIBILITY, activeSweepOnly: true }, sweep).excluded,
+    ).toBe(false);
+
+    const outRec = makeRec({ key: 'hist-1', board: 'pm18', avgN: 120 });
+    outRec.axes.sanctuary_slot = 'luck';
+    outRec.axes.command = 'hijack3';
+    outRec.axes.philosophy_mode = 'discard-blind-top';
+    expect(matchesActiveSweepConfig(outRec, sweep)).toBe(false);
+    const excl = classifyEligibility(
+      outRec,
+      { ...DEFAULT_ELIGIBILITY, activeSweepOnly: true },
+      sweep,
+    );
+    expect(excl.excluded).toBe(true);
+    expect(excl.reasons).toContain('outside active sweep');
+
+    expect(maxTestedGames([])).toBe(0);
+    expect(maxTestedGames([rec, outRec])).toBe(120);
   });
 });

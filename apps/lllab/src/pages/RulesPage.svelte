@@ -115,6 +115,19 @@
       >
         Passes checks
       </Button>
+      <Button
+        active={Boolean(s.filter.activeSweepOnly)}
+        aria-pressed={s.filter.activeSweepOnly ? 'true' : 'false'}
+        disabled={!s.data?.activeSweepConfig}
+        onclick={s.toggleActiveSweepOnly}
+        title={
+          s.data?.activeSweepConfig
+            ? 'Show only rulesets inside the currently checked sweep-config.json grid'
+            : 'No active sweep configuration available in this dataset'
+        }
+      >
+        Active sweep only
+      </Button>
       <Select
         id="rules-board-filter"
         name="boardFilter"
@@ -211,8 +224,10 @@
         selectedKey={s.selectedRecord.key}
         baselineKey={s.baselineRecord?.key ?? null}
         filter={s.filter}
+        activeSweepConfig={s.data.activeSweepConfig}
         height="420px"
         onSelect={s.selectKey}
+        onResetFilters={s.resetFilters}
       />
     </Plate>
 

@@ -256,6 +256,59 @@
   });
 
   const runningGridSize = $derived(statusTelemetry?.totalCells ?? sweepData?.activeGridSize ?? 0);
+  function formatSyncClock(iso: string | undefined): string | null {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return null;
+    return new Date(ms).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+  const autoSyncNote = $derived.by<{
+    readonly text: string;
+    readonly title: string;
+  } | null>(() => {
+    const as = sweepData?.autoSync;
+    if (!as || !as.enabled) return null;
+    const checked = formatSyncClock(as.lastCheckedAt);
+    const synced = formatSyncClock(as.lastSyncedAt);
+    if (as.state === 'syncing') {
+      return {
+        text: 'Auto-sync · syncing…',
+        title: `Pulling newer Solo batches from Cosmo (every ${as.pollIntervalSecs}s)`,
+      };
+    }
+    if (as.state === 'checking') {
+      return {
+        text: 'Auto-sync · checking…',
+        title: `Checking Cosmo for newer Solo batches (every ${as.pollIntervalSecs}s)`,
+      };
+    }
+    if (as.state === 'offline' || as.state === 'error') {
+      return {
+        text: as.state === 'offline' ? 'Auto-sync · offline' : 'Auto-sync · sync error',
+        title: as.lastError ?? 'Last automatic Cosmo check failed',
+      };
+    }
+    if (synced) {
+      return {
+        text: `Auto-sync · ${synced}`,
+        title: `Last synced at ${synced}${checked ? ` · checked ${checked}` : ''} · polls every ${as.pollIntervalSecs}s`,
+      };
+    }
+    if (checked) {
+      return {
+        text: `Auto-sync · checked ${checked}`,
+        title: `Up to date on Cosmo · polls every ${as.pollIntervalSecs}s`,
+      };
+    }
+    return {
+      text: `Auto-sync · every ${as.pollIntervalSecs}s`,
+      title: 'Automatic background Cosmo sync armed',
+    };
+  });
   const gridDelta = $derived(sweepStats ? sweepStats.totalActiveCells - runningGridSize : 0);
   const gridDeltaBadge = $derived.by<{ readonly tone: BadgeTone; readonly label: string } | null>(
     () => {
@@ -409,17 +462,28 @@
           </div>
         </div>
 
-        {#if statusTelemetry}
+        {#if statusTelemetry || autoSyncNote}
           <div class={[progressStyles.telemetryInline, 'mono']}>
-            <Cpu size={13} strokeWidth={1.8} aria-hidden="true" />
-            <span>
-              Batch #{statusTelemetry.iteration} ·{' '}
-              <strong>
-                {`${statusTelemetry.screened.toLocaleString()}/${statusTelemetry.totalCells.toLocaleString()}`}
-              </strong>{' '} screened ·
-              <strong>{statusTelemetry.promoted.toLocaleString()}</strong> promoted ·{' '}
-              {statusTelemetry.host}
-            </span>
+            {#if statusTelemetry}
+              <Cpu size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>
+                Batch #{statusTelemetry.iteration} ·{' '}
+                <strong>
+                  {`${statusTelemetry.screened.toLocaleString()}/${statusTelemetry.totalCells.toLocaleString()}`}
+                </strong>{' '} screened ·
+                <strong>{statusTelemetry.promoted.toLocaleString()}</strong> promoted ·{' '}
+                {statusTelemetry.host}
+              </span>
+            {/if}
+            {#if autoSyncNote}
+              <span
+                style="color: var(--ink-subtle); font-size: 11px; white-space: nowrap;"
+                title={autoSyncNote.title}
+                data-testid="solo-auto-sync-status"
+              >
+                {statusTelemetry ? `· ${autoSyncNote.text}` : autoSyncNote.text}
+              </span>
+            {/if}
           </div>
         {/if}
 

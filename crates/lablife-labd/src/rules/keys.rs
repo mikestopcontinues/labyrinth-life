@@ -3,11 +3,102 @@
 
 use super::model::JointSummaryRecord;
 use crate::cache::{FileStamp, RulesSnapshotKey};
+use lablife_core::{AxisId, canonical_axis_catalog};
 pub use lablife_lab::surrogate::{
     enumerate_active_one_edit_keys, format_opt_config_key, parse_config_key_axes,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+
+fn record_axis_value(rec: &JointSummaryRecord, axis: AxisId) -> &str {
+    match axis {
+        AxisId::Board => &rec.axes.board,
+        AxisId::HazardMove => &rec.axes.hazard_move,
+        AxisId::FreshHex => &rec.axes.fresh_hex,
+        AxisId::GoalSwap => &rec.axes.goal_swap,
+        AxisId::SanctuarySlot => &rec.axes.sanctuary_slot,
+        AxisId::SanctuaryMode => &rec.axes.sanctuary_mode,
+        AxisId::Luck => &rec.axes.luck,
+        AxisId::Philosophy => &rec.axes.philosophy_mode,
+        AxisId::Command => &rec.axes.command,
+        AxisId::Stealth => &rec.axes.stealth_mode,
+        AxisId::Charm => &rec.axes.charm_mode,
+        AxisId::Chapters => &rec.axes.chapters_mode,
+        AxisId::SideHustle => &rec.axes.side_hustle_mode,
+        AxisId::GreedReinvention => &rec.axes.greed_reinvention,
+    }
+}
+
+fn is_axis_active_for_slot(axis: AxisId, sanctuary_slot: &str) -> bool {
+    match axis {
+        AxisId::SanctuaryMode => sanctuary_slot != "none",
+        AxisId::Luck => sanctuary_slot != "luck",
+        AxisId::Philosophy => sanctuary_slot != "philosophy",
+        AxisId::Board
+        | AxisId::HazardMove
+        | AxisId::FreshHex
+        | AxisId::GoalSwap
+        | AxisId::SanctuarySlot
+        | AxisId::Command
+        | AxisId::Stealth
+        | AxisId::Charm
+        | AxisId::Chapters
+        | AxisId::SideHustle
+        | AxisId::GreedReinvention => true,
+    }
+}
+
+/// Returns `true` when `rec` falls inside `active_sweep.axes` (matching conditional sanctuary
+/// activation and using canonical axis defaults for omitted optional axes). Returns `false` when
+/// `active_sweep` is absent or malformed so callers never treat missing sweep metadata as a match.
+#[must_use]
+pub(crate) fn matches_active_sweep_config(
+    rec: &JointSummaryRecord,
+    active_sweep: Option<&Value>,
+) -> bool {
+    let Some(axes_obj) = active_sweep
+        .and_then(|v| v.get("axes"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let catalog = canonical_axis_catalog();
+    let slot = rec.axes.sanctuary_slot.as_str();
+    for spec in &catalog.axes {
+        if !is_axis_active_for_slot(spec.id, slot) {
+            continue;
+        }
+        let raw_val = record_axis_value(rec, spec.id);
+        let rec_val = if raw_val.is_empty() {
+            spec.default_value
+        } else {
+            raw_val
+        };
+        let allowed = axes_obj
+            .get(spec.sweep_key)
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty());
+        if let Some(arr) = allowed {
+            if !arr.iter().any(|v| v.as_str() == Some(rec_val)) {
+                return false;
+            }
+        } else if matches!(
+            spec.id,
+            AxisId::FreshHex
+                | AxisId::GoalSwap
+                | AxisId::Philosophy
+                | AxisId::Stealth
+                | AxisId::Charm
+                | AxisId::Chapters
+                | AxisId::SideHustle
+                | AxisId::GreedReinvention
+        ) && rec_val != spec.default_value
+        {
+            return false;
+        }
+    }
+    true
+}
 
 fn format_file_stamp(st: FileStamp) -> String {
     format!(
@@ -82,13 +173,64 @@ fn push_unique_typed(
     }
 }
 
+fn fill_board_balanced_quota(
+    chosen: &mut Vec<JointSummaryRecord>,
+    seen: &mut HashSet<String>,
+    ranked: &[&JointSummaryRecord],
+    quota_limit: usize,
+    max_records: usize,
+    only_active: Option<&HashSet<String>>,
+) {
+    let target_len = chosen.len().saturating_add(quota_limit).min(max_records);
+    let per_board_quota = ((target_len.saturating_sub(chosen.len())) / 6).max(40);
+    let mut board_counts: HashMap<&str, usize> = HashMap::new();
+    for r in ranked {
+        if chosen.len() >= target_len {
+            break;
+        }
+        if !(r.coherent && r.ok_all) {
+            continue;
+        }
+        if let Some(active_set) = only_active
+            && !active_set.contains(&r.key)
+        {
+            continue;
+        }
+        let board = if r.axes.board.is_empty() {
+            "open"
+        } else {
+            r.axes.board.as_str()
+        };
+        let cnt = board_counts.entry(board).or_insert(0);
+        if *cnt < per_board_quota {
+            *cnt += 1;
+            push_unique_typed(chosen, seen, max_records, r);
+        }
+    }
+    for r in ranked {
+        if chosen.len() >= target_len {
+            break;
+        }
+        if let Some(active_set) = only_active
+            && !active_set.contains(&r.key)
+        {
+            continue;
+        }
+        if !r.is_surrogate() {
+            push_unique_typed(chosen, seen, max_records, r);
+        }
+    }
+}
+
 /// Typed bounded stratified UI subset preserving `priority_key` first, then all pinned/Pareto
-/// keys, per-board top passing rulesets, and representative scatter cloud.
+/// keys (global + active-sweep frontiers), a dedicated quota of top active-sweep measured
+/// configs, per-board top historical measured configs, and representative scatter cloud.
 #[must_use]
-pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
+pub(crate) fn select_ui_summary_records_with_sweep_typed<S: std::hash::BuildHasher>(
     records: &[JointSummaryRecord],
     pinned_keys: &HashSet<String, S>,
     priority_key: Option<&str>,
+    active_sweep: Option<&Value>,
     max_records: usize,
 ) -> Vec<JointSummaryRecord> {
     if records.len() <= max_records {
@@ -112,26 +254,35 @@ pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
     let mut ranked: Vec<&JointSummaryRecord> = records.iter().collect();
     ranked.sort_by(|a, b| b.joint_score_5p.total_cmp(&a.joint_score_5p));
 
-    let per_board_quota = ((max_records.saturating_sub(chosen.len())) / 6).max(80);
-    let mut board_counts: HashMap<&str, usize> = HashMap::new();
-    for r in &ranked {
-        if chosen.len() >= max_records {
-            break;
-        }
-        if !(r.coherent && r.ok_all) {
-            continue;
-        }
-        let board = if r.axes.board.is_empty() {
-            "open"
-        } else {
-            r.axes.board.as_str()
-        };
-        let cnt = board_counts.entry(board).or_insert(0);
-        if *cnt < per_board_quota {
-            *cnt += 1;
-            push_unique_typed(&mut chosen, &mut seen, max_records, r);
+    if active_sweep.is_some() {
+        let active_keys: HashSet<String> = records
+            .iter()
+            .filter(|r| matches_active_sweep_config(r, active_sweep))
+            .map(|r| r.key.clone())
+            .collect();
+        if !active_keys.is_empty() {
+            let remaining = max_records.saturating_sub(chosen.len());
+            let active_quota = remaining / 2;
+            fill_board_balanced_quota(
+                &mut chosen,
+                &mut seen,
+                &ranked,
+                active_quota,
+                max_records,
+                Some(&active_keys),
+            );
         }
     }
+
+    let remaining = max_records.saturating_sub(chosen.len());
+    fill_board_balanced_quota(
+        &mut chosen,
+        &mut seen,
+        &ranked,
+        remaining,
+        max_records,
+        None,
+    );
 
     for r in &ranked {
         if chosen.len() >= max_records {
@@ -140,6 +291,24 @@ pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
         push_unique_typed(&mut chosen, &mut seen, max_records, r);
     }
     chosen
+}
+
+/// Typed bounded stratified UI subset preserving `priority_key` first, then all pinned/Pareto
+/// keys, per-board top passing rulesets, and representative scatter cloud.
+#[must_use]
+pub(crate) fn select_ui_summary_records_typed<S: std::hash::BuildHasher>(
+    records: &[JointSummaryRecord],
+    pinned_keys: &HashSet<String, S>,
+    priority_key: Option<&str>,
+    max_records: usize,
+) -> Vec<JointSummaryRecord> {
+    select_ui_summary_records_with_sweep_typed(
+        records,
+        pinned_keys,
+        priority_key,
+        None,
+        max_records,
+    )
 }
 
 /// Slices up to `max_records` candidates for `/api/overview`, guaranteeing that `priority_key`
@@ -231,3 +400,7 @@ pub fn select_ui_summary_records<S: std::hash::BuildHasher>(
         .filter_map(|r| serde_json::to_value(r).ok())
         .collect()
 }
+
+#[cfg(test)]
+#[path = "keys_tests.rs"]
+mod tests;

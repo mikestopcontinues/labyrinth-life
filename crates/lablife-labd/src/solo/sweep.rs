@@ -2,6 +2,7 @@
 //! active-mask compilation, hardened atomic Cosmo SSH push, and bounded process-group-safe
 //! pull sync (`POST /api/solo/sync-cosmo`).
 
+use super::auto_sync::AutoSoloSyncStatus;
 use super::sweep_proc::run_script_supervised;
 use super::tuner::try_canonical_wave6_multi_mode_space;
 use super::tuner_fit::load_surrogate_session;
@@ -159,6 +160,16 @@ pub async fn load_solo_sweep_config_response(
     cache: &LabdCache,
     requested_dataset: Option<&str>,
 ) -> LabdResult<Value> {
+    load_solo_sweep_config_response_with_auto_sync(cfg, cache, requested_dataset, None).await
+}
+
+/// `GET /api/solo/sweep-config?dataset=<key>` including live background auto-sync status.
+pub async fn load_solo_sweep_config_response_with_auto_sync(
+    cfg: &LabdConfig,
+    cache: &LabdCache,
+    requested_dataset: Option<&str>,
+    auto_sync: Option<AutoSoloSyncStatus>,
+) -> LabdResult<Value> {
     let space = try_canonical_wave6_multi_mode_space()?;
     let (config, config_exists, config_error) = read_sweep_config_cached(cfg, cache, space).await;
     let mask = space
@@ -203,7 +214,7 @@ pub async fn load_solo_sweep_config_response(
     };
     let (status, option_performance) = tokio::join!(status_fut, opt_perf_fut);
 
-    Ok(json!({
+    let mut payload = json!({
         "config": config,
         "configExists": config_exists,
         "configError": config_error,
@@ -214,7 +225,11 @@ pub async fn load_solo_sweep_config_response(
         "totalCoherentCells": total_coherent_cells,
         "modeActiveCells": mode_active_cells,
         "optionPerformance": option_performance,
-    }))
+    });
+    if let (Some(sync_status), Some(obj)) = (auto_sync, payload.as_object_mut()) {
+        obj.insert("autoSync".to_owned(), serde_json::to_value(sync_status)?);
+    }
+    Ok(payload)
 }
 
 /// Builds the hardened SSH command pushing `solo-sweep-config.json` over stdin with exact byte

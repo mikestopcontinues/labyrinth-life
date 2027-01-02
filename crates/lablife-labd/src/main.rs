@@ -2,8 +2,9 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use lablife_labd::solo::auto_sync::{AutoSyncConfig, spawn_auto_solo_sync};
 use lablife_labd::{LabdConfig, LabdState, build_router};
-use lablife_store::io::init_tracing;
+use lablife_store::io::{ShutdownGuard, init_tracing};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -99,14 +100,32 @@ async fn run_serve(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let jobs = Arc::clone(&state.jobs);
+    let shutdown = ShutdownGuard::install().context("install shutdown guard")?;
+    let auto_sync_handle = state.auto_solo_sync.is_enabled().then(|| {
+        tracing::info!(
+            host = ?state.cfg.solo_cosmo_host,
+            "starting background Cosmo -> Mac solo auto-sync"
+        );
+        spawn_auto_solo_sync(
+            state.cfg.clone(),
+            Arc::clone(&state.solo_sync_lock),
+            Arc::clone(&state.auto_solo_sync),
+            shutdown.clone(),
+            AutoSyncConfig::default(),
+        )
+    });
     let app = build_router(state);
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "lablife-labd listening");
 
     let serve_res = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(wait_for_shutdown(shutdown.clone()))
         .await;
+    shutdown.trigger();
+    if let Some(handle) = auto_sync_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
     jobs.shutdown().await;
     serve_res?;
     Ok(())
@@ -119,6 +138,20 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let jobs = Arc::clone(&state.jobs);
+    let shutdown = ShutdownGuard::install().context("install shutdown guard")?;
+    let auto_sync_handle = state.auto_solo_sync.is_enabled().then(|| {
+        tracing::info!(
+            host = ?state.cfg.solo_cosmo_host,
+            "starting background Cosmo -> Mac solo auto-sync"
+        );
+        spawn_auto_solo_sync(
+            state.cfg.clone(),
+            Arc::clone(&state.solo_sync_lock),
+            Arc::clone(&state.auto_solo_sync),
+            shutdown.clone(),
+            AutoSyncConfig::default(),
+        )
+    });
     let app = build_router(state);
     let addr: SocketAddr = format!("127.0.0.1:{api_port}").parse()?;
     let listener = TcpListener::bind(addr).await?;
@@ -148,7 +181,8 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
         .context("spawn apps/lllab Vite SPA dev server")?;
     let vite_pid = vite.id();
 
-    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
+    let server =
+        axum::serve(listener, app).with_graceful_shutdown(wait_for_shutdown(shutdown.clone()));
     let serve_res = tokio::select! {
         res = server => {
             kill_process_group_graceful(&mut vite, vite_pid, Duration::from_millis(500)).await;
@@ -160,6 +194,10 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
             None
         }
     };
+    shutdown.trigger();
+    if let Some(handle) = auto_sync_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
     jobs.shutdown().await;
     if let Some(res) = serve_res {
         res?;
@@ -167,24 +205,9 @@ async fn run_dev(api_port: u16, ui_port: u16, data_dir: Option<PathBuf>) -> Resu
     Ok(())
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c => {},
-        () = terminate => {},
+async fn wait_for_shutdown(shutdown: ShutdownGuard) {
+    while !shutdown.is_triggered() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

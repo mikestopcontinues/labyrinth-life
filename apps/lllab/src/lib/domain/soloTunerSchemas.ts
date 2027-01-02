@@ -162,6 +162,28 @@ const SoloSweepConfigSchema = v.object({
 });
 export type SoloSweepConfig = v.InferOutput<typeof SoloSweepConfigSchema>;
 
+export const AutoSoloSyncStateSchema = v.picklist([
+  'disabled',
+  'idle',
+  'checking',
+  'syncing',
+  'up_to_date',
+  'synced',
+  'offline',
+  'error',
+]);
+
+export const AutoSoloSyncStatusSchema = v.object({
+  enabled: v.boolean(),
+  state: AutoSoloSyncStateSchema,
+  lastCheckedAt: v.optional(v.string()),
+  lastSyncedAt: v.optional(v.string()),
+  lastRemoteIteration: v.optional(v.number()),
+  lastError: v.optional(v.string()),
+  pollIntervalSecs: v.number(),
+});
+export type AutoSoloSyncStatus = v.InferOutput<typeof AutoSoloSyncStatusSchema>;
+
 export const SoloSweepConfigPayloadSchema = v.object({
   config: SoloSweepConfigSchema,
   configExists: v.boolean(),
@@ -173,6 +195,7 @@ export const SoloSweepConfigPayloadSchema = v.object({
   totalCoherentCells: v.number(),
   modeActiveCells: v.record(v.string(), v.number()),
   optionPerformance: v.optional(SoloOptionPerfMapSchema, {}),
+  autoSync: v.optional(AutoSoloSyncStatusSchema),
 });
 export type SoloSweepConfigPayload = v.InferOutput<typeof SoloSweepConfigPayloadSchema>;
 

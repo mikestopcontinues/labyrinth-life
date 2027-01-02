@@ -22,8 +22,12 @@ use crate::rules::{
     load_rules_meta_header_cached, load_rules_snapshot_arc_cached,
     load_tuner_neighborhood_bytes_arc_cached,
 };
+use crate::solo::auto_sync::{
+    AutoSoloSyncTracker, DEFAULT_POLL_INTERVAL, should_enable_auto_solo_sync,
+};
 use crate::solo::sweep::{
-    load_solo_sweep_config_response, save_solo_sweep_config_locked, sync_solo_from_cosmo,
+    load_solo_sweep_config_response_with_auto_sync, save_solo_sweep_config_locked,
+    sync_solo_from_cosmo,
 };
 use crate::solo::tuner::{SoloTunerRequest, evaluate_solo_tuner_cached};
 use crate::solo::{
@@ -46,17 +50,23 @@ pub struct LabdState {
     pub jobs: Arc<RoleJobManager>,
     pub file_locks: FileLockMap,
     pub solo_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub auto_solo_sync: Arc<AutoSoloSyncTracker>,
     pub cache: Arc<LabdCache>,
 }
 
 impl LabdState {
     pub async fn init(cfg: LabdConfig) -> LabdResult<Arc<Self>> {
         let jobs = RoleJobManager::open(cfg.clone()).await?;
+        let auto_sync_enabled = should_enable_auto_solo_sync(&cfg);
         Ok(Arc::new(Self {
             cfg,
             jobs,
             file_locks: FileLockMap::new(),
             solo_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            auto_solo_sync: Arc::new(AutoSoloSyncTracker::new(
+                auto_sync_enabled,
+                DEFAULT_POLL_INTERVAL.as_secs(),
+            )),
             cache: Arc::new(LabdCache::new()),
         }))
     }
@@ -409,7 +419,13 @@ async fn get_solo_sweep_config(
     Query(q): Query<SoloQuery>,
 ) -> LabdResult<Json<Value>> {
     Ok(Json(
-        load_solo_sweep_config_response(&st.cfg, &st.cache, q.dataset.as_deref()).await?,
+        load_solo_sweep_config_response_with_auto_sync(
+            &st.cfg,
+            &st.cache,
+            q.dataset.as_deref(),
+            Some(st.auto_solo_sync.snapshot()),
+        )
+        .await?,
     ))
 }
 
@@ -426,7 +442,12 @@ async fn post_solo_sweep_config(
 
 async fn post_solo_sync_cosmo(State(st): State<Arc<LabdState>>) -> LabdResult<Json<Value>> {
     let guard = Arc::clone(&st.solo_sync_lock).lock_owned().await;
-    Ok(Json(sync_solo_from_cosmo(&st.cfg, guard).await?))
+    let res = sync_solo_from_cosmo(&st.cfg, guard).await?;
+    if let Some(synced_at) = res.get("syncedAt").and_then(Value::as_str) {
+        st.auto_solo_sync
+            .record_manual_sync_success(synced_at.to_owned());
+    }
+    Ok(Json(res))
 }
 
 async fn api_not_found() -> LabdError {

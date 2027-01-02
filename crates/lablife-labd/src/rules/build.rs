@@ -3,8 +3,8 @@
 //! serialization) executed on Tokio's blocking thread pool so async workers never stall.
 
 use super::keys::{
-    compute_pareto_frontier_keys_typed, format_rules_snapshot_version, select_overview_candidates,
-    select_ui_summary_records_typed,
+    compute_pareto_frontier_keys_typed, format_rules_snapshot_version, matches_active_sweep_config,
+    select_overview_candidates, select_ui_summary_records_with_sweep_typed,
 };
 use super::model::{JointConfigDetailRecord, JointSummaryRecord};
 use super::synth::enrich_summary_record_with_cqr;
@@ -51,6 +51,7 @@ pub(crate) fn parse_and_rank_rules_rows(
     cqr_model: Option<&BggCqrModelV3>,
     trust_cqr: bool,
     top_config_key: Option<&str>,
+    active_sweep: Option<&Value>,
     max_ui_summary_records: usize,
     max_client_summary_records: usize,
 ) -> ParsedRulesPool {
@@ -82,6 +83,38 @@ pub(crate) fn parse_and_rank_rules_rows(
             records.iter().filter(|r| r.axes.board == board),
         ));
     }
+    if active_sweep.is_some() {
+        let active_records: Vec<&JointSummaryRecord> = records
+            .iter()
+            .filter(|r| matches_active_sweep_config(r, active_sweep))
+            .collect();
+        pinned.extend(compute_pareto_frontier_keys_typed(
+            active_records.iter().copied(),
+        ));
+        for board in ["open", "pm18"] {
+            pinned.extend(compute_pareto_frontier_keys_typed(
+                active_records
+                    .iter()
+                    .copied()
+                    .filter(|r| r.axes.board == board),
+            ));
+        }
+        if let Some(top_active) = active_records
+            .iter()
+            .copied()
+            .filter(|r| !r.is_surrogate())
+            .max_by(|a, b| a.joint_score_5p.total_cmp(&b.joint_score_5p))
+        {
+            pinned.insert(top_active.key.clone());
+        }
+    }
+    if let Some(top_hist) = records
+        .iter()
+        .filter(|r| !r.is_surrogate())
+        .max_by(|a, b| a.joint_score_5p.total_cmp(&b.joint_score_5p))
+    {
+        pinned.insert(top_hist.key.clone());
+    }
     for r in &mut records {
         r.joint_pareto_std = frontier_keys.contains(&r.key);
     }
@@ -94,9 +127,15 @@ pub(crate) fn parse_and_rank_rules_rows(
     }
 
     let default_key = top_config_key.map(ToOwned::to_owned).or_else(|| {
-        select_ui_summary_records_typed(&records, &pinned, None, max_client_summary_records)
-            .first()
-            .map(|r| r.key.clone())
+        select_ui_summary_records_with_sweep_typed(
+            &records,
+            &pinned,
+            None,
+            active_sweep,
+            max_client_summary_records,
+        )
+        .first()
+        .map(|r| r.key.clone())
     });
 
     ParsedRulesPool {
@@ -117,10 +156,14 @@ pub(crate) fn finalize_rules_snapshot(
     max_client_summary_records: usize,
     cacheable: bool,
 ) -> LabdResult<Arc<RulesSnapshot>> {
-    let ui_records = select_ui_summary_records_typed(
+    let active_sweep = meta
+        .get("activeSweepConfigJson")
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let ui_records = select_ui_summary_records_with_sweep_typed(
         &pool.records,
         &pool.pinned,
         top_config_key.as_deref(),
+        active_sweep.as_ref(),
         max_client_summary_records,
     );
     let default_key = top_config_key.or_else(|| ui_records.first().map(|r| r.key.clone()));
@@ -132,9 +175,6 @@ pub(crate) fn finalize_rules_snapshot(
 
     let bayesian_run = meta
         .get("bayesianRunJson")
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let active_sweep = meta
-        .get("activeSweepConfigJson")
         .and_then(|s| serde_json::from_str::<Value>(s).ok());
     let model_name = meta.get("model").cloned();
     let generated_at = meta.get("generatedAt").cloned();

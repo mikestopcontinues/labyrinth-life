@@ -8,12 +8,14 @@
     classifyEligibility,
     computeFrontierViewport,
     jointScoreValue,
+    maxTestedGames,
     type EligibilityFilter,
   } from '~/lib/domain/landscape';
   import { formatRulesetLines } from '~/lib/domain/ruleset';
   import type { JointRecord } from '~/lib/domain/schemas';
+  import type { SweepConfig } from '~/lib/domain/sweep';
   import { formatTargetVector, hasActiveTargetAtBound } from '~/lib/domain/targetOverrides';
-  import { LowConfMark } from '~/ui';
+  import { Button, LowConfMark } from '~/ui';
   import EChart from './EChart.svelte';
   import styles from './ParetoScatter.module.css';
 
@@ -23,8 +25,10 @@
     readonly selectedKey: string;
     readonly baselineKey: string | null;
     readonly filter: EligibilityFilter;
+    readonly activeSweepConfig?: SweepConfig | null;
     readonly height?: string;
     readonly onSelect: (key: string) => void;
+    readonly onResetFilters?: () => void;
   }
 
   let {
@@ -33,8 +37,10 @@
     selectedKey,
     baselineKey,
     filter,
+    activeSweepConfig = null,
     height = '450px',
     onSelect,
+    onResetFilters,
   }: Props = $props();
 
   const FRONTIER_LABEL_OFFSETS: readonly (readonly [number, number])[] = [
@@ -63,7 +69,7 @@
     for (const r of records) {
       const x = aiMetricValue(r);
       const y = bggRatingValue(r);
-      const elig = classifyEligibility(r, filter);
+      const elig = classifyEligibility(r, filter, activeSweepConfig);
       if (elig.excluded) {
         ghostDots.push({ value: [x, y, r.key, elig.reasons.join('; ')] });
       } else {
@@ -391,6 +397,11 @@
     };
   });
 
+  const maxAvgN = $derived(maxTestedGames(records));
+  const noEligibleMatch = $derived(
+    records.length > 0 && backgroundDots.eligibleDots.length === 0 && frontier.length === 0,
+  );
+
   function handleClick(params: ECElementEvent): void {
     const val = Array.isArray(params.value) ? params.value : null;
     const key = typeof val?.[2] === 'string' ? val[2] : null;
@@ -399,12 +410,29 @@
 </script>
 
 <div class={styles.scatterWrap}>
-  <EChart
-    {option}
-    {height}
-    ariaLabel="AI Score vs BGG Rating scatterplot"
-    onPointClick={handleClick}
-  />
+  {#if noEligibleMatch}
+    <div class={styles.emptyNotice} style="min-height: {height};" role="status">
+      <p class={styles.emptyTitle}>
+        0 rulesets match current filters — max tested is {maxAvgN.toLocaleString()}g
+      </p>
+      {#if filter.activeSweepOnly}
+        <p class={styles.emptyHint}>
+          Turn off &ldquo;Active sweep only&rdquo; to inspect historical rulesets outside the
+          current grid.
+        </p>
+      {/if}
+      {#if onResetFilters}
+        <Button size="sm" onclick={onResetFilters}>Reset filters</Button>
+      {/if}
+    </div>
+  {:else}
+    <EChart
+      {option}
+      {height}
+      ariaLabel="AI Score vs BGG Rating scatterplot"
+      onPointClick={handleClick}
+    />
+  {/if}
   <div class={styles.legendStrip}>
     <span><i class={[styles.sw, styles.swDot]} aria-hidden="true"></i> Passing</span>
     <span><i class={[styles.sw, styles.swGhost]} aria-hidden="true"></i> Filtered</span>

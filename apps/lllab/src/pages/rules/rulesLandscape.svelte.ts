@@ -41,6 +41,7 @@ import {
   computeBestTradeoffTarget,
   extractSweepExtraDomains,
   isEditableTarget,
+  mergeIncomingNeighborhoodRecords,
   mergeNeighborhoodRecords,
   pickDefaultConfigKey,
   resolveRulesHydrationState,
@@ -89,6 +90,7 @@ export function createRulesLandscapeState() {
   const boardFilter = $derived<BoardFilterValue>(searchParams.board ?? fallbackBoard ?? 'all');
   const hazardMoveFilter = $derived(searchParams.hazardMove ?? fallbackHazardMove ?? 'all');
   const minNParam = $derived(searchParams.minN ?? fallbackMinN);
+  const activeSweepOnly = $derived(searchParams.activeSweep === '1');
   const targetOverrides = $derived<TargetOverrideMap>(parseTargetsParam(searchParams.targets));
 
   const filter = $derived.by<EligibilityFilter>(() => {
@@ -100,6 +102,7 @@ export function createRulesLandscapeState() {
       boardFilter,
       hazardMoveFilter,
       minAvgN: Number.isFinite(parsedMinN) && parsedMinN > 0 ? parsedMinN : 0,
+      activeSweepOnly,
     };
   });
 
@@ -314,32 +317,12 @@ export function createRulesLandscapeState() {
           }
         }
         neighborhoodError = null;
-        if (res.records.length > 0) {
-          const baseByKey = untrack(() => baseRecordsByKey);
-          const prev = untrack(() => neighborhoodRecords);
-          const byKey = new Map<string, JointRecord>();
-          for (const r of prev) byKey.set(r.key, r);
-          let changed = false;
-          for (const r of res.records) {
-            const baseRec = baseByKey.get(r.key);
-            if (
-              baseRec &&
-              !(baseRec.bayes?.source === 'surrogate' && r.bayes?.source === 'measured')
-            ) {
-              continue;
-            }
-            const existing = byKey.get(r.key);
-            if (
-              !existing ||
-              existing.bayes?.source === 'surrogate' ||
-              r.bayes?.source === 'measured'
-            ) {
-              byKey.set(r.key, r);
-              changed = true;
-            }
-          }
-          if (changed) neighborhoodRecords = [...byKey.values()];
-        }
+        const merged = mergeIncomingNeighborhoodRecords(
+          untrack(() => neighborhoodRecords),
+          untrack(() => baseRecordsByKey),
+          res.records,
+        );
+        if (merged) neighborhoodRecords = merged;
         const detailEntries = Object.entries(res.details);
         if (detailEntries.length > 0) {
           const prev = untrack(() => neighborhoodDetails);
@@ -520,7 +503,9 @@ export function createRulesLandscapeState() {
   }
 
   const eligibleRecords = $derived(
-    (data?.records ?? []).filter((r) => !classifyEligibility(r, filter).excluded),
+    (data?.records ?? []).filter(
+      (r) => !classifyEligibility(r, filter, data?.activeSweepConfig).excluded,
+    ),
   );
   const frontier = $derived(computeParetoFrontier(eligibleRecords));
   const hasDecoupledTargets = $derived(frontier.some((r) => Boolean(r.bayes?.targetOpt)));
@@ -546,6 +531,22 @@ export function createRulesLandscapeState() {
     patchSearch({ base: baselineKey === rec.key ? undefined : rec.key }, { replace: true });
   }
 
+  function toggleActiveSweepOnly(): void {
+    patchSearch(
+      { activeSweep: activeSweepOnly ? undefined : '1' },
+      { replace: true, reset: false },
+    );
+  }
+
+  function resetFilters(): void {
+    requireCoherent = DEFAULT_ELIGIBILITY.requireCoherent;
+    requireGatePass = DEFAULT_ELIGIBILITY.requireGatePass;
+    patchSearch(
+      { board: undefined, hazardMove: undefined, minN: undefined, activeSweep: undefined },
+      { replace: true, reset: false },
+    );
+  }
+
   return {
     get query() {
       return query;
@@ -566,6 +567,8 @@ export function createRulesLandscapeState() {
     toggleGatePass() {
       requireGatePass = !requireGatePass;
     },
+    toggleActiveSweepOnly,
+    resetFilters,
     get stepBackDepth() {
       return stepBackDepth;
     },

@@ -43,7 +43,7 @@ pub use tuner::{
     load_tuner_neighborhood_cached,
 };
 
-const MAX_UI_SUMMARY_RECORDS: usize = 5_000;
+const MAX_UI_SUMMARY_RECORDS: usize = 12_000;
 const MAX_CLIENT_SUMMARY_RECORDS: usize = 500;
 
 /// Reads only the SQLite `meta` table (`model`, `generatedAt`) via `PoolCache`.
@@ -210,6 +210,9 @@ pub async fn load_rules_snapshot_arc_cached(
                     )
                 } else {
                     let cqr_for_parse = cqr_attempt.clone();
+                    let active_sweep_for_parse = meta
+                        .get("activeSweepConfigJson")
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok());
                     let pool = tokio::task::spawn_blocking(move || {
                         parse_and_rank_rules_rows(
                             &pareto_rows,
@@ -218,6 +221,7 @@ pub async fn load_rules_snapshot_arc_cached(
                             cqr_for_parse.as_deref(),
                             trust_cqr,
                             None,
+                            active_sweep_for_parse.as_ref(),
                             MAX_UI_SUMMARY_RECORDS,
                             MAX_CLIENT_SUMMARY_RECORDS,
                         )
@@ -322,6 +326,9 @@ pub async fn load_rules_snapshot_arc_cached(
         for (k, det) in &mut initial_details {
             enrich_detail_curves(k, det);
         }
+        let active_sweep_for_parse = meta
+            .get("activeSweepConfigJson")
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
         let pool = match stage {
             RulesTxStage::Raw {
                 pareto_rows,
@@ -334,6 +341,7 @@ pub async fn load_rules_snapshot_arc_cached(
                 cqr_model.as_deref(),
                 trust_cqr,
                 top_config_key.as_deref(),
+                active_sweep_for_parse.as_ref(),
                 MAX_UI_SUMMARY_RECORDS,
                 MAX_CLIENT_SUMMARY_RECORDS,
             ),

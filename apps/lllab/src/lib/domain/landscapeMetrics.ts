@@ -1,3 +1,14 @@
+import {
+  resolveSweepChaptersMode,
+  resolveSweepCharmMode,
+  resolveSweepFreshHex,
+  resolveSweepGoalSwap,
+  resolveSweepGreedReinvention,
+  resolveSweepPhilosophyMode,
+  resolveSweepSideHustleMode,
+  resolveSweepStealthMode,
+  type SweepConfig,
+} from './sweepSchemas';
 import type { JointRecord } from './schemas';
 
 export type OptionConfidence = 'confident' | 'low' | 'estimated' | 'untested';
@@ -207,6 +218,7 @@ export interface EligibilityFilter {
   readonly boardFilter: string;
   readonly hazardMoveFilter: string;
   readonly minAvgN: number;
+  readonly activeSweepOnly?: boolean;
 }
 
 export const DEFAULT_ELIGIBILITY: EligibilityFilter = {
@@ -216,17 +228,72 @@ export const DEFAULT_ELIGIBILITY: EligibilityFilter = {
   boardFilter: 'all',
   hazardMoveFilter: 'all',
   minAvgN: 0,
+  activeSweepOnly: false,
 };
+
+/**
+ * Checks whether a ruleset matches `activeSweep.axes` using canonical optional-axis defaults
+ * and conditional sanctuary slot activation (`sanctuary_mode` inactive when `slot === 'none'`,
+ * `luck` inactive when `slot === 'luck'`, `philosophy_mode` inactive when `slot === 'philosophy'`).
+ */
+export function matchesActiveSweepConfig(
+  rec: JointRecord,
+  activeSweep: SweepConfig | null | undefined,
+): boolean {
+  if (!activeSweep) return false;
+  const { axes } = activeSweep;
+  const r = rec.axes;
+  if (!axes.board.includes(r.board)) return false;
+  if (!axes.hazard_move.includes(r.hazard_move)) return false;
+  if (!axes.sanctuary_slot.includes(r.sanctuary_slot)) return false;
+  if (r.sanctuary_slot !== 'none') {
+    if (r.sanctuary_mode === 'none' || !axes.sanctuary_mode.includes(r.sanctuary_mode)) {
+      return false;
+    }
+  }
+  if (r.sanctuary_slot !== 'luck') {
+    if (r.luck === 'sanctuary' || !axes.luck.includes(r.luck)) return false;
+  }
+  if (r.sanctuary_slot !== 'philosophy') {
+    const phil = r.philosophy_mode || 'discard-blind-top';
+    if (phil === 'sanctuary' || !resolveSweepPhilosophyMode(axes).includes(phil)) return false;
+  }
+  if (!axes.command.includes(r.command)) return false;
+  if (!resolveSweepFreshHex(axes).includes(r.fresh_hex || 'off')) return false;
+  if (!resolveSweepGoalSwap(axes).includes(r.goal_swap || 'draw2-pick1')) return false;
+  if (!resolveSweepStealthMode(axes).includes(r.stealth_mode || 'white-only')) return false;
+  if (!resolveSweepCharmMode(axes).includes(r.charm_mode || 'flip-only')) return false;
+  if (!resolveSweepChaptersMode(axes).includes(r.chapters_mode || 'off')) return false;
+  if (!resolveSweepSideHustleMode(axes).includes(r.side_hustle_mode || 'off')) return false;
+  if (!resolveSweepGreedReinvention(axes).includes(r.greed_reinvention || 'on')) return false;
+  return true;
+}
+
+/** Returns the maximum tested game count (`ai.avgN`) across `records`, or `0` when empty. */
+export function maxTestedGames(records: readonly JointRecord[]): number {
+  let max = 0;
+  for (const r of records) {
+    if (Number.isFinite(r.ai.avgN) && r.ai.avgN > max) max = r.ai.avgN;
+  }
+  return max;
+}
 
 export interface ExclusionInfo {
   readonly excluded: boolean;
   readonly reasons: readonly string[];
 }
 
-export function classifyEligibility(rec: JointRecord, filter: EligibilityFilter): ExclusionInfo {
+export function classifyEligibility(
+  rec: JointRecord,
+  filter: EligibilityFilter,
+  activeSweepConfig?: SweepConfig | null,
+): ExclusionInfo {
   const reasons: string[] = [];
   if (filter.requireCoherent && !rec.coherent) reasons.push('invalid defense slot combo');
   if (filter.requireGatePass && !rec.okAll) reasons.push('failed playability check');
+  if (filter.activeSweepOnly && !matchesActiveSweepConfig(rec, activeSweepConfig)) {
+    reasons.push('outside active sweep');
+  }
   if (filter.maxDeadEndDodge !== null && rec.ai.ded > filter.maxDeadEndDodge) {
     reasons.push(`Dead-end dodges ${rec.ai.ded.toFixed(2)} > ${filter.maxDeadEndDodge.toFixed(2)}`);
   }

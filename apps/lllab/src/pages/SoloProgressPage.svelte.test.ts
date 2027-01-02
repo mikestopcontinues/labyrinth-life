@@ -413,4 +413,50 @@ describe('SoloProgressPage Wave-6 parity and continuous sweep toggles', () => {
     expect(warnStrip?.className).toContain('isCaution');
     expect(warnStrip?.className).not.toContain('isSaved');
   });
+
+  it('shows quiet auto-sync indicator when enabled and hides it when disabled', async () => {
+    const enabledPayload = makeSweepPayload();
+    enabledPayload.autoSync = {
+      enabled: true,
+      state: 'offline',
+      lastCheckedAt: '2027-01-02T13:30:00Z',
+      lastError: 'ssh timeout',
+      pollIntervalSecs: 60,
+    };
+    mockFetchSoloSweepConfig.mockResolvedValue(enabledPayload);
+    mockFetchSoloData.mockResolvedValue(makePayload('bayes-wave6', 'bx/w6-1', null));
+
+    const host = mountPage();
+    await flushAsync();
+    const note = host.querySelector('[data-testid="solo-auto-sync-status"]');
+    expect(note?.textContent).toContain('Auto-sync · offline');
+    expect(note?.getAttribute('title')).toContain('ssh timeout');
+
+    // Synced timestamp display
+    resetQueryCache();
+    enabledPayload.autoSync = {
+      enabled: true,
+      state: 'synced',
+      lastCheckedAt: '2027-01-02T13:31:00Z',
+      lastSyncedAt: '2027-01-02T13:31:00Z',
+      lastRemoteIteration: 12,
+      pollIntervalSecs: 60,
+    };
+    const host2 = mountPage();
+    await flushAsync();
+    expect(host2.querySelector('[data-testid="solo-auto-sync-status"]')?.textContent).toContain(
+      'Auto-sync ·',
+    );
+
+    // Disabled hides indicator completely
+    resetQueryCache();
+    enabledPayload.autoSync = {
+      enabled: false,
+      state: 'disabled',
+      pollIntervalSecs: 60,
+    };
+    const host3 = mountPage();
+    await flushAsync();
+    expect(host3.querySelector('[data-testid="solo-auto-sync-status"]')).toBeNull();
+  });
 });
