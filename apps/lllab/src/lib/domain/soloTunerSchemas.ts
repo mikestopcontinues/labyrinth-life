@@ -162,7 +162,7 @@ const SoloSweepConfigSchema = v.object({
 });
 export type SoloSweepConfig = v.InferOutput<typeof SoloSweepConfigSchema>;
 
-export const AutoSoloSyncStateSchema = v.picklist([
+const AutoSoloSyncStateSchema = v.picklist([
   'disabled',
   'idle',
   'checking',
@@ -173,7 +173,7 @@ export const AutoSoloSyncStateSchema = v.picklist([
   'error',
 ]);
 
-export const AutoSoloSyncStatusSchema = v.object({
+const AutoSoloSyncStatusSchema = v.object({
   enabled: v.boolean(),
   state: AutoSoloSyncStateSchema,
   lastCheckedAt: v.optional(v.string()),
@@ -182,7 +182,6 @@ export const AutoSoloSyncStatusSchema = v.object({
   lastError: v.optional(v.string()),
   pollIntervalSecs: v.number(),
 });
-export type AutoSoloSyncStatus = v.InferOutput<typeof AutoSoloSyncStatusSchema>;
 
 export const SoloSweepConfigPayloadSchema = v.object({
   config: SoloSweepConfigSchema,
