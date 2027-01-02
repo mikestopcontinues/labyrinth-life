@@ -26,11 +26,11 @@ fn test_sampler() -> MultiModeSamplerConfig {
 #[test]
 fn single_source_space_matches_audience_wave6_key_and_rejects_controls() {
     let space = build_solo_multi_mode_space().expect("build Wave-6 space");
-    assert_eq!(space.enumerate_coherent_cells().len(), 42_480);
+    assert_eq!(space.enumerate_coherent_cells().len(), 43_200);
     let per_mode: Vec<usize> = (0..4)
         .map(|i| space.enumerate_mode_cells(i).len())
         .collect();
-    assert_eq!(per_mode, vec![3_600, 28_512, 2_688, 7_680]);
+    assert_eq!(per_mode, vec![4_320, 28_512, 2_688, 7_680]);
 
     let mut samples = crowned_v7_anchor_configs();
     samples.extend(wave6_champion_seed_configs());
@@ -141,7 +141,7 @@ async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
         .await
         .expect("batch 1")
         .expect("status 1");
-    assert_eq!(st1.active_grid_size, 42_480);
+    assert_eq!(st1.active_grid_size, 43_200);
     assert_eq!(st1.config_updated_at, None);
     assert_eq!(st1.warning, None);
     assert_eq!(st1.enabled_modes.len(), 4);
@@ -200,7 +200,7 @@ async fn hot_reload_disables_mode_narrows_axis_and_writes_status_fields() {
         st2.enabled_modes,
         vec!["shadow-hunt".to_owned(), "the-other-you".to_owned()]
     );
-    // shadow-hunt: 3600 / 5 = 720; the-other-you: 2688 / 7 = 384; total = 1104.
+    // shadow-hunt: 4320 / 6 = 720; the-other-you: 2688 / 7 = 384; total = 1104.
     assert_eq!(st2.active_grid_size, 1_104);
     let by_mode: BTreeMap<&str, _> = st2.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
     assert!(by_mode["shadow-hunt"].enabled);
@@ -370,7 +370,7 @@ async fn batch0_anchors_honor_active_sweep_mask() {
         .expect("masked batch0")
         .expect("status");
     assert_eq!(st.enabled_modes, vec!["shadow-hunt".to_owned()]);
-    assert_eq!(st.active_grid_size, 3_600);
+    assert_eq!(st.active_grid_size, 4_320);
     let by_mode: BTreeMap<&str, _> = st.modes.iter().map(|m| (m.mode_id.as_str(), m)).collect();
     assert!(by_mode["shadow-hunt"].screened >= 2);
     assert_eq!(by_mode["usurpers-wake"].screened, 0);
@@ -496,4 +496,142 @@ async fn invalid_initial_sweep_config_fails_closed_at_startup() {
         !db_path.exists(),
         "rejected startup must abort before opening/writing SQLite DB"
     );
+}
+
+#[test]
+fn hot_reload_max_cell_games_uncapped_cap_fallback_and_idle_wake() {
+    use super::deepen_merge::{next_rung_games, target_oracle_games};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-max-games-")
+        .tempdir()
+        .expect("tempdir");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+    let mut state = SweepReloadState::new(cfg_path.clone(), test_sampler());
+
+    // None -> falls back to CLI --max-cell-games.
+    assert_eq!(state.max_cell_games, None);
+    assert_eq!(state.effective_max_cell_games(768, 96), 768);
+    assert_eq!(SweepReloadState::wire_max_cell_games(768), 768);
+
+    // Some(1536) -> caps cleanly at 1536 (and clamps safely if promote_games > n).
+    let mut cfg = space.default_sweep_config(test_sampler());
+    cfg.updated_at = "2027-01-02T17:00:00Z".to_owned();
+    cfg.max_cell_games = Some(1536);
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).expect("json")).expect("write 1536");
+    state.reload(&space);
+    assert_eq!(state.max_cell_games, Some(1536));
+    assert_eq!(state.effective_max_cell_games(768, 96), 1536);
+    assert_eq!(SweepReloadState::wire_max_cell_games(1536), 1536);
+    assert_eq!(next_rung_games(768, 96, 1536), Some(1536));
+    assert_eq!(next_rung_games(1536, 96, 1536), None);
+
+    // Some(96) clamps cleanly up to promote_games=192 instead of crashing a live runner.
+    cfg.max_cell_games = Some(96);
+    cfg.updated_at = "2027-01-02T17:00:30Z".to_owned();
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).expect("json")).expect("write 96");
+    state.reload(&space);
+    assert_eq!(state.effective_max_cell_games(768, 192), 192);
+
+    // Some(0) -> uncapped u32::MAX on engine side, 0 on status JSON wire, safe doubling & oracle math.
+    cfg.max_cell_games = Some(0);
+    cfg.updated_at = "2027-01-02T17:01:00Z".to_owned();
+    let cfg_path_writer = cfg_path.clone();
+    let cfg_json_uncapped = serde_json::to_string(&cfg).expect("json uncapped");
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        std::fs::write(&cfg_path_writer, cfg_json_uncapped).expect("write uncapped");
+    });
+    assert!(
+        state.wait_for_change_or_stop(&stop, Duration::from_millis(40)),
+        "bumping maxCellGames to 0 must wake idle waiter"
+    );
+    writer.join().expect("join writer");
+    state.reload(&space);
+    let eff = state.effective_max_cell_games(768, 96);
+    assert_eq!(eff, u32::MAX);
+    assert_eq!(SweepReloadState::wire_max_cell_games(eff), 0);
+    assert_eq!(next_rung_games(768, 96, eff), Some(1536));
+    assert_eq!(next_rung_games(1536, 96, eff), Some(2304));
+    assert_eq!(next_rung_games(2304, 96, eff), Some(3072));
+    assert_eq!(next_rung_games(u32::MAX - 100, 96, eff), Some(u32::MAX));
+    assert_eq!(next_rung_games(u32::MAX, 96, eff), None);
+    assert_eq!(target_oracle_games(1536, 96, 64), 1024);
+    assert_eq!(target_oracle_games(u32::MAX, 96, 64), 2_863_311_530);
+
+    // Corrupt edit retains previous max_cell_games; removal resets to None (CLI fallback).
+    std::fs::write(&cfg_path, "{broken").expect("write corrupt");
+    state.reload(&space);
+    assert_eq!(state.max_cell_games, Some(0));
+    std::fs::remove_file(&cfg_path).expect("remove cfg");
+    state.reload(&space);
+    assert_eq!(state.max_cell_games, None);
+    assert_eq!(state.effective_max_cell_games(768, 96), 768);
+
+    // Confirm Shadow Hunt deck_size=25 exists and round-trips cleanly.
+    let sh25_key = "shadow-hunt:deck_size=25|goal_entries_to_bank=1|hunter_motion=always-1|open_goal_count=3|stalker_stun_on_match=false|strike_severity=torch-only|target_points=9|torches=3";
+    let cell = space
+        .cell_from_key(sh25_key)
+        .expect("shadow-hunt deck_size=25 cell");
+    let decoded = cell_to_solo_config(&space, cell).expect("decode deck_size=25");
+    assert_eq!(solo_config_to_cell(&space, &decoded), Some(cell));
+}
+
+#[tokio::test]
+async fn uncapped_sweep_config_deepens_past_cli_cap_and_emits_zero_wire_cap() {
+    let dir = tempfile::Builder::new()
+        .prefix("lablife-solo-uncapped-e2e-")
+        .tempdir()
+        .expect("tempdir");
+    let db_path = dir.path().join("solo-bayes-wave65.sqlite");
+    let cfg_path = dir.path().join("solo-sweep-config.json");
+    let space = build_solo_multi_mode_space().expect("space");
+
+    let mut cfg = space.default_sweep_config(MultiModeSamplerConfig {
+        screen_budget: 1,
+        promote_budget: 1,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.75,
+    });
+    cfg.updated_at = "2027-01-02T17:10:00Z".to_owned();
+    cfg.enabled_modes = vec!["shadow-hunt".to_owned()];
+    for levels in cfg.modes.get_mut("shadow-hunt").expect("sh").values_mut() {
+        levels.truncate(1);
+    }
+    cfg.max_cell_games = Some(0);
+    std::fs::write(&cfg_path, serde_json::to_string(&cfg).expect("json")).expect("write");
+
+    let stop = AtomicBool::new(false);
+    let mut args = BayesExploreArgs::with_defaults(db_path, None);
+    args.threads = 4;
+    args.batches = 2;
+    args.screen_games = 2;
+    args.promote_games = 2;
+    args.max_cell_games = 2;
+    args.oracle_games = 2;
+    args.seed_anchors = false;
+    args.sweep_config = Some(cfg_path);
+
+    let st = run_bayes_explore(args, &stop)
+        .await
+        .expect("uncapped run")
+        .expect("status");
+    assert_eq!(
+        st.iteration, 2,
+        "must deepen past CLI cap=2 when maxCellGames=0"
+    );
+    assert_eq!(
+        st.max_cell_games, 0,
+        "status wire must emit 0 when uncapped"
+    );
+    let sh = st
+        .modes
+        .iter()
+        .find(|m| m.mode_id == "shadow-hunt")
+        .expect("sh");
+    assert_eq!(sh.max_high_games, 4);
 }

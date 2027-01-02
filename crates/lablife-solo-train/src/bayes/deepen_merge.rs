@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// (`32 -> 96 -> 192 -> 384 -> 768`, with `orc128` scaling `64 -> 128 -> 256 -> 512`).
 pub const DEFAULT_MAX_CELL_GAMES: u32 = 768;
 
+/// Maximum single-step delta games added per deepening pass so uncapped runs stay responsive
+/// to `SIGTERM` and hot-reloaded `solo-sweep-config.json` edits (`768 -> 1536 -> 2304 -> 3072`).
+pub const MAX_DEEPEN_STEP_GAMES: u32 = 768;
+
 const DERIVED_MODE_METRIC_KEYS: [&str; 4] = [
     "power_entropy_norm",
     "worst3_power_pick_rate",
@@ -23,7 +27,8 @@ const DERIVED_MODE_METRIC_KEYS: [&str; 4] = [
     "know_how_pick_rate",
 ];
 
-/// Computes the next rung in the doubling ladder, returning `None` once `cur_games >= max_cell_games`.
+/// Computes the next rung in the capped-step doubling ladder (`96->192->384->768->1536->2304->...`),
+/// returning `None` once `cur_games >= max_cell_games`.
 #[must_use]
 pub fn next_rung_games(cur_games: u32, promote_games: u32, max_cell_games: u32) -> Option<u32> {
     if cur_games >= max_cell_games {
@@ -32,7 +37,11 @@ pub fn next_rung_games(cur_games: u32, promote_games: u32, max_cell_games: u32) 
     if cur_games < promote_games {
         Some(promote_games.min(max_cell_games))
     } else {
-        Some(cur_games.saturating_mul(2).min(max_cell_games))
+        Some(
+            cur_games
+                .saturating_add(cur_games.min(MAX_DEEPEN_STEP_GAMES))
+                .min(max_cell_games),
+        )
     }
 }
 

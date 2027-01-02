@@ -53,11 +53,11 @@ fn space_counts_validation_no_rule_collisions_and_encoder_hash() {
     );
 
     let cells = space.enumerate_coherent_cells();
-    assert_eq!(cells.len(), 42_480);
+    assert_eq!(cells.len(), 43_200);
     let per_mode: Vec<usize> = (0..4)
         .map(|i| space.enumerate_mode_cells(i).len())
         .collect();
-    assert_eq!(per_mode, vec![3_600, 28_512, 2_688, 7_680]);
+    assert_eq!(per_mode, vec![4_320, 28_512, 2_688, 7_680]);
 
     let mut seen_config_ids = HashSet::with_capacity(cells.len());
     let mut seen_rule_vecs: HashSet<Vec<u32>> = HashSet::with_capacity(cells.len());
@@ -427,7 +427,7 @@ async fn bayes_explore_two_mini_batches_resume_and_exact_score_parity() {
     assert_eq!(st1.deck_mode, "per-seed");
     assert_ne!(st1.host, "");
     assert_ne!(st1.updated_at, "");
-    assert_eq!(st1.total_coherent_cells, 42_480);
+    assert_eq!(st1.total_coherent_cells, 43_200);
     let screened_1: usize = st1.modes.iter().map(|m| m.screened).sum();
     let promoted_1: usize = st1.modes.iter().map(|m| m.promoted).sum();
     assert_eq!(screened_1, 4);
