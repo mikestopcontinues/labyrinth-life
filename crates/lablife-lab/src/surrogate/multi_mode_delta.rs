@@ -1,8 +1,15 @@
 //! Conjugate hierarchical residual discrepancy model (`delta_m = mu_0 + u_m`) and cell
 //! observation aggregation helpers for [`super::multi_mode_bayes`].
 
-use super::ridge::{CholeskyStats, cholesky_invert_with_stats, quad_form_sparse};
+use super::multi_mode_bayes::{MultiModeResidualOptions, MultiModeSurrogateConfig};
+use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
+use super::ridge::{
+    CholeskyStats, RidgeOptions, cholesky_invert_with_stats,
+    fit_weighted_ridge_sparse_with_options, pack_csr_matrix, quad_form_sparse,
+};
 use super::types::{RidgeFit, SparseRow};
+use crate::error::LabResult;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AggregatedCell {
@@ -131,4 +138,104 @@ pub(super) fn fit_hierarchical_delta(
         prior_sd,
         noise_floor,
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FusedScoreMarginalInput<'a> {
+    pub(super) space: &'a MultiModeFactorSpace,
+    pub(super) score_base: &'a RidgeFit,
+    pub(super) score_delta: &'a DeltaPosterior,
+    pub(super) screen_agg: &'a HashMap<MultiModeCellId, CellObsAgg>,
+    pub(super) high_agg: &'a HashMap<MultiModeCellId, CellObsAgg>,
+    pub(super) uses_high_as_base: bool,
+    pub(super) cfg: &'a MultiModeSurrogateConfig,
+    pub(super) res_opts: MultiModeResidualOptions,
+}
+
+pub(super) struct FusedScoreMarginal {
+    pub(super) fit: RidgeFit,
+    pub(super) obs: HashMap<MultiModeCellId, (f64, f64)>,
+}
+
+/// Builds the fused High-target score marginal surface (`score_marginal`, `fused_score_obs`)
+/// leaving the Stage A `score_base` / `score_delta` acquisition models completely untouched.
+///
+/// - High-only (`uses_high_as_base`): reuses `score_base` and `high_agg` directly.
+/// - Screen-only (`high_agg.is_empty()`): reuses `score_base` and `screen_agg` directly.
+/// - Mixed-fidelity: takes `(high_mean, high_se)` for every cell in `high_agg` and shifts
+///   Screen-only cells to High scale via `(screen_mean + delta_m, hypot(screen_se, delta_sd_m,
+///   score_delta_noise_floor))`.
+pub(super) fn build_fused_score_marginal(
+    input: FusedScoreMarginalInput<'_>,
+    ridge_stats: &mut CholeskyStats,
+) -> LabResult<FusedScoreMarginal> {
+    let FusedScoreMarginalInput {
+        space,
+        score_base,
+        score_delta,
+        screen_agg,
+        high_agg,
+        uses_high_as_base,
+        cfg,
+        res_opts,
+    } = input;
+    if uses_high_as_base {
+        let obs = high_agg.iter().map(|(&c, a)| (c, a.score)).collect();
+        return Ok(FusedScoreMarginal {
+            fit: score_base.clone(),
+            obs,
+        });
+    }
+    if high_agg.is_empty() {
+        let obs = screen_agg.iter().map(|(&c, a)| (c, a.score)).collect();
+        return Ok(FusedScoreMarginal {
+            fit: score_base.clone(),
+            obs,
+        });
+    }
+
+    let mut fused_obs: HashMap<MultiModeCellId, (f64, f64)> =
+        HashMap::with_capacity(screen_agg.len() + high_agg.len());
+    for (&cell, agg) in screen_agg {
+        let (delta_m, delta_sd_m) = score_delta.predict_mode(cell.mode_idx);
+        let shifted_se = agg
+            .score
+            .1
+            .hypot(delta_sd_m)
+            .hypot(cfg.score_delta_noise_floor);
+        fused_obs.insert(cell, (agg.score.0 + delta_m, shifted_se));
+    }
+    for (&cell, agg) in high_agg {
+        fused_obs.insert(cell, agg.score);
+    }
+
+    let mut fused_cells: Vec<MultiModeCellId> = fused_obs.keys().copied().collect();
+    fused_cells.sort();
+    let mut rows: Vec<SparseRow> = Vec::with_capacity(fused_cells.len());
+    let mut ys = Vec::with_capacity(fused_cells.len());
+    let mut ses = Vec::with_capacity(fused_cells.len());
+    for cell in fused_cells {
+        let (y, se) = fused_obs[&cell];
+        rows.push(space.encode_cell(cell)?);
+        ys.push(y);
+        ses.push(se);
+    }
+    let refs: Vec<&SparseRow> = rows.iter().collect();
+    let csr = pack_csr_matrix(&refs, space.dim());
+    let fit = fit_weighted_ridge_sparse_with_options(
+        &csr,
+        &ys,
+        &ses,
+        RidgeOptions {
+            coef_prior_sd: cfg.score_prior_sd,
+            residual_init_sd: res_opts.score_residual_init_sd,
+            residual_min_sd: res_opts.score_residual_min_sd,
+        },
+        space.main_end(),
+        ridge_stats,
+    );
+    Ok(FusedScoreMarginal {
+        fit,
+        obs: fused_obs,
+    })
 }

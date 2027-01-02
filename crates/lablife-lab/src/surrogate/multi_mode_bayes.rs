@@ -5,7 +5,10 @@
 //! `m = 0..M`) so systematic `Screen -> High` inversions (e.g. `AZ < Club32`) are corrected
 //! automatically once calibration pairs arrive.
 
-use super::multi_mode_delta::{AggregatedCell, CellObsAgg, DeltaPosterior, fit_hierarchical_delta};
+use super::multi_mode_delta::{
+    AggregatedCell, CellObsAgg, DeltaPosterior, FusedScoreMarginalInput,
+    build_fused_score_marginal, fit_hierarchical_delta,
+};
 use super::multi_mode_space::{MultiModeCellId, MultiModeFactorSpace};
 use super::ridge::{
     CholeskyStats, RidgeOptions, fit_weighted_ridge_sparse_with_options, pack_csr_matrix,
@@ -96,6 +99,7 @@ pub struct MultiModeResidualOptions {
 #[derive(Debug, Clone)]
 pub struct MultiModeSurrogate {
     score_base: RidgeFit,
+    score_marginal: RidgeFit,
     appeal_base: RidgeFit,
     score_delta: DeltaPosterior,
     appeal_delta: DeltaPosterior,
@@ -103,6 +107,7 @@ pub struct MultiModeSurrogate {
     high_cells: HashSet<MultiModeCellId>,
     screen_agg: HashMap<MultiModeCellId, CellObsAgg>,
     high_agg: HashMap<MultiModeCellId, CellObsAgg>,
+    fused_score_obs: HashMap<MultiModeCellId, (f64, f64)>,
     pair_counts_by_mode: Vec<usize>,
     uses_high_as_base: bool,
     score_prior_sd: f64,
@@ -332,8 +337,23 @@ pub fn fit_multi_mode_surrogate_with_options(
         )
     };
 
+    let fused = build_fused_score_marginal(
+        FusedScoreMarginalInput {
+            space,
+            score_base: &score_base,
+            score_delta: &score_delta,
+            screen_agg: &screen_agg,
+            high_agg: &high_agg,
+            uses_high_as_base,
+            cfg,
+            res_opts,
+        },
+        &mut ridge_stats,
+    )?;
+
     Ok(MultiModeSurrogate {
         score_base,
+        score_marginal: fused.fit,
         appeal_base,
         score_delta,
         appeal_delta,
@@ -341,6 +361,7 @@ pub fn fit_multi_mode_surrogate_with_options(
         high_cells: high_map.into_keys().collect(),
         screen_agg,
         high_agg,
+        fused_score_obs: fused.obs,
         pair_counts_by_mode,
         uses_high_as_base,
         score_prior_sd: cfg.score_prior_sd,
@@ -489,59 +510,46 @@ impl MultiModeSurrogate {
         self.uses_high_as_base
     }
 
-    /// Returns the exact set of cells that trained `score_base` (`high_cells` when
-    /// `uses_high_as_base` is true, otherwise `screen_cells`).
-    pub(super) const fn base_fit_cells(&self) -> &HashSet<MultiModeCellId> {
-        if self.uses_high_as_base {
-            &self.high_cells
-        } else {
-            &self.screen_cells
-        }
+    pub(super) const fn score_marginal_fit(&self) -> &RidgeFit {
+        &self.score_marginal
+    }
+
+    pub(super) const fn marginal_score_obs(&self) -> &HashMap<MultiModeCellId, (f64, f64)> {
+        &self.fused_score_obs
+    }
+
+    pub(super) fn has_high_scale_marginal(&self) -> bool {
+        !self.high_cells.is_empty()
     }
 
     pub(super) const fn score_prior_sd_val(&self) -> f64 {
         self.score_prior_sd
     }
 
-    pub(super) fn base_score_obs_for_cell(&self, cell: MultiModeCellId) -> Option<(f64, f64)> {
-        let base_map = if self.uses_high_as_base {
-            &self.high_agg
-        } else {
-            &self.screen_agg
-        };
-        base_map.get(&cell).map(|agg| agg.score)
-    }
-
-    /// Computes the Bayesian-regularized HC2 sandwich covariance for `score_base` so marginal
-    /// contrast SEs reflect actual empirical residual dispersion instead of the exploration
-    /// `tau2 >= 0.25 * score_prior_sd^2` clamp, while keeping `score_base` untouched.
+    /// Computes Bayesian-regularized HC2 sandwich covariance for `score_marginal` so marginal
+    /// contrast SEs reflect empirical High-scale residual dispersion without perturbing `score_base`.
     pub(super) fn calibrated_score_marginal_cov(
         &self,
         space: &MultiModeFactorSpace,
     ) -> LabResult<Vec<f64>> {
-        if space.dim() != self.score_base.dim {
+        if space.dim() != self.score_marginal.dim {
             return Err(LabError::DimensionMismatch {
                 metric: "multi_mode_surrogate".to_owned(),
                 players: 0,
-                model_dim: self.score_base.dim,
+                model_dim: self.score_marginal.dim,
                 expected_dim: space.dim(),
             });
         }
-        let base_map = if self.uses_high_as_base {
-            &self.high_agg
-        } else {
-            &self.screen_agg
-        };
-        let mut base_cells: Vec<MultiModeCellId> = self.base_fit_cells().iter().copied().collect();
-        base_cells.sort();
-        let mut rows: Vec<SparseRow> = Vec::with_capacity(base_cells.len());
-        let mut ys = Vec::with_capacity(base_cells.len());
-        let mut ses = Vec::with_capacity(base_cells.len());
-        for cell in base_cells {
-            if let Some(agg) = base_map.get(&cell) {
+        let mut cells: Vec<MultiModeCellId> = self.fused_score_obs.keys().copied().collect();
+        cells.sort();
+        let mut rows: Vec<SparseRow> = Vec::with_capacity(cells.len());
+        let mut ys = Vec::with_capacity(cells.len());
+        let mut ses = Vec::with_capacity(cells.len());
+        for cell in cells {
+            if let Some(&(y, se)) = self.fused_score_obs.get(&cell) {
                 rows.push(space.encode_cell(cell)?);
-                ys.push(agg.score.0);
-                ses.push(agg.score.1);
+                ys.push(y);
+                ses.push(se);
             }
         }
         let refs: Vec<&SparseRow> = rows.iter().collect();
@@ -550,7 +558,7 @@ impl MultiModeSurrogate {
             &csr,
             &ys,
             &ses,
-            &self.score_base,
+            &self.score_marginal,
             self.score_prior_sd,
             space.main_end(),
         ))

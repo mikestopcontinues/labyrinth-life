@@ -11,7 +11,7 @@ use super::multi_mode_bayes::MultiModeSurrogate;
 use super::multi_mode_space::MultiModeFactorSpace;
 use crate::error::LabResult;
 
-/// Empirical per-mode and per-pair two-way interaction variance estimates from base-fit residuals.
+/// Empirical per-mode and per-pair two-way interaction variance estimates from marginal-fit residuals.
 #[derive(Debug, Clone)]
 pub(super) struct TwoWayInteractionVar {
     mode_mean: f64,
@@ -39,7 +39,7 @@ impl TwoWayInteractionVar {
 }
 
 /// Estimates empirical two-way interaction variance net of within-group noise via one-way
-/// random-effects ANOVA on base-fit residuals `r_i = y_i - x_i^T beta` within `mode_idx`.
+/// random-effects ANOVA on marginal-fit residuals `r_i = y_i - x_i^T beta` within `mode_idx`.
 pub(super) fn estimate_mode_two_way_interaction_var(
     surrogate: &MultiModeSurrogate,
     space: &MultiModeFactorSpace,
@@ -47,29 +47,26 @@ pub(super) fn estimate_mode_two_way_interaction_var(
     sp: &FactorSpace,
 ) -> LabResult<TwoWayInteractionVar> {
     let ax_cnt = sp.axis_count();
-    let base_fit = surrogate.score_base_fit();
+    let marginal_fit = surrogate.score_marginal_fit();
     let cap_sq = (surrogate.score_prior_sd_val() * surrogate.score_prior_sd_val()) / 6.0;
     if ax_cnt < 2 || !cap_sq.is_finite() || cap_sq <= 0.0 {
         return Ok(TwoWayInteractionVar::zero(ax_cnt));
     }
 
     let mut cell_res: Vec<(Vec<usize>, f64)> = Vec::new();
-    for cell in surrogate.base_fit_cells() {
+    for (&cell, &(y, _se)) in surrogate.marginal_score_obs() {
         if cell.mode_idx != mode_idx {
             continue;
         }
-        let Some((y, _se)) = surrogate.base_score_obs_for_cell(*cell) else {
-            continue;
-        };
         let Some(coords) = sp.decode_index(cell.local_cell_idx) else {
             continue;
         };
-        let row = space.encode_cell(*cell)?;
+        let row = space.encode_cell(cell)?;
         let mut pred = 0.0f64;
         for (&col, &val) in row.idx.iter().zip(row.val.iter()) {
             let c = usize::from(col);
-            if c < base_fit.beta.len() {
-                pred += val * base_fit.beta[c];
+            if c < marginal_fit.beta.len() {
+                pred += val * marginal_fit.beta[c];
             }
         }
         let r = y - pred;
@@ -201,6 +198,7 @@ impl CompanionImbalanceTracker {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn record_observed(&mut self, coords: &[usize]) {
         let ax_cnt = self.level_counts.len();
         for (a, &la) in coords.iter().enumerate().take(ax_cnt) {
