@@ -410,9 +410,23 @@ export function summarizeBayesStatus(status: SoloBayesStatus): readonly BayesSta
   const screened = status.modes.reduce((sum, mode) => sum + mode.screened, 0);
   const promoted = status.modes.reduce((sum, mode) => sum + mode.promoted, 0);
   const calibrationPairs = status.modes.reduce((sum, mode) => sum + mode.calibrationPairs, 0);
-  const stateLabel = status.state
-    ? `${status.state[0]!.toUpperCase()}${status.state.slice(1)}`
-    : undefined;
+  const activeCells =
+    status.activeGridSize && status.activeGridSize > 0
+      ? status.activeGridSize
+      : status.totalCoherentCells;
+  const idleDetail =
+    status.state === 'idle'
+      ? typeof status.maxCellGames === 'number' && status.maxCellGames > 0
+        ? `Idle — ${activeCells.toLocaleString()}/${activeCells.toLocaleString()} active cells at ${status.maxCellGames.toLocaleString()}g cap`
+        : status.maxCellGames === 0
+          ? status.deepenedCells && status.deepenedCells > 0
+            ? `Idle — ${status.deepenedCells.toLocaleString()} cells deepened (uncapped)`
+            : 'Idle — uncapped'
+          : 'Idle'
+      : undefined;
+  const stateLabel =
+    idleDetail ??
+    (status.state ? `${status.state[0]!.toUpperCase()}${status.state.slice(1)}` : undefined);
   const iterNote = [stateLabel, status.engineMode].filter(Boolean).join(' · ') || undefined;
 
   const out: BayesStatusSummaryItem[] = [
@@ -470,4 +484,71 @@ export function summarizeBayesStatus(status: SoloBayesStatus): readonly BayesSta
   }
 
   return out;
+}
+
+export interface AutoSyncNote {
+  readonly text: string;
+  readonly title: string;
+}
+
+function formatSyncClock(iso: string | undefined): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+export function formatAutoSyncNote(
+  as:
+    | {
+        readonly enabled: boolean;
+        readonly state: string;
+        readonly lastCheckedAt?: string;
+        readonly lastSyncedAt?: string;
+        readonly lastError?: string;
+        readonly pollIntervalSecs: number;
+      }
+    | undefined,
+): AutoSyncNote | null {
+  if (!as || !as.enabled) return null;
+  const checked = formatSyncClock(as.lastCheckedAt);
+  const synced = formatSyncClock(as.lastSyncedAt);
+  if (as.state === 'syncing') {
+    return {
+      text: 'Auto-sync · syncing…',
+      title: `Pulling newer Solo batches from Cosmo (every ${as.pollIntervalSecs}s)`,
+    };
+  }
+  if (as.state === 'checking') {
+    return {
+      text: 'Auto-sync · checking…',
+      title: `Checking Cosmo for newer Solo batches (every ${as.pollIntervalSecs}s)`,
+    };
+  }
+  if (as.state === 'offline' || as.state === 'error') {
+    return {
+      text: as.state === 'offline' ? 'Auto-sync · offline' : 'Auto-sync · sync error',
+      title: as.lastError ?? 'Last automatic Cosmo check failed',
+    };
+  }
+  if (synced) {
+    return {
+      text: `Auto-sync · ${synced}`,
+      title: `Last synced at ${synced}${checked ? ` · checked ${checked}` : ''} · polls every ${as.pollIntervalSecs}s`,
+    };
+  }
+  if (checked) {
+    return {
+      text: `Auto-sync · checked ${checked}`,
+      title: `Up to date on Cosmo · polls every ${as.pollIntervalSecs}s`,
+    };
+  }
+  return {
+    text: `Auto-sync · every ${as.pollIntervalSecs}s`,
+    title: 'Automatic background Cosmo sync armed',
+  };
 }

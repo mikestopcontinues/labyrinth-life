@@ -47,5 +47,12 @@ describe('buildConvergenceChartOption', () => {
     expect(combAxis.min).toBeLessThanOrEqual(87.54);
     expect(combAxis.max).toBeGreaterThanOrEqual(89.65);
     expect(combAxis.max).toBeLessThan(90.1);
+
+    const series = v.parse(v.array(v.object({ name: v.string() })), opt.series);
+    expect(series[0]?.name).toBe('Frontier');
+    const tooltip = v.parse(v.object({ formatter: v.function() }), opt.tooltip);
+    const html = String(tooltip.formatter([{ dataIndex: 1 }]));
+    expect(html).toContain('Frontier:');
+    expect(html).not.toContain('Coverage');
   });
 });

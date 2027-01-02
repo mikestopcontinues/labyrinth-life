@@ -382,9 +382,12 @@
               {#if convergenceWindowLabel}
                 <span style="color: var(--ink-subtle);">{convergenceWindowLabel}</span>
               {/if}
-              <span class={styles.legendItem}>
+              <span
+                class={styles.legendItem}
+                title="2D AI × Appeal Pareto frontier hypervolume — can dip as optimistic estimates regress, gate pass crosses 50%, or options are disabled"
+              >
                 <i class={[styles.legendLine, styles.isCov]}></i>
-                Coverage
+                Frontier
               </span>
               <span class={styles.legendItem}>
                 <i class={[styles.legendLine, styles.isComb]}></i>
@@ -403,7 +406,7 @@
           <EChart
             option={convergenceOption}
             height="270px"
-            ariaLabel="Search convergence chart showing frontier coverage, combined score, and active grid shifts over rounds"
+            ariaLabel="Search convergence chart showing Pareto frontier hypervolume, combined score, and active grid shifts over rounds"
           />
         </div>
         {#if notedConvergenceShifts.length > 0}

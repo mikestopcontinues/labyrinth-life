@@ -146,7 +146,7 @@ export function buildConvergenceChartOption(
         const noteLine = shift?.eventNote
           ? `<div style="margin-top:6px;padding:4px 6px;background:#f6efe2;border-left:2px solid #8a4f1f;color:#1a1e1d;font-family:system-ui,sans-serif;font-size:11px;max-width:300px;white-space:normal;line-height:1.35;">${escapeHtml(shift.eventNote)}</div>`
           : '';
-        return `<strong>Round #${pt.iteration}</strong><br/>Coverage: <strong>${pt.paretoHypervolume.toFixed(2)}</strong><br/>Combined: <strong>${pt.topJoint5.toFixed(2)}</strong> [${pt.topJoint5Ci90[0].toFixed(2)}, ${pt.topJoint5Ci90[1].toFixed(2)}]<br/>Top AI: ${pt.topEb5.toFixed(2)}${gridLine}${noteLine}`;
+        return `<strong>Round #${pt.iteration}</strong><br/>Frontier: <strong>${pt.paretoHypervolume.toFixed(2)}</strong> <span style="color:#5a605e">(2D AI × Appeal; may dip as estimates regress, gate pass crosses 50%, or options disable)</span><br/>Combined: <strong>${pt.topJoint5.toFixed(2)}</strong> [${pt.topJoint5Ci90[0].toFixed(2)}, ${pt.topJoint5Ci90[1].toFixed(2)}]<br/>Top AI: ${pt.topEb5.toFixed(2)}${gridLine}${noteLine}`;
       },
     },
     xAxis: {
@@ -178,7 +178,7 @@ export function buildConvergenceChartOption(
     ],
     series: [
       {
-        name: 'Coverage',
+        name: 'Frontier',
         type: 'line',
         yAxisIndex: 0,
         data: history.map((pt) => Number(pt.paretoHypervolume.toFixed(2))),

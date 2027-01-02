@@ -26,7 +26,7 @@
     SoloDatasetKeySchema,
     type SoloDatasetKey,
   } from '~/lib/domain/solo';
-  import { summarizeBayesStatus } from '~/lib/domain/soloPareto';
+  import { formatAutoSyncNote, summarizeBayesStatus } from '~/lib/domain/soloPareto';
   import {
     computeSoloSweepStats,
     soloSweepConfigDraftEqual,
@@ -131,6 +131,17 @@
       ...prev,
       sampler: { ...prev.sampler, ...patch },
     }));
+  }
+
+  function updateMaxCellGames(value: number | undefined): void {
+    savedBanner = null;
+    actionError = null;
+    updateDraft((prev) => {
+      const next: SoloSweepConfig = { ...prev };
+      if (value === undefined) delete next.maxCellGames;
+      else next.maxCellGames = value;
+      return next;
+    });
   }
 
   function resetDraft(): void {
@@ -252,63 +263,13 @@
       host: st.host ?? sweepData?.cosmoHost ?? 'local',
       state: st.state ?? 'idle',
       warning: st.warning ?? null,
+      maxCellGames: st.maxCellGames,
+      deepenedCells: st.deepenedCells,
     };
   });
 
   const runningGridSize = $derived(statusTelemetry?.totalCells ?? sweepData?.activeGridSize ?? 0);
-  function formatSyncClock(iso: string | undefined): string | null {
-    if (!iso) return null;
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return null;
-    return new Date(ms).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-  }
-  const autoSyncNote = $derived.by<{
-    readonly text: string;
-    readonly title: string;
-  } | null>(() => {
-    const as = sweepData?.autoSync;
-    if (!as || !as.enabled) return null;
-    const checked = formatSyncClock(as.lastCheckedAt);
-    const synced = formatSyncClock(as.lastSyncedAt);
-    if (as.state === 'syncing') {
-      return {
-        text: 'Auto-sync · syncing…',
-        title: `Pulling newer Solo batches from Cosmo (every ${as.pollIntervalSecs}s)`,
-      };
-    }
-    if (as.state === 'checking') {
-      return {
-        text: 'Auto-sync · checking…',
-        title: `Checking Cosmo for newer Solo batches (every ${as.pollIntervalSecs}s)`,
-      };
-    }
-    if (as.state === 'offline' || as.state === 'error') {
-      return {
-        text: as.state === 'offline' ? 'Auto-sync · offline' : 'Auto-sync · sync error',
-        title: as.lastError ?? 'Last automatic Cosmo check failed',
-      };
-    }
-    if (synced) {
-      return {
-        text: `Auto-sync · ${synced}`,
-        title: `Last synced at ${synced}${checked ? ` · checked ${checked}` : ''} · polls every ${as.pollIntervalSecs}s`,
-      };
-    }
-    if (checked) {
-      return {
-        text: `Auto-sync · checked ${checked}`,
-        title: `Up to date on Cosmo · polls every ${as.pollIntervalSecs}s`,
-      };
-    }
-    return {
-      text: `Auto-sync · every ${as.pollIntervalSecs}s`,
-      title: 'Automatic background Cosmo sync armed',
-    };
-  });
+  const autoSyncNote = $derived(formatAutoSyncNote(sweepData?.autoSync));
   const gridDelta = $derived(sweepStats ? sweepStats.totalActiveCells - runningGridSize : 0);
   const gridDeltaBadge = $derived.by<{ readonly tone: BadgeTone; readonly label: string } | null>(
     () => {
@@ -363,6 +324,23 @@
       };
     }
     if (statusTelemetry.state === 'idle') {
+      const cap = statusTelemetry.maxCellGames;
+      if (typeof cap === 'number' && cap > 0) {
+        const n = statusTelemetry.totalCells.toLocaleString();
+        return {
+          badgeTone: 'baseline',
+          label: `Idle · ${cap.toLocaleString()}g Cap`,
+          detail: `${n}/${n} active cells at ${cap.toLocaleString()}g cap on ${statusTelemetry.host}.`,
+        };
+      }
+      if (cap === 0) {
+        const deep = statusTelemetry.deepenedCells ?? 0;
+        return {
+          badgeTone: 'baseline',
+          label: deep > 0 ? `Idle · ${deep.toLocaleString()} deepened` : 'Idle · Uncapped',
+          detail: `${deep.toLocaleString()} cells deepened (uncapped) on ${statusTelemetry.host}.`,
+        };
+      }
       return {
         badgeTone: 'baseline',
         label: 'Idle · Grid Complete',
@@ -471,8 +449,16 @@
                 <strong>
                   {`${statusTelemetry.screened.toLocaleString()}/${statusTelemetry.totalCells.toLocaleString()}`}
                 </strong>{' '} screened ·
-                <strong>{statusTelemetry.promoted.toLocaleString()}</strong> promoted ·{' '}
-                {statusTelemetry.host}
+                <strong>{statusTelemetry.promoted.toLocaleString()}</strong> promoted
+                {#if statusTelemetry.deepenedCells && statusTelemetry.deepenedCells > 0}
+                  {' '}· <strong>{statusTelemetry.deepenedCells.toLocaleString()}</strong> deepened
+                {/if}
+                {#if statusTelemetry.maxCellGames !== undefined}
+                  {statusTelemetry.maxCellGames > 0
+                    ? ` · cap ${statusTelemetry.maxCellGames.toLocaleString()}g`
+                    : ' · uncapped'}
+                {/if}
+                {' '}· {statusTelemetry.host}
               </span>
             {/if}
             {#if autoSyncNote}
@@ -610,6 +596,7 @@
       onToggleMode={toggleMode}
       onToggleAxisOption={toggleAxisOption}
       onUpdateSampler={updateSampler}
+      onUpdateMaxCellGames={updateMaxCellGames}
     />
   </PageShell>
 {/if}
