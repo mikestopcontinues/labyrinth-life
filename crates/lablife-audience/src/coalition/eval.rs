@@ -434,7 +434,7 @@ pub fn evaluate_single_permutation(
         if cr.market_role == "anti_avatar_guardrail" {
             continue;
         }
-        let prefix = &cr.cohort_id[..cr.cohort_id.len().min(2)];
+        let prefix: String = cr.cohort_id.chars().take(2).collect();
         for g in &cr.triggered_gates {
             frictions.push(format!("[{prefix}] {}", g.reason));
         }

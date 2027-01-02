@@ -521,6 +521,91 @@ fn overhead_v9_enforces_monotonicity_sanctuary_scope_neutrality_and_zero_synthet
 }
 
 #[test]
+fn round2_critic_fixes_exact_cqr_slope_sanctuary_fallback_and_utf8_prefix() {
+    let model = load_cqr_model_v3(&repo_root().join("data/audience/bgg-cqr-runtime-model.json"))
+        .expect("load model");
+    let ai = CqrTelemetryInput {
+        sd_pct: 6.0,
+        turns: 48.0,
+        ded: 2.0,
+        vl: 2.0,
+        ..sample_ai()
+    };
+    let aud = sample_aud();
+    let heavy_ax = heaviest_axes();
+    let ov = labyrinth_cognitive_overhead_from_axes(&heavy_ax).expect("overhead");
+    let inc_1x = js_round4(ov.rule_clutter_incidence(OverheadElasticity::Empirical1x));
+    let inc_13x = js_round4(ov.rule_clutter_incidence(OverheadElasticity::Sensitivity13x));
+    let bgg_1x = evaluate_cqr_mean_bgg_with_elasticity(
+        &model,
+        &heavy_ax,
+        &ai,
+        &aud,
+        OverheadElasticity::Empirical1x,
+    )
+    .expect("1x");
+    let bgg_13x = evaluate_cqr_mean_bgg_with_elasticity(
+        &model,
+        &heavy_ax,
+        &ai,
+        &aud,
+        OverheadElasticity::Sensitivity13x,
+    )
+    .expect("1.3x");
+    let eff_slope = (bgg_13x - bgg_1x) / (inc_13x - inc_1x);
+    assert!(
+        (eff_slope - RULE_CLUTTER_BETA).abs() < 2e-3,
+        "end-to-end CQR clutter slope {eff_slope:.5} != {RULE_CLUTTER_BETA:.5}"
+    );
+
+    let no_skill_slices: Vec<PlayerCountTelemetrySlice> = sample_slices()
+        .into_iter()
+        .map(|s| PlayerCountTelemetrySlice {
+            skill_win_rate: None,
+            ..s
+        })
+        .collect();
+    let prof_for = |slot: &str, mode: &str| {
+        let mut ax = clean_axes();
+        ax.sanctuary_slot = slot.to_owned();
+        ax.sanctuary_mode = mode.to_owned();
+        let rs = try_build_ruleset_from_axes(&ax).expect("rs");
+        let diag = compute_deduction_and_teach_diagnostics(&rs, &no_skill_slices);
+        let poll = predict_bgg_player_count_poll(&rs, &no_skill_slices);
+        translate_telemetry_to_design_profile(slot, slot, &rs, &no_skill_slices, &diag, &poll)
+    };
+    let agency_diff = prof_for("know-how", "self-or-perim").agency_control
+        - prof_for("none", "none").agency_control;
+    assert!(
+        (agency_diff - 0.02).abs() < 1e-6,
+        "missing-skill Sanctuary agency diff {agency_diff:.6} != 0.020000"
+    );
+
+    let utf8_deck = AvatarCohortDeck {
+        cohorts: vec![AvatarCohortCard {
+            cohort_id: "éα_test".to_owned(),
+            market_role: "core_target".to_owned(),
+            weight: 1.0,
+        }],
+    };
+    let rs = try_build_ruleset_from_axes(&clean_axes()).expect("rs");
+    let res = evaluate_single_permutation(
+        &lablife_audience::AudienceInput {
+            permutation_id: "u",
+            label: "u",
+            ruleset: &rs,
+            slices: &no_skill_slices,
+        },
+        &utf8_deck,
+    );
+    assert!(
+        res.frictions.iter().any(|f| f.starts_with("[éα] ")),
+        "expected UTF-8 [éα] gate prefix in {:?}",
+        res.frictions
+    );
+}
+
+#[test]
 #[ignore = "Manual deterministic generator for data/audience/bgg-cqr-golden-parity.json (v9)"]
 fn regenerate_cqr_v9_golden_parity_fixture() {
     let root = repo_root();
@@ -530,7 +615,12 @@ fn regenerate_cqr_v9_golden_parity_fixture() {
     let raw = std::fs::read_to_string(&v8_path).expect("read v8 fixture");
     let mut doc: serde_json::Value = serde_json::from_str(&raw).expect("parse v8 json");
     doc["projectionVersion"] = serde_json::json!(PROJECTION_VERSION);
+    assert_eq!(
+        doc["projectionVersion"],
+        serde_json::json!(PROJECTION_VERSION)
+    );
     let cases = doc["cases"].as_array_mut().expect("cases array");
+    assert_eq!(cases.len(), 20);
     for c in cases.iter_mut() {
         let axes: RulesetAxes = serde_json::from_value(c["axes"].clone()).expect("axes");
         let ai_v = &c["ai"];
@@ -569,6 +659,8 @@ fn regenerate_cqr_v9_golden_parity_fixture() {
             }),
         )
         .expect("eval v9");
+        assert_eq!(dbg.dense76.len(), 76);
+        assert_eq!(dbg.arrival6.len(), 6);
         c["intermediate"] = serde_json::json!({
             "activeTagsSorted": dbg.active_tags_sorted,
             "arrival6": dbg.arrival6.iter().map(|&v| js_round4(v)).collect::<Vec<_>>(),

@@ -6,11 +6,11 @@ use lablife_audience::cqr::train::{
 };
 use lablife_audience::{
     AudienceError, AudienceInput, AvatarCohortCard, AvatarCohortDeck, CqrAudienceSummaryInput,
-    CqrTelemetryInput, CqrUncertaintyOptions, DENSE_FEATURE_SPECS, PlayerCountTelemetrySlice,
-    RulesetAxes, SoloModeProfile, compute_ppi_estimate, evaluate_cqr_mean_bgg,
-    evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug, evaluate_shared_box_uplift,
-    evaluate_single_permutation, evaluate_solo_mode_bgg, load_cqr_model_v3,
-    parse_and_validate_cqr_model_v3, try_build_ruleset_from_axes,
+    CqrTelemetryInput, CqrUncertaintyOptions, DENSE_FEATURE_SPECS, PROJECTION_VERSION,
+    PlayerCountTelemetrySlice, RulesetAxes, SoloModeProfile, compute_ppi_estimate,
+    evaluate_cqr_mean_bgg, evaluate_cqr_ruleset, evaluate_cqr_ruleset_with_debug,
+    evaluate_shared_box_uplift, evaluate_single_permutation, evaluate_solo_mode_bgg,
+    load_cqr_model_v3, parse_and_validate_cqr_model_v3, try_build_ruleset_from_axes,
 };
 use lablife_core::{
     CommandMode, DefenseSlot, LuckMode, PhilosophyMode, RulesetSpec, SanctuaryScope,
@@ -34,6 +34,7 @@ fn js_round4(val: f64) -> f64 {
 #[serde(rename_all = "camelCase")]
 struct GoldenFixture {
     version: u32,
+    projection_version: String,
     feature_spec_hash: String,
     cases: Vec<GoldenCase>,
 }
@@ -166,6 +167,7 @@ fn cqr_v3_matches_20_case_golden_parity_fixture() {
         .expect("read golden parity fixture");
     let fixture: GoldenFixture = serde_json::from_str(&raw_fix).expect("parse golden fixture");
     assert_eq!(fixture.version, 3);
+    assert_eq!(fixture.projection_version, PROJECTION_VERSION);
     assert_eq!(fixture.feature_spec_hash, model.feature_spec_hash);
     assert_eq!(fixture.cases.len(), 20);
 
@@ -205,6 +207,20 @@ fn cqr_v3_matches_20_case_golden_parity_fixture() {
         .unwrap_or_else(|e| panic!("case {} failed: {e}", c.case_id));
 
         assert_eq!(dbg.active_tags_sorted, c.intermediate.active_tags_sorted);
+        assert_eq!(dbg.dense76.len(), 76, "case {} dense76 length", c.case_id);
+        assert_eq!(
+            c.intermediate.dense76.len(),
+            76,
+            "case {} fixture dense76 length",
+            c.case_id
+        );
+        assert_eq!(dbg.arrival6.len(), 6, "case {} arrival6 length", c.case_id);
+        assert_eq!(
+            c.intermediate.arrival6.len(),
+            6,
+            "case {} fixture arrival6 length",
+            c.case_id
+        );
         for (j, (&got, &want)) in dbg
             .dense76
             .iter()

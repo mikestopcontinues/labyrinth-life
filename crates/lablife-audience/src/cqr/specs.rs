@@ -153,12 +153,78 @@ pub fn compute_within_game_exec_delta(
         + rm.take_that_mean_beta * d_mean
         + (rm.agency_combo_beta + 0.25 * rm.good_chaos_fun_beta) * crisp;
 
-    let excess_defect_load = (0.32 * d_chaos.max(0.0)
-        + 0.28 * d_ap.max(0.0)
-        + 0.22 * d_flat.max(0.0)
-        + 0.18 * d_clutter.max(0.0))
-    .clamp(0.0, 1.0);
+    // `rule_clutter` is priced strictly once via `rm.rule_clutter_beta * d_clutter` so
+    // `craft_cancel` and `compound_collapse` never double-count or bleed onto clutter.
+    let excess_defect_load =
+        (0.32 * d_chaos.max(0.0) + 0.28 * d_ap.max(0.0) + 0.22 * d_flat.max(0.0)).clamp(0.0, 1.0);
     let craft_cancel = -alpha * (1.25 * rm.visual_praise_beta.max(0.0)) * excess_defect_load;
     let compound_collapse = -0.55 * (excess_defect_load - 0.24).max(0.0).powf(1.35);
     round4(direct + craft_cancel + compound_collapse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExecutionDiagnostics, compute_within_game_exec_delta};
+    use crate::cqr::model::WithinGameReviewModel;
+    use crate::overhead::{RULE_CLUTTER_BETA, RUNTIME_BASELINE_CLUTTER_RATE};
+
+    fn sample_review_model() -> WithinGameReviewModel {
+        WithinGameReviewModel {
+            total_ratings_demeaned: 1_080_452.0,
+            total_substantive_comments: 177_485.0,
+            ap_downtime_beta: -0.45,
+            chaos_random_beta: -0.42,
+            rule_clutter_beta: RULE_CLUTTER_BETA,
+            flat_toothless_beta: -0.35,
+            take_that_mean_beta: -0.25,
+            visual_praise_beta: 0.2879,
+            agency_combo_beta: 0.31,
+            good_chaos_fun_beta: 0.12,
+            baseline_ap_rate: 0.063,
+            baseline_chaos_rate: 0.0806,
+            baseline_clutter_rate: RUNTIME_BASELINE_CLUTTER_RATE,
+            baseline_flat_rate: 0.0277,
+            baseline_mean_take_that_rate: 0.1215,
+        }
+    }
+
+    #[test]
+    fn clutter_slope_stays_exact_with_zero_craft_cancel_or_collapse_bleed() {
+        let rm = sample_review_model();
+        // Place non-clutter excess defect load at 0.235 (just under the 0.24 collapse knee):
+        // previously `+ 0.18 * d_clutter` pushed this past 0.24 and added craft_cancel too.
+        let mk_exec = |clutter: f64, elevated_defects: bool| ExecutionDiagnostics {
+            ap_turn_drag_incidence: rm.baseline_ap_rate + if elevated_defects { 0.30 } else { 0.0 },
+            arbitrary_chaos_incidence: rm.baseline_chaos_rate
+                + if elevated_defects { 0.30 } else { 0.0 },
+            rule_clutter_incidence: clutter,
+            flat_toothless_incidence: rm.baseline_flat_rate
+                + if elevated_defects { 0.25 } else { 0.0 },
+            mean_take_that_incidence: rm.baseline_mean_take_that_rate,
+            tactical_combo_crispness_centered: 0.0,
+            craft_loop_coupling_alpha: 0.5,
+        };
+        for elevated in [false, true] {
+            let base =
+                compute_within_game_exec_delta(&mk_exec(rm.baseline_clutter_rate, elevated), &rm);
+            let plus_10 = compute_within_game_exec_delta(
+                &mk_exec(rm.baseline_clutter_rate + 0.10, elevated),
+                &rm,
+            );
+            let plus_50 = compute_within_game_exec_delta(
+                &mk_exec(rm.baseline_clutter_rate + 0.50, elevated),
+                &rm,
+            );
+            let d10 = plus_10 - base;
+            let d50 = plus_50 - base;
+            assert!(
+                (d10 - -0.0383).abs() < 1e-9,
+                "elevated={elevated} +0.10 clutter delta {d10} != -0.0383 (round4(-0.03834))"
+            );
+            assert!(
+                (d50 - -0.1917).abs() < 1e-9,
+                "elevated={elevated} +0.50 clutter delta {d50} != -0.1917 (exact 0.5 * -0.3834)"
+            );
+        }
+    }
 }

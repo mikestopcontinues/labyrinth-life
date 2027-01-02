@@ -207,7 +207,7 @@ pub fn translate_telemetry_to_design_profile(
     let empirical_skill = if skill_cnt > 0 {
         skill_sum / (skill_cnt as f64)
     } else {
-        0.59 + if has_sanctuary { 0.02 } else { 0.0 }
+        0.59
     };
 
     let playmat_spatial_score = (0.94 - 0.34 * diag.exploit_gameyness_penalty).clamp(0.45, 0.96);
