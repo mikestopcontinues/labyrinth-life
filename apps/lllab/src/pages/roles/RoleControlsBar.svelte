@@ -47,6 +47,7 @@
     readonly genActionBusy: boolean;
     readonly genNotice: string | null;
     readonly genError: string | null;
+    readonly schemaError: string | null;
     readonly activeJobs: readonly RoleJob[];
     readonly onQueryInput: (next: string) => void;
     readonly onSortChange: (next: SortKey) => void;
@@ -61,6 +62,7 @@
     readonly onStartGenerateIdeas: () => void;
     readonly onDismissGenNotice: () => void;
     readonly onDismissGenError: () => void;
+    readonly onDismissSchemaError: () => void;
     readonly onCancelJob: (jobId: string) => void;
   }
 
@@ -82,6 +84,7 @@
     genActionBusy,
     genNotice,
     genError,
+    schemaError,
     activeJobs,
     onQueryInput,
     onSortChange,
@@ -96,6 +99,7 @@
     onStartGenerateIdeas,
     onDismissGenNotice,
     onDismissGenError,
+    onDismissSchemaError,
     onCancelJob,
   }: Props = $props();
 </script>
@@ -246,6 +250,20 @@
           class={styles.activeSliceClear}
           onclick={onDismissGenNotice}
           aria-label="Dismiss status message"
+        >
+          <X size={12} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
+
+    {#if schemaError}
+      <div class={[styles.genStatusBanner, styles.genStatusError]} role="alert">
+        <span>{schemaError}</span>
+        <button
+          type="button"
+          class={styles.activeSliceClear}
+          onclick={onDismissSchemaError}
+          aria-label="Dismiss schema error message"
         >
           <X size={12} strokeWidth={2} aria-hidden="true" />
         </button>

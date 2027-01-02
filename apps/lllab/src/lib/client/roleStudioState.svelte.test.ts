@@ -17,6 +17,7 @@ import {
   compareRolesBySortKey,
   countActiveCriticVoters,
   formatSlug,
+  isRoleFlagged,
   ontologyBadgeLabel,
   ontologyBadgeTone,
   resolveActiveDimensionTags,
@@ -320,6 +321,11 @@ describe('roleStudioState & useRoleStudioWorkingSet (Svelte 5 Runes)', () => {
     const raw3m: RoleItem['raw10'] = { fable: 8.0, astra: 8.0, decision2: 8.0 };
     expect(countActiveCriticVoters(rA.raw10)).toBe(4);
     expect(countActiveCriticVoters(raw3m)).toBe(2);
+    expect(isRoleFlagged(2, 4)).toBe(true);
+    expect(isRoleFlagged(1, 4)).toBe(false);
+    expect(isRoleFlagged(1, 2)).toBe(true);
+    expect(isRoleFlagged(0, 2)).toBe(false);
+    expect(isRoleFlagged(1, 0)).toBe(false);
 
     const customOpt = makeOption({
       optionNumber: 4,

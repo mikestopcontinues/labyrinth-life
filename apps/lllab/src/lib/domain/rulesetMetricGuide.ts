@@ -174,7 +174,7 @@ export const METRIC_GUIDE: readonly MetricGuideItem[] = [
     unit: '0–100',
     direction: 'Higher is better',
     plainEnglish:
-      'Overall 0–100 quality score combining five independent evaluators (Grok, Fable, Astra, Helium, and Playtest) plus full-deck fit (power match, distinct wording, and balanced themes).',
+      'Overall 0–100 quality score combining the active jury panel (Fable, Astra, and Playtest on live evaluations; Grok and Helium retained on legacy 5-model deck audits) plus full-deck fit (power match, distinct wording, and balanced themes).',
   },
   {
     key: 'role_delta',

@@ -4,6 +4,7 @@
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import {
     countActiveCriticVoters,
+    isRoleFlagged,
     ontologyBadgeLabel,
     ontologyBadgeTone,
     TIER_LABEL,
@@ -197,7 +198,7 @@
       {/if}
       {#if isEdited}
         <Badge tone="accent">Edited</Badge>
-      {:else if role.iterateVotesOutOf4 >= 2}
+      {:else if isRoleFlagged(role.iterateVotesOutOf4, criticVoterCount)}
         <Badge tone="caution">{role.iterateVotesOutOf4}/{criticVoterCount} flagged</Badge>
       {/if}
     </div>

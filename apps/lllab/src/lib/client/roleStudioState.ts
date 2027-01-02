@@ -36,6 +36,11 @@ export function countActiveCriticVoters(raw10: Pick<RoleItem['raw10'], 'grok' | 
   return 2 + (raw10.grok !== undefined ? 1 : 0) + (raw10.carbon !== undefined ? 1 : 0);
 }
 
+/** True when at least half of active critic voters flag a role (`>= 2/4` legacy, `>= 1/2` 3-model). */
+export function isRoleFlagged(votes: number, criticVoterCount: number): boolean {
+  return criticVoterCount > 0 && votes * 2 >= criticVoterCount;
+}
+
 export const ROLE_EXPLORER_STORAGE_KEY = 'lllab-role-explorer-state-v1';
 
 export const TIER_LABEL: Readonly<Record<string, string>> = {

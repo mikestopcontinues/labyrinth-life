@@ -128,6 +128,7 @@
       genActionBusy={jobs.genActionBusy}
       genNotice={jobs.genNotice}
       genError={jobs.genError}
+      schemaError={jobs.schemaError}
       activeJobs={jobs.activeJobs}
       onQueryInput={explorer.handleQueryInput}
       onSortChange={explorer.handleSortChange}
@@ -146,6 +147,7 @@
       }
       onDismissGenNotice={() => jobs.setGenNotice(null)}
       onDismissGenError={() => jobs.dismissGenError()}
+      onDismissSchemaError={() => jobs.dismissSchemaError()}
       onCancelJob={(jobId) => void jobs.handleCancelJob(jobId)}
     />
 

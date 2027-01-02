@@ -6,6 +6,8 @@ import { readStorage, writeStorage } from '~/lib/client/persisted';
 import {
   buildRoleDimensionDropdownOptions,
   buildRoleExportPayload,
+  countActiveCriticVoters,
+  isRoleFlagged,
   ROLE_EXPLORER_STORAGE_KEY,
   RoleStorageSchema,
   type BaselineScorePoint,
@@ -234,7 +236,7 @@ export function useRoleExplorerState(options: UseRoleExplorerStateOptions) {
   function isQueued(r: RoleItem): boolean {
     if (Object.hasOwn(queuedMap, r.id)) return Boolean(queuedMap[r.id]);
     if (ws.isCardEdited(r)) return false;
-    return r.iterateVotesOutOf4 >= 2;
+    return isRoleFlagged(r.iterateVotesOutOf4, countActiveCriticVoters(r.raw10));
   }
 
   function refreshBaselineSortSnapshot(): void {

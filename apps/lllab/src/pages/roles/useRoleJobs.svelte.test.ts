@@ -419,21 +419,33 @@ describe('prompt-v2 audit schema compatibility', () => {
     expect(h.api.genError).toBeNull();
   });
 
-  it('surfaces and logs schema validation mismatches instead of swallowing them silently', async () => {
+  it('surfaces schema mismatches even while a job is running and auto-clears on recovery', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    mockListRoleJobs.mockRejectedValue(
-      new Error(
-        'Invalid API response from /api/roles/jobs at jobs.0.result.savedOption.raw10.grok',
-      ),
-    );
+    const runningGen = makeGenJob('job-running-1', 'running', null, '2027-01-02T16:00:00.000Z');
+    mockListRoleJobs
+      .mockResolvedValueOnce({ worker: IDLE_WORKER, jobs: [runningGen] })
+      .mockRejectedValueOnce(
+        new Error(
+          'Invalid API response from /api/roles/jobs at jobs.0.result.savedOption.raw10.grok',
+        ),
+      )
+      .mockResolvedValueOnce({ worker: IDLE_WORKER, jobs: [runningGen] });
 
     const h = createHarness();
     disposers.push(h.dispose);
     h.api.hydrateAppliedJobs();
     await h.api.refreshJobs(false);
+    expect(h.api.isGenerating).toBe(true);
+    expect(h.api.schemaError).toBeNull();
 
-    expect(h.api.genError).toContain('Invalid API response from /api/roles/jobs');
+    await h.api.refreshJobs(false);
+    expect(h.api.isGenerating).toBe(true);
+    expect(h.api.schemaError).toContain('Invalid API response from /api/roles/jobs');
+    expect(h.api.genError).toBeNull();
     expect(errSpy).toHaveBeenCalledTimes(1);
+
+    await h.api.refreshJobs(false);
+    expect(h.api.schemaError).toBeNull();
     errSpy.mockRestore();
   });
 });

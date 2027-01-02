@@ -230,12 +230,12 @@ describe('RoleCardPlate scores and notes', () => {
 
     const threeModelRole: RoleItem = {
       ...legacyRole,
-      iterateVotesOutOf4: 2,
-      iterateVoters: ['fable', 'astra'],
-      raw10: { fable: 5.0, astra: 4.8, decision2: 5.2 },
-      punch10: { fable: 5.0, astra: 4.8, decision2: 5.2 },
-      appeal10: { fable: 5.0, astra: 4.8, decision2: 5.2 },
-      notes: { fable: 'Needs rewrite.', astra: 'Flat.' },
+      iterateVotesOutOf4: 1,
+      iterateVoters: ['astra'],
+      raw10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      punch10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      appeal10: { fable: 6.2, astra: 4.8, decision2: 5.5 },
+      notes: { fable: 'Solid.', astra: 'Flat.' },
     };
     const host2 = mountHost();
     const app2 = mount(RoleCardPlate, {
@@ -268,6 +268,6 @@ describe('RoleCardPlate scores and notes', () => {
     });
     flushSync();
 
-    expect(host2.textContent).toContain('2/2 flagged');
+    expect(host2.textContent).toContain('1/2 flagged');
   });
 });
