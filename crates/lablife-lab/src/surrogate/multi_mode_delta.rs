@@ -142,6 +142,7 @@ pub(super) fn fit_hierarchical_delta(
 }
 
 const MARGINAL_RESIDUAL_INIT_SD: f64 = 2.0;
+const SPARSE_MARGINAL_RESIDUAL_INIT_SD: f64 = 6.0;
 const MARGINAL_RESIDUAL_MIN_SD: f64 = 0.25;
 
 #[derive(Clone, Copy)]
@@ -187,6 +188,8 @@ pub(super) fn build_fused_score_marginal(
         screen_agg.iter().map(|(&c, a)| (c, a.score)).collect()
     } else {
         let mut map = HashMap::with_capacity(screen_agg.len() + high_agg.len());
+        // Note: `delta_sd_m` is applied diagonally per Screen-only cell (shared mode-level
+        // discrepancy covariance across Screen-only cells is deferred).
         for (&cell, agg) in screen_agg {
             let (delta_m, delta_sd_m) = score_delta.predict_mode(cell.mode_idx);
             let shifted_se = agg
@@ -210,16 +213,6 @@ pub(super) fn build_fused_score_marginal(
             bucket.push(cell);
         }
     }
-
-    let ridge_opts = RidgeOptions {
-        coef_prior_sd: cfg.score_prior_sd,
-        residual_init_sd: res_opts
-            .score_residual_init_sd
-            .or(Some(MARGINAL_RESIDUAL_INIT_SD)),
-        residual_min_sd: res_opts
-            .score_residual_min_sd
-            .or(Some(MARGINAL_RESIDUAL_MIN_SD)),
-    };
 
     let mut mode_fits = Vec::with_capacity(mode_count);
     for (mode_idx, mut mode_cells) in cells_by_mode.into_iter().enumerate() {
@@ -249,6 +242,20 @@ pub(super) fn build_fused_score_marginal(
             mode_fits.push(None);
             continue;
         }
+        // Below `n = 12`, LOO `tau2` estimation is skipped; use a conservative initial SD so
+        // sparse modes do not appear overconfident before enough cells exist to estimate `tau2`.
+        let default_init_sd = if rows.len() < 12 {
+            (cfg.score_prior_sd * 0.5).min(SPARSE_MARGINAL_RESIDUAL_INIT_SD)
+        } else {
+            MARGINAL_RESIDUAL_INIT_SD
+        };
+        let ridge_opts = RidgeOptions {
+            coef_prior_sd: cfg.score_prior_sd,
+            residual_init_sd: res_opts.score_residual_init_sd.or(Some(default_init_sd)),
+            residual_min_sd: res_opts
+                .score_residual_min_sd
+                .or(Some(MARGINAL_RESIDUAL_MIN_SD)),
+        };
         let refs: Vec<&SparseRow> = rows.iter().collect();
         let csr = pack_csr_matrix(&refs, basis.dim());
         let fit = fit_weighted_ridge_sparse_with_options(

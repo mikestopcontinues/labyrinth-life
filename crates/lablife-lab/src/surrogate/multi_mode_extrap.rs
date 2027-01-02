@@ -139,9 +139,9 @@ pub(super) fn estimate_mode_two_way_interaction_var(
             let ms_int = ssb / df_int;
             let ms_w = ssw / df_w;
             let n0 = (n_tot as f64 - sum_n2 / (n_tot as f64)) / df_b;
-            // Exact inverse-chi2 predictive-mean inflation for estimating an unknown variance
-            // from `df_int` interaction degrees of freedom (capped at 2.0 for tiny df <= 2;
-            // approaches 1.0 as `df_int` grows, and equals 0.0 identically on balanced designs).
+            // Conservative heuristic multiplier `df_int / (df_int - 2)` (capped at `2.0` for
+            // `df_int <= 2`) reflecting finite-df variance estimation uncertainty; balanced
+            // designs still yield `0.0` identically via `||p_bar - p_hat||^2 = 0`.
             let df_scale = if df_int > 2.0 {
                 (df_int / (df_int - 2.0)).min(2.0)
             } else {
@@ -236,7 +236,7 @@ impl CompanionImbalanceTracker {
     }
 
     /// Returns `sum_{b != a} sig_int(m, a, b)^2 * ||p_bar_b - p_hat_b||_2^2` (`0.0` when balanced
-    /// or when `(a, la)` has zero observed base-fit cells).
+    /// or when `(a, la)` has zero observed cells).
     pub(super) fn extrapolation_var_against(
         &self,
         avg: &Self,
@@ -270,6 +270,26 @@ impl CompanionImbalanceTracker {
             total += var_ab * l2_sq;
         }
         total.max(0.0)
+    }
+
+    /// Computes extrapolation variance using in-slice support `self` when present, falling back
+    /// to unscoped observed support `fallback` when `(a, la)` has zero in-slice observations so
+    /// off-slice-only levels still receive honest extrapolation variance.
+    pub(super) fn extrapolation_var_with_fallback(
+        &self,
+        fallback: Option<&Self>,
+        avg: &Self,
+        a: usize,
+        la: usize,
+        sig_int: &TwoWayInteractionVar,
+    ) -> f64 {
+        if self.counts[a][la] > 0 {
+            self.extrapolation_var_against(avg, a, la, sig_int)
+        } else if let Some(fb) = fallback {
+            fb.extrapolation_var_against(avg, a, la, sig_int)
+        } else {
+            0.0
+        }
     }
 }
 

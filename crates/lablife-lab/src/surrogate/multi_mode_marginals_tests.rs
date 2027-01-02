@@ -930,3 +930,117 @@ fn decoupled_tau2_pulls_marginal_mean_and_se_toward_deepened_high_cell() {
         "deepening consistent High cells must substantially shrink marginal SE: {se96:.3} -> {se768:.3} -> {se3072:.3}"
     );
 }
+
+#[test]
+fn off_slice_only_level_gets_positive_extrapolation_variance_under_active_mask() {
+    let spec = MultiModeSpaceSpec {
+        modes: vec![ModeSliceSpec {
+            mode_id: "shadow-hunt".to_owned(),
+            space: SoloFactorSpaceSpec {
+                axes: vec![
+                    FactorAxisSpec {
+                        name: "torches".to_owned(),
+                        levels: vec!["2".to_owned(), "3".to_owned(), "4".to_owned()],
+                    },
+                    FactorAxisSpec {
+                        name: "deck_size".to_owned(),
+                        levels: vec![
+                            "24".to_owned(),
+                            "26".to_owned(),
+                            "28".to_owned(),
+                            "30".to_owned(),
+                        ],
+                    },
+                    FactorAxisSpec {
+                        name: "target_points".to_owned(),
+                        levels: vec!["8".to_owned(), "9".to_owned(), "10".to_owned()],
+                    },
+                ],
+                forbidden_pairs: Vec::new(),
+                interactions: Vec::new(),
+            },
+        }],
+        shared_axes: Vec::new(),
+    };
+    let space = MultiModeFactorSpace::try_new(&spec).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut obs = Vec::new();
+    for cell in space.enumerate_mode_cells(0) {
+        let lvls = space
+            .cell_axis_levels(cell)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let torches = lvls["torches"].as_str();
+        let tp = lvls["target_points"].as_str();
+        let inter = match (torches, tp) {
+            ("2", "8") => 6.0,
+            ("2", "9") => -6.0,
+            ("4", "8") => -5.0,
+            ("4", "9") => 5.0,
+            _ => 0.0,
+        };
+        // `tp in {8, 9}` are fully observed on active slice `torches = 3` and off-slice `{2, 4}`.
+        // `tp = 10` is observed ONLY off-slice (`torches = 2`), so in-slice `n_obs == 0`.
+        if tp != "10" || torches == "2" {
+            obs.push(mk_obs(cell, EvalFidelity::High, 80.0 + inter, 0.5));
+        }
+    }
+    let surr = fit_multi_mode_surrogate(&space, &obs, &MultiModeSurrogateConfig::default())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut cfg = space.default_sweep_config(MultiModeSamplerConfig {
+        screen_budget: 12,
+        promote_budget: 4,
+        min_per_mode_screen: 1,
+        frontier_alpha: 0.65,
+    });
+    cfg.modes
+        .get_mut("shadow-hunt")
+        .unwrap_or_else(|| unreachable!("sh"))
+        .insert("torches".to_owned(), vec!["3".to_owned()]);
+    let mask = space
+        .compile_active_mask(&cfg)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let scoped = surr
+        .predict_marginal_axes_for_mode_scoped(&space, 0, Some(&mask))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let scoped_levels = vec![vec![false, true, false], vec![true; 4], vec![true; 3]];
+    let hc2_only = surr
+        .predict_marginal_axes_with_mask(&space, 0, Some(&scoped_levels), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+
+    let tp_s = &scoped[2];
+    let tp_h = &hc2_only[2];
+    let k = 3;
+    // Active balanced levels `tp=8, 9` (indices 0, 1) keep exact zero extrapolation penalty.
+    let pen_8 = tp_s.cov_matrix[0] - tp_h.cov_matrix[0];
+    let pen_9 = tp_s.cov_matrix[k + 1] - tp_h.cov_matrix[k + 1];
+    assert!(
+        pen_8.abs() < 1e-12 && pen_9.abs() < 1e-12,
+        "pen_8={pen_8}, pen_9={pen_9}"
+    );
+    // Off-slice-only `tp=10` (index 2) MUST get strictly positive extrapolation variance.
+    let pen_10 = tp_s.cov_matrix[2 * k + 2] - tp_h.cov_matrix[2 * k + 2];
+    assert!(
+        pen_10 > 0.0 && pen_10 > pen_8,
+        "off-slice-only tp=10 must get positive extrapolation variance (pen_10={pen_10}, pen_8={pen_8})"
+    );
+}
+
+#[test]
+fn sparse_mode_uses_conservative_marginal_residual_init_sd() {
+    let space = test_space();
+    let obs: Vec<_> = space
+        .enumerate_mode_cells(0)
+        .into_iter()
+        .take(6)
+        .map(|cell| mk_obs(cell, EvalFidelity::High, 80.0, 1.0))
+        .collect();
+    let surr = fit_multi_mode_surrogate(&space, &obs, &MultiModeSurrogateConfig::default())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let tau2 = surr
+        .mode_score_marginal_fit(0)
+        .unwrap_or_else(|| unreachable!("mode 0 fit"))
+        .tau2;
+    assert!(
+        (tau2 - 36.0).abs() < 1e-9,
+        "sparse mode (n=6 < 12) must use residual_init_sd=6.0 (tau2=36.0), got {tau2}"
+    );
+}

@@ -146,6 +146,7 @@ impl MultiModeSurrogate {
             .map(|ax| scoped_levels[ax].iter().any(|&b| b))
             .collect();
         let mut imbalance = CompanionImbalanceTracker::new(sp);
+        let mut unscoped_imbalance = CompanionImbalanceTracker::new(sp);
         for cell in self.marginal_score_obs().keys() {
             if cell.mode_idx != mode_idx {
                 continue;
@@ -156,6 +157,7 @@ impl MultiModeSurrogate {
             let (out_cnt, sole_ax) =
                 companion_out_of_scope(&coords, &scoped_levels, &axis_has_scoped);
             for (ax_idx, &lvl) in coords.iter().enumerate().take(axis_count) {
+                unscoped_imbalance.record_averaged(ax_idx, lvl, &coords);
                 if out_cnt == 0 || (out_cnt == 1 && sole_ax == ax_idx) {
                     imbalance.record_averaged(ax_idx, lvl, &coords);
                 }
@@ -165,7 +167,7 @@ impl MultiModeSurrogate {
             space,
             mode_idx,
             Some(&scoped_levels),
-            Some(&imbalance),
+            Some((&imbalance, Some(&unscoped_imbalance))),
         )
     }
 
@@ -174,7 +176,10 @@ impl MultiModeSurrogate {
         space: &MultiModeFactorSpace,
         mode_idx: usize,
         tested_levels: Option<&[Vec<bool>]>,
-        imbalance: Option<&CompanionImbalanceTracker>,
+        imbalance: Option<(
+            &CompanionImbalanceTracker,
+            Option<&CompanionImbalanceTracker>,
+        )>,
     ) -> LabResult<Vec<MarginalAxisPosterior>> {
         let adapter = space.mode_adapter(mode_idx).ok_or_else(|| {
             LabError::InvalidFactorSpace(format!("unknown mode index {mode_idx}"))
@@ -361,11 +366,17 @@ impl MultiModeSurrogate {
                     }
                     if i == j {
                         dot = dot.max(0.0);
-                        if let (Some(obs_tr), Some(avg_tr), Some(si)) =
+                        if let (Some((obs_tr, fallback_tr)), Some(avg_tr), Some(si)) =
                             (imbalance, avg_tracker.as_ref(), sig_int.as_ref())
                             && filt_counts[ax_idx][i] > 0
                         {
-                            dot += obs_tr.extrapolation_var_against(avg_tr, ax_idx, i, si);
+                            dot += obs_tr.extrapolation_var_with_fallback(
+                                fallback_tr,
+                                avg_tr,
+                                ax_idx,
+                                i,
+                                si,
+                            );
                         }
                     }
                     cov_matrix[i * k + j] = dot;
