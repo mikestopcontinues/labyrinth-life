@@ -44,12 +44,46 @@ export function readAxisValues(axes: SweepAxes, axis: NonTargetSweepAxisKey): re
   return axis satisfies never;
 }
 
+function computeTightAxisBounds(
+  values: readonly number[],
+  decimals: number,
+  minPad: number,
+): { readonly min: number; readonly max: number } {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const val of values) {
+    if (!Number.isFinite(val)) continue;
+    if (val < lo) lo = val;
+    if (val > hi) hi = val;
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    return { min: 0, max: 1 };
+  }
+  const span = hi - lo;
+  const pad = Math.max(minPad, span * 0.08);
+  const scale = Math.pow(10, decimals);
+  return {
+    min: Math.floor((lo - pad) * scale) / scale,
+    max: Math.ceil((hi + pad) * scale) / scale,
+  };
+}
+
 export function buildConvergenceChartOption(
   history: readonly ConvergencePoint[],
   shifts: readonly ConvergenceRegimeShift[],
 ): EChartsCoreOption {
   const shiftByIndex = new Map(shifts.map((s) => [s.index, s]));
   const xLabels = history.map((pt) => `#${pt.iteration}`);
+  const covBounds = computeTightAxisBounds(
+    history.map((pt) => pt.paretoHypervolume),
+    1,
+    1,
+  );
+  const combBounds = computeTightAxisBounds(
+    history.map((pt) => pt.topJoint5),
+    2,
+    0.1,
+  );
   const markLineData = shifts.map((s) => {
     const isRightEdge = s.index >= history.length - 12;
     const isNoted = s.eventNote !== null;
@@ -127,12 +161,17 @@ export function buildConvergenceChartOption(
     yAxis: [
       {
         type: 'value',
+        scale: true,
+        min: covBounds.min,
+        max: covBounds.max,
         splitLine: { lineStyle: { color: '#ecefed' } },
         axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#1b5e7a' },
       },
       {
         type: 'value',
         scale: true,
+        min: combBounds.min,
+        max: combBounds.max,
         splitLine: { show: false },
         axisLabel: { fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#8a4f1f' },
       },

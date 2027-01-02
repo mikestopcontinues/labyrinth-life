@@ -15,7 +15,12 @@
     useQuery,
   } from '~/lib/client/queries.svelte';
   import EChart from '~/lib/components/EChart.svelte';
-  import { detectConvergenceRegimeShifts } from '~/lib/domain/convergence';
+  import {
+    detectConvergenceRegimeShifts,
+    formatConvergenceWindowLabel,
+    rebaseConvergenceShifts,
+    sliceConvergenceWindow,
+  } from '~/lib/domain/convergence';
   import {
     computeBoardWeightSplit,
     computeSweepStats,
@@ -75,18 +80,30 @@
     return sorted.find((l) => l.convergenceHistory && l.convergenceHistory.length >= 2) ?? null;
   });
 
-  const convergenceShifts = $derived.by(() => {
+  const convergenceWindow = $derived.by(() => {
     const history = activeConvergenceLoop?.convergenceHistory;
     if (!history || history.length < 2) return [];
-    return detectConvergenceRegimeShifts(history);
+    return sliceConvergenceWindow(history);
+  });
+
+  const convergenceWindowLabel = $derived.by(() => {
+    const history = activeConvergenceLoop?.convergenceHistory;
+    if (!history || convergenceWindow.length < 2) return null;
+    return formatConvergenceWindowLabel(history, convergenceWindow);
+  });
+
+  const convergenceShifts = $derived.by(() => {
+    const history = activeConvergenceLoop?.convergenceHistory;
+    if (!history || history.length < 2 || convergenceWindow.length < 2) return [];
+    // Detect on full history first so a regime shift right on the left edge is preserved.
+    return rebaseConvergenceShifts(detectConvergenceRegimeShifts(history), convergenceWindow);
   });
 
   const notedConvergenceShifts = $derived(convergenceShifts.filter((s) => s.eventNote !== null));
 
   const convergenceOption = $derived.by<EChartsCoreOption | null>(() => {
-    const history = activeConvergenceLoop?.convergenceHistory;
-    if (!history || history.length < 2) return null;
-    return buildConvergenceChartOption(history, convergenceShifts);
+    if (convergenceWindow.length < 2) return null;
+    return buildConvergenceChartOption(convergenceWindow, convergenceShifts);
   });
 
   const isDirty = $derived.by(() => {
@@ -362,6 +379,9 @@
         <PlateHeader title="Search Convergence">
           {#snippet controls()}
             <div class={[styles.convLegend, 'mono']}>
+              {#if convergenceWindowLabel}
+                <span style="color: var(--ink-subtle);">{convergenceWindowLabel}</span>
+              {/if}
               <span class={styles.legendItem}>
                 <i class={[styles.legendLine, styles.isCov]}></i>
                 Coverage
